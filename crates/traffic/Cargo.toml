@@ -1,0 +1,16 @@
+[package]
+name = "traffic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+contracts.workspace = true
+npcap.workspace = true
+corelib.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_System_Threading",
+] }

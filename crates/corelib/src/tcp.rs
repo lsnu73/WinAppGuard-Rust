@@ -167,7 +167,7 @@ impl ProcessPathCache {
     }
 }
 
-pub(crate) fn query_process_path(pid: u32) -> Option<String> {
+pub fn query_process_path(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }

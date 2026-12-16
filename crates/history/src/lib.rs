@@ -3,7 +3,10 @@
 //! 服务是唯一写入者；界面统一走 IPC。数据库损坏时把原文件改名为
 //! `<file>.corrupt-<timestamp>` 后重建，不静默覆盖坏文件。
 
-use contracts::{AuditEventDto, AuditQueryRequest, DnsQueryRequest, DnsRecordDto};
+use contracts::{
+    AuditEventDto, AuditQueryRequest, DnsQueryRequest, DnsRecordDto, TrafficAdapterDto,
+    TrafficProgramDto,
+};
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, OptionalExtension};
 use std::fs;
@@ -291,6 +294,158 @@ impl HistoryDb {
         )
     }
 
+    pub fn load_traffic_programs(&self) -> Result<Vec<TrafficProgramDto>, HistoryError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT key, path, name, is_path_known, pids, bytes_in, bytes_out, \
+             tcp_bytes_in, tcp_bytes_out, udp_bytes_in, udp_bytes_out, \
+             packets_in, packets_out, last_seen_unix_ms \
+             FROM traffic_programs ORDER BY key ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let pids_raw: String = row.get(4)?;
+            Ok(TrafficProgramDto {
+                key: row.get(0)?,
+                path: row.get(1)?,
+                name: row.get(2)?,
+                is_path_known: row.get::<_, i64>(3)? != 0,
+                pids: parse_pids(&pids_raw),
+                bytes_in: non_negative_u64(row.get::<_, i64>(5)?),
+                bytes_out: non_negative_u64(row.get::<_, i64>(6)?),
+                tcp_bytes_in: non_negative_u64(row.get::<_, i64>(7)?),
+                tcp_bytes_out: non_negative_u64(row.get::<_, i64>(8)?),
+                udp_bytes_in: non_negative_u64(row.get::<_, i64>(9)?),
+                udp_bytes_out: non_negative_u64(row.get::<_, i64>(10)?),
+                packets_in: non_negative_u64(row.get::<_, i64>(11)?),
+                packets_out: non_negative_u64(row.get::<_, i64>(12)?),
+                last_seen_unix_ms: row.get(13)?,
+            })
+        })?;
+        let mut programs = Vec::new();
+        for row in rows {
+            programs.push(row?);
+        }
+        Ok(programs)
+    }
+
+    pub fn save_traffic_programs(
+        &self,
+        programs: &[TrafficProgramDto],
+    ) -> Result<(), HistoryError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM traffic_programs", [])?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO traffic_programs(key, path, name, is_path_known, pids, \
+                 bytes_in, bytes_out, tcp_bytes_in, tcp_bytes_out, udp_bytes_in, udp_bytes_out, \
+                 packets_in, packets_out, last_seen_unix_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            )?;
+            for program in programs {
+                let pids_json = serde_json::to_string(&program.pids)?;
+                stmt.execute(rusqlite::params![
+                    program.key,
+                    program.path,
+                    program.name,
+                    i64::from(program.is_path_known),
+                    pids_json,
+                    to_i64(program.bytes_in),
+                    to_i64(program.bytes_out),
+                    to_i64(program.tcp_bytes_in),
+                    to_i64(program.tcp_bytes_out),
+                    to_i64(program.udp_bytes_in),
+                    to_i64(program.udp_bytes_out),
+                    to_i64(program.packets_in),
+                    to_i64(program.packets_out),
+                    program.last_seen_unix_ms,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn load_traffic_adapters(&self) -> Result<Vec<TrafficAdapterDto>, HistoryError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT device, name, state, last_error, bytes_in, bytes_out, \
+             tcp_bytes_in, tcp_bytes_out, udp_bytes_in, udp_bytes_out, \
+             tcp_packets, udp_packets, received, dropped \
+             FROM traffic_adapters ORDER BY device ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(TrafficAdapterDto {
+                device: row.get(0)?,
+                name: row.get(1)?,
+                state: row.get(2)?,
+                last_error: row.get(3)?,
+                bytes_in: non_negative_u64(row.get::<_, i64>(4)?),
+                bytes_out: non_negative_u64(row.get::<_, i64>(5)?),
+                tcp_bytes_in: non_negative_u64(row.get::<_, i64>(6)?),
+                tcp_bytes_out: non_negative_u64(row.get::<_, i64>(7)?),
+                udp_bytes_in: non_negative_u64(row.get::<_, i64>(8)?),
+                udp_bytes_out: non_negative_u64(row.get::<_, i64>(9)?),
+                tcp_packets: non_negative_u64(row.get::<_, i64>(10)?),
+                udp_packets: non_negative_u64(row.get::<_, i64>(11)?),
+                received: non_negative_u64(row.get::<_, i64>(12)?),
+                dropped: non_negative_u64(row.get::<_, i64>(13)?),
+            })
+        })?;
+        let mut adapters = Vec::new();
+        for row in rows {
+            adapters.push(row?);
+        }
+        Ok(adapters)
+    }
+
+    pub fn save_traffic_adapters(
+        &self,
+        adapters: &[TrafficAdapterDto],
+    ) -> Result<(), HistoryError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM traffic_adapters", [])?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO traffic_adapters(device, name, state, last_error, \
+                 bytes_in, bytes_out, tcp_bytes_in, tcp_bytes_out, udp_bytes_in, udp_bytes_out, \
+                 tcp_packets, udp_packets, received, dropped) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            )?;
+            for adapter in adapters {
+                stmt.execute(rusqlite::params![
+                    adapter.device,
+                    adapter.name,
+                    adapter.state,
+                    adapter.last_error,
+                    to_i64(adapter.bytes_in),
+                    to_i64(adapter.bytes_out),
+                    to_i64(adapter.tcp_bytes_in),
+                    to_i64(adapter.tcp_bytes_out),
+                    to_i64(adapter.udp_bytes_in),
+                    to_i64(adapter.udp_bytes_out),
+                    to_i64(adapter.tcp_packets),
+                    to_i64(adapter.udp_packets),
+                    to_i64(adapter.received),
+                    to_i64(adapter.dropped),
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 清空流量累计表，返回被删除的程序记录数。
+    pub fn clear_traffic(&self) -> Result<usize, HistoryError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let programs = tx.execute("DELETE FROM traffic_programs", [])?;
+        let _ = tx.execute("DELETE FROM traffic_adapters", [])?;
+        tx.commit()?;
+        Ok(programs)
+    }
+
     pub fn schema_version(&self) -> Result<Option<i64>, HistoryError> {
         let conn = self.lock();
         let value = conn
@@ -331,6 +486,34 @@ fn prune_table(
     Ok(deleted)
 }
 
+fn non_negative_u64(value: i64) -> u64 {
+    if value < 0 {
+        0
+    } else {
+        value as u64
+    }
+}
+
+fn to_i64(value: u64) -> i64 {
+    value.min(i64::MAX as u64) as i64
+}
+
+fn parse_pids(raw: &str) -> Vec<u32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('[') {
+        if let Ok(pids) = serde_json::from_str::<Vec<u32>>(trimmed) {
+            return pids;
+        }
+    }
+    trimmed
+        .split([' ', ',', ';'])
+        .filter_map(|part| part.trim().parse::<u32>().ok())
+        .collect()
+}
+
 fn connect_and_init(path: &Path) -> Result<Connection, HistoryError> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(2))?;
@@ -366,7 +549,39 @@ fn init_schema(conn: &Connection) -> Result<(), HistoryError> {
             event_id INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_dns_time ON dns_events(time_unix_ms);
-        CREATE INDEX IF NOT EXISTS idx_dns_query ON dns_events(query_name);",
+        CREATE INDEX IF NOT EXISTS idx_dns_query ON dns_events(query_name);
+        CREATE TABLE IF NOT EXISTS traffic_programs (
+            key TEXT PRIMARY KEY,
+            path TEXT,
+            name TEXT NOT NULL DEFAULT '',
+            is_path_known INTEGER NOT NULL DEFAULT 0,
+            pids TEXT NOT NULL DEFAULT '[]',
+            bytes_in INTEGER NOT NULL DEFAULT 0,
+            bytes_out INTEGER NOT NULL DEFAULT 0,
+            tcp_bytes_in INTEGER NOT NULL DEFAULT 0,
+            tcp_bytes_out INTEGER NOT NULL DEFAULT 0,
+            udp_bytes_in INTEGER NOT NULL DEFAULT 0,
+            udp_bytes_out INTEGER NOT NULL DEFAULT 0,
+            packets_in INTEGER NOT NULL DEFAULT 0,
+            packets_out INTEGER NOT NULL DEFAULT 0,
+            last_seen_unix_ms INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS traffic_adapters (
+            device TEXT PRIMARY KEY,
+            name TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT 'stopped',
+            last_error TEXT,
+            bytes_in INTEGER NOT NULL DEFAULT 0,
+            bytes_out INTEGER NOT NULL DEFAULT 0,
+            tcp_bytes_in INTEGER NOT NULL DEFAULT 0,
+            tcp_bytes_out INTEGER NOT NULL DEFAULT 0,
+            udp_bytes_in INTEGER NOT NULL DEFAULT 0,
+            udp_bytes_out INTEGER NOT NULL DEFAULT 0,
+            tcp_packets INTEGER NOT NULL DEFAULT 0,
+            udp_packets INTEGER NOT NULL DEFAULT 0,
+            received INTEGER NOT NULL DEFAULT 0,
+            dropped INTEGER NOT NULL DEFAULT 0
+        );",
     )?;
     let existing: Option<String> = conn
         .query_row(
@@ -605,6 +820,141 @@ mod tests {
 
         assert_eq!(db.clear_dns().unwrap(), 2);
         assert_eq!(db.query_dns(&DnsQueryRequest::default()).unwrap().1, 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn program(key: &str, bytes_in: u64, bytes_out: u64) -> TrafficProgramDto {
+        TrafficProgramDto {
+            key: key.to_string(),
+            path: Some(r"C:\\Apps\\Browser.exe".to_string()),
+            name: "Browser.exe".to_string(),
+            is_path_known: true,
+            pids: vec![100, 200],
+            bytes_in,
+            bytes_out,
+            tcp_bytes_in: bytes_in.saturating_sub(10),
+            tcp_bytes_out: bytes_out.saturating_sub(20),
+            udp_bytes_in: 10,
+            udp_bytes_out: 20,
+            packets_in: 5,
+            packets_out: 7,
+            last_seen_unix_ms: 1_700_000_000_000,
+        }
+    }
+
+    fn adapter(device: &str, bytes_in: u64, dropped: u64) -> TrafficAdapterDto {
+        TrafficAdapterDto {
+            device: device.to_string(),
+            name: "Ethernet".to_string(),
+            state: "running".to_string(),
+            last_error: None,
+            bytes_in,
+            bytes_out: 4096,
+            tcp_bytes_in: bytes_in.saturating_sub(1),
+            tcp_bytes_out: 3000,
+            udp_bytes_in: 1,
+            udp_bytes_out: 1096,
+            tcp_packets: 10,
+            udp_packets: 4,
+            received: 14,
+            dropped,
+        }
+    }
+
+    #[test]
+    fn traffic_programs_roundtrip_overwrite_and_clear() {
+        let dir = temp_dir("traffic-programs");
+        let db = HistoryDb::open(dir.join("db.sqlite")).unwrap();
+        assert!(db.load_traffic_programs().unwrap().is_empty());
+        assert_eq!(db.schema_version().unwrap(), Some(SCHEMA_VERSION));
+
+        let first = vec![program("c:\\apps\\browser.exe", 100, 200)];
+        db.save_traffic_programs(&first).unwrap();
+        let loaded = db.load_traffic_programs().unwrap();
+        assert_eq!(loaded, first);
+        assert_eq!(loaded[0].pids, vec![100, 200]);
+
+        let second = vec![
+            program("c:\\apps\\browser.exe", 500, 600),
+            TrafficProgramDto {
+                key: "unattributed".to_string(),
+                path: None,
+                name: "未知程序".to_string(),
+                is_path_known: false,
+                pids: Vec::new(),
+                bytes_in: 1,
+                bytes_out: 2,
+                tcp_bytes_in: 0,
+                tcp_bytes_out: 0,
+                udp_bytes_in: 1,
+                udp_bytes_out: 2,
+                packets_in: 1,
+                packets_out: 1,
+                last_seen_unix_ms: 42,
+            },
+        ];
+        db.save_traffic_programs(&second).unwrap();
+        let loaded = db.load_traffic_programs().unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].key, "c:\\apps\\browser.exe");
+        assert_eq!(loaded[0].bytes_in, 500);
+        assert_eq!(loaded[1].key, "unattributed");
+        assert!(loaded[1].path.is_none());
+        assert!(!loaded[1].is_path_known);
+
+        assert_eq!(db.clear_traffic().unwrap(), 2);
+        assert!(db.load_traffic_programs().unwrap().is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn traffic_adapters_roundtrip_overwrite_and_clear() {
+        let dir = temp_dir("traffic-adapters");
+        let db = HistoryDb::open(dir.join("db.sqlite")).unwrap();
+        assert!(db.load_traffic_adapters().unwrap().is_empty());
+
+        let first = vec![adapter("\\Device\\NPF_{AAA}", 1024, 3)];
+        db.save_traffic_adapters(&first).unwrap();
+        assert_eq!(db.load_traffic_adapters().unwrap(), first);
+
+        let mut failed = adapter("\\Device\\NPF_{BBB}", 2048, 0);
+        failed.state = "failed".to_string();
+        failed.last_error = Some("open failed".to_string());
+        let second = vec![failed.clone(), adapter("\\Device\\NPF_{AAA}", 999, 1)];
+        db.save_traffic_adapters(&second).unwrap();
+        let loaded = db.load_traffic_adapters().unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].device, "\\Device\\NPF_{AAA}");
+        assert_eq!(loaded[0].bytes_in, 999);
+        assert_eq!(loaded[1], failed);
+
+        assert_eq!(db.clear_traffic().unwrap(), 0);
+        assert!(db.load_traffic_adapters().unwrap().is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn traffic_tables_are_compatible_with_existing_schema_v1() {
+        let dir = temp_dir("traffic-compat");
+        let path = dir.join("db.sqlite");
+        {
+            let db = HistoryDb::open(&path).unwrap();
+            db.insert_audit(&audit(1, "connect", "a.exe", "1.1.1.1", None))
+                .unwrap();
+            db.save_traffic_programs(&[program("a", 1, 2)]).unwrap();
+            db.save_traffic_adapters(&[adapter("dev", 3, 0)]).unwrap();
+        }
+        let reopened = HistoryDb::open(&path).unwrap();
+        assert_eq!(reopened.schema_version().unwrap(), Some(SCHEMA_VERSION));
+        assert_eq!(
+            reopened
+                .query_audit(&AuditQueryRequest::default())
+                .unwrap()
+                .1,
+            1
+        );
+        assert_eq!(reopened.load_traffic_programs().unwrap().len(), 1);
+        assert_eq!(reopened.load_traffic_adapters().unwrap().len(), 1);
         let _ = fs::remove_dir_all(dir);
     }
 

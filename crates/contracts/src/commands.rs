@@ -37,6 +37,11 @@ pub const QUERY_CONFIG_INTEGRITY: &str = "query.config-integrity";
 pub const CLEAR_CONFIG_INTEGRITY: &str = "write.config-integrity.clear";
 pub const REBASELINE_CONFIG_INTEGRITY: &str = "write.config-integrity.rebaseline";
 
+/// 流量统计（P3）。
+pub const QUERY_TRAFFIC: &str = "query.traffic";
+pub const CLEAR_TRAFFIC: &str = "write.traffic.clear";
+pub const CONFIGURE_TRAFFIC: &str = "write.traffic.configure";
+
 /// 严格模式与临时锁网。
 pub const STRICT_ENABLE: &str = "write.strict.enable";
 pub const STRICT_DISABLE: &str = "write.strict.disable";
@@ -87,6 +92,9 @@ pub const DECLARED_COMMANDS: &[CommandDecl] = &[
         "config-integrity",
         AccessLevel::Write,
     ),
+    CommandDecl::new(QUERY_TRAFFIC, "traffic", AccessLevel::Read),
+    CommandDecl::new(CLEAR_TRAFFIC, "traffic", AccessLevel::Write),
+    CommandDecl::new(CONFIGURE_TRAFFIC, "traffic", AccessLevel::Write),
 ];
 
 pub fn declared_commands() -> &'static [CommandDecl] {

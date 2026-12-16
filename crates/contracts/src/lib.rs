@@ -10,6 +10,7 @@ pub mod policy;
 pub mod protocol;
 pub mod records;
 pub mod rules;
+pub mod traffic;
 
 pub use client::{ClientError, PipeClient};
 pub use error::ErrorCode;
@@ -25,6 +26,7 @@ pub use rules::{
     RuleImportRequest, RuleSetGroupRequest, RuleWriteResult, RulesView, StrictCommandRequest,
     StrictStatusResult,
 };
+pub use traffic::*;
 
 /// 协议版本。Rust 重写作为新大版本，从 5 开始；命令名保持与原版语义一致。
 pub const PROTOCOL_VERSION: u32 = 5;
