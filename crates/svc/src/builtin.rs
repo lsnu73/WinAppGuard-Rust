@@ -165,6 +165,141 @@ impl ServiceModule for RulesModule {
     }
 }
 
+/// 审计采集与保留期维护（order 30，不可重启）。
+pub struct AuditModule {
+    service: Mutex<Option<Arc<crate::records::AuditService>>>,
+}
+
+impl AuditModule {
+    pub fn new() -> Self {
+        Self {
+            service: Mutex::new(None),
+        }
+    }
+}
+
+impl Default for AuditModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServiceModule for AuditModule {
+    fn name(&self) -> &'static str {
+        "audit"
+    }
+
+    fn order(&self) -> u32 {
+        30
+    }
+
+    fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
+        *self.service.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared.audit.clone());
+        shared.audit.start()
+    }
+
+    fn stop(&self) {
+        let service = self
+            .service
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(service) = service {
+            service.stop();
+        }
+    }
+}
+
+/// DNS ETW 采集与看门狗（order 40，不可重启）。
+pub struct DnsModule {
+    service: Mutex<Option<Arc<crate::records::DnsService>>>,
+}
+
+impl DnsModule {
+    pub fn new() -> Self {
+        Self {
+            service: Mutex::new(None),
+        }
+    }
+}
+
+impl Default for DnsModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServiceModule for DnsModule {
+    fn name(&self) -> &'static str {
+        "dns"
+    }
+
+    fn order(&self) -> u32 {
+        40
+    }
+
+    fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
+        *self.service.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared.dns.clone());
+        shared.dns.start()
+    }
+
+    fn stop(&self) {
+        let service = self
+            .service
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(service) = service {
+            service.stop();
+        }
+    }
+}
+
+/// 本机配置完整性基线检查（order 50，不可重启）。
+pub struct ConfigIntegrityModule {
+    service: Mutex<Option<Arc<crate::config_integrity::ConfigIntegrityService>>>,
+}
+
+impl ConfigIntegrityModule {
+    pub fn new() -> Self {
+        Self {
+            service: Mutex::new(None),
+        }
+    }
+}
+
+impl Default for ConfigIntegrityModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServiceModule for ConfigIntegrityModule {
+    fn name(&self) -> &'static str {
+        "config-integrity"
+    }
+
+    fn order(&self) -> u32 {
+        50
+    }
+
+    fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
+        *self.service.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared.config.clone());
+        shared.config.start()
+    }
+
+    fn stop(&self) {
+        let service = self
+            .service
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(service) = service {
+            service.stop();
+        }
+    }
+}
+
 /// 控制面命名管道（order 120，最后启动、最先停止，不可重启）。
 pub struct ControlPlaneModule {
     pipe_name: String,
@@ -264,20 +399,35 @@ mod tests {
         let control = ControlPlaneModule::new(r"\\.\pipe\WagBuiltinMetaTest", router);
         let wfp = WfpModule::new();
         let rules = RulesModule::new();
+        let audit = AuditModule::new();
+        let dns = DnsModule::new();
+        let config = ConfigIntegrityModule::new();
 
         assert_eq!(wfp.name(), "wfp");
         assert_eq!(wfp.order(), 10);
         assert_eq!(rules.name(), "rules");
         assert_eq!(rules.order(), 20);
+        assert_eq!(audit.name(), "audit");
+        assert_eq!(audit.order(), 30);
+        assert_eq!(dns.name(), "dns");
+        assert_eq!(dns.order(), 40);
+        assert_eq!(config.name(), "config-integrity");
+        assert_eq!(config.order(), 50);
         assert_eq!(control.name(), "control-plane");
         assert_eq!(control.order(), 120);
         assert!(StorageModule::new().order() < wfp.order());
         assert!(wfp.order() < rules.order());
-        assert!(rules.order() < control.order());
+        assert!(rules.order() < audit.order());
+        assert!(audit.order() < dns.order());
+        assert!(dns.order() < config.order());
+        assert!(config.order() < control.order());
 
         // 未启动时 stop 应为安全的空操作
         wfp.stop();
         rules.stop();
+        audit.stop();
+        dns.stop();
+        config.stop();
         control.stop();
         let _ = std::fs::remove_dir_all(base);
     }

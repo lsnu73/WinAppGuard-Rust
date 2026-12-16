@@ -1,6 +1,9 @@
+use crate::config_integrity::ConfigIntegrityService;
+use crate::records::{AuditService, DnsService, SettingsStore};
 use crate::rules::RuleManager;
 use contracts::{ModuleState, ModuleStatus};
 use corelib::{AppPaths, FileLog};
+use history::HistoryDb;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -12,6 +15,11 @@ pub struct ServiceShared {
     pub paths: AppPaths,
     pub log: FileLog,
     pub rules: Arc<RuleManager>,
+    pub history: Arc<HistoryDb>,
+    pub settings: Arc<SettingsStore>,
+    pub audit: Arc<AuditService>,
+    pub dns: Arc<DnsService>,
+    pub config: Arc<ConfigIntegrityService>,
     pub started_unix_ms: i64,
     pub started_at: Instant,
     host: OnceLock<Weak<ModuleHost>>,
@@ -24,10 +32,45 @@ impl ServiceShared {
     }
 
     pub fn with_rules(paths: AppPaths, log: FileLog, rules: Arc<RuleManager>) -> Arc<Self> {
+        let db_path = paths.service_state_file("winappguard.db");
+        let history = match HistoryDb::open(&db_path) {
+            Ok(db) => Arc::new(db),
+            Err(err) => {
+                log.warn(
+                    "WAG-HIST-001",
+                    format!("打开历史数据库失败，退回内存库: {err}"),
+                );
+                Arc::new(HistoryDb::open_in_memory().expect("初始化内存历史数据库失败"))
+            }
+        };
+        let settings = Arc::new(SettingsStore::new(&paths, log.clone()));
+        let audit = Arc::new(AuditService::new(
+            history.clone(),
+            settings.clone(),
+            log.clone(),
+            Duration::from_secs(3),
+        ));
+        let dns = Arc::new(DnsService::new(
+            history.clone(),
+            settings.clone(),
+            log.clone(),
+            crate::records::new_dns_monitor(),
+            Duration::from_secs(30),
+        ));
+        let config = Arc::new(ConfigIntegrityService::new(
+            &paths,
+            log.clone(),
+            Duration::from_secs(30),
+        ));
         Arc::new(Self {
             paths,
             log,
             rules,
+            history,
+            settings,
+            audit,
+            dns,
+            config,
             started_unix_ms: corelib::clock::now_unix_ms(),
             started_at: Instant::now(),
             host: OnceLock::new(),

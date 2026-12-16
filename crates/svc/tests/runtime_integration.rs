@@ -1,9 +1,11 @@
 //! 服务运行时集成测试：临时目录 + 独立管道，验证模块宿主与控制面协同。
 
-use contracts::commands::{AUTH_CHALLENGE, PING, RULES_LIST};
+use contracts::commands::{
+    AUTH_CHALLENGE, PING, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS, RULES_LIST,
+};
 use contracts::{
-    ErrorCode, ModuleState, PipeClient, ServiceRequest, StatusPayload, PROTOCOL_VERSION,
-    SERVICE_NAME, SERVICE_VERSION,
+    AuditQueryResult, ConfigIntegrityView, DnsQueryResult, ErrorCode, ModuleState, PipeClient,
+    ServiceRequest, StatusPayload, PROTOCOL_VERSION, SERVICE_NAME, SERVICE_VERSION,
 };
 use corelib::{AppPaths, FileLog};
 use serde_json::Value;
@@ -85,13 +87,19 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     assert_eq!(status.pid, std::process::id());
     assert!(status.uptime_ms < 60_000);
 
-    assert_eq!(status.modules.len(), 4);
+    assert_eq!(status.modules.len(), 7);
     assert_eq!(module_state(&status, "storage"), Some(ModuleState::Running));
     assert_eq!(
         module_state(&status, "control-plane"),
         Some(ModuleState::Running)
     );
     assert_eq!(module_state(&status, "rules"), Some(ModuleState::Running));
+    assert_eq!(module_state(&status, "audit"), Some(ModuleState::Running));
+    assert_eq!(module_state(&status, "dns"), Some(ModuleState::Running));
+    assert_eq!(
+        module_state(&status, "config-integrity"),
+        Some(ModuleState::Running)
+    );
     let wfp_state = module_state(&status, "wfp").expect("wfp module should be listed");
     assert!(
         matches!(wfp_state, ModuleState::Running | ModuleState::Failed),
@@ -108,10 +116,13 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     }
 
     let snapshot = runtime.snapshot();
-    assert_eq!(snapshot.len(), 4);
+    assert_eq!(snapshot.len(), 7);
     assert!(snapshot.iter().any(|m| m.name == "storage"));
     assert!(snapshot.iter().any(|m| m.name == "wfp"));
     assert!(snapshot.iter().any(|m| m.name == "rules"));
+    assert!(snapshot.iter().any(|m| m.name == "audit"));
+    assert!(snapshot.iter().any(|m| m.name == "dns"));
+    assert!(snapshot.iter().any(|m| m.name == "config-integrity"));
     assert!(snapshot.iter().any(|m| m.name == "control-plane"));
 
     let resp = client
@@ -166,6 +177,38 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
         )
         .expect("rules list response");
     assert!(resp.ok, "{resp:?}");
+
+    // 只读审计 / DNS / 配置完整性查询对未提权交互用户放行
+    let resp = client
+        .request(
+            &ServiceRequest::new(QUERY_AUDIT, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("audit query response");
+    assert!(resp.ok, "{resp:?}");
+    let audit: AuditQueryResult = serde_json::from_value(resp.data).expect("audit result");
+    assert!(audit.collecting);
+
+    let resp = client
+        .request(
+            &ServiceRequest::new(QUERY_DNS, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("dns query response");
+    assert!(resp.ok, "{resp:?}");
+    let dns: DnsQueryResult = serde_json::from_value(resp.data).expect("dns result");
+    assert!(dns.collecting);
+
+    let resp = client
+        .request(
+            &ServiceRequest::new(QUERY_CONFIG_INTEGRITY, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("config integrity query response");
+    assert!(resp.ok, "{resp:?}");
+    let config: ConfigIntegrityView =
+        serde_json::from_value(resp.data).expect("config integrity view");
+    assert!(config.status.baseline_ready);
 
     // 写命令对未提权的同进程管道客户端默认拒绝
     let resp = client

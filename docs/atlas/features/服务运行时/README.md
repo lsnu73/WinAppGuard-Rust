@@ -14,11 +14,13 @@
 
 - 服务入口：无参数启动 `crates/svc/src/main.rs:main` → `run_service_dispatcher` → `StartServiceCtrlDispatcherW`；由 SCM 拉起时进入 `service_main`，注册 `service_ctrl_handler` 并逐步上报 `START_PENDING`、`RUNNING`、`STOP_PENDING`、`STOPPED`。
 - 控制台入口：`svc --console` → `crates/svc/src/runtime.rs:run_console` 先 `SingleInstance::acquire("WinAppGuardSvc")`，再探测默认管道是否已有服务响应，随后创建 `FileLog` 与 `ServiceRuntime::start`，主线程每 250ms 轮询停止事件，Ctrl+C 或关闭事件触发停止。
-- 运行时组装：`crates/svc/src/runtime.rs:ServiceRuntime::start_with_pipe` 创建 `ServiceShared` 与 `RuleManager`、`CommandRouter::new` 校验命令表，按顺序构造 `StorageModule`（order 1）、`WfpModule`（order 10）、`RulesModule`（order 20）、`ControlPlaneModule`（order 120），交给 `crates/svc/src/module.rs:ModuleHost` 排序启动。
+- 运行时组装：`crates/svc/src/runtime.rs:ServiceRuntime::start_with_pipe` 创建 `ServiceShared`（含 `RuleManager`、`HistoryDb`、`SettingsStore`、`AuditService`、`DnsService`、`ConfigIntegrityService`）、`CommandRouter::new` 校验命令表，按顺序构造 `StorageModule`（order 1）、`WfpModule`（order 10）、`RulesModule`（order 20）、`AuditModule`（order 30）、`DnsModule`（order 40）、`ConfigIntegrityModule`（order 50）、`ControlPlaneModule`（order 120），交给 `crates/svc/src/module.rs:ModuleHost` 排序启动。
 - 模块宿主：`ModuleHost::start` 用 `catch_unwind` 包裹每个模块的 `start`，失败或 panic 只把该模块标记为 `Failed` 并记录日志；后台 `supervisor_loop` 只重启 `restartable()` 为真的模块，默认最多 3 次、间隔 30 秒；`stop_all` 按 order 反序调用 `stop`。
 - 控制面管道：`crates/svc/src/control_plane.rs:ControlPlaneServer::start` 解析 `PIPE_SDDL`，`accept_loop` 循环 `CreateNamedPipeW`；每次连接启动线程调用 `handle_connection`，读取一帧交给 `CommandRouter::dispatch` 并写回响应；`stop` 置停止标志并通过 `wake_accept` 建立 dummy 连接唤醒阻塞的 `ConnectNamedPipe` 后 join。
 - WFP 模块：`crates/svc/src/builtin.rs:WfpModule::start` 打开 WFP 引擎并调用 `ensure_sublayer(true)`，成功后持有引擎句柄，失败只返回错误给宿主标记降级，不阻塞控制面。
 - 规则模块：`crates/svc/src/builtin.rs:RulesModule::start` 调用 `RuleManager::load_and_apply` 将 rules-state.json 中的规则同步到 WFP 并启动每 500ms 检查一次的维护线程，负责到期规则清理与临时锁网撤销；失败不阻止控制面启动。
+- 记录与配置模块：`AuditModule` 启动审计轮询/WFP 拦截事件订阅与保留期裁剪；`DnsModule` 启动 DNS ETW 会话与 30 秒看门狗；`ConfigIntegrityModule` 启动只读配置采集基线检查；三者失败或权限不足只按模块 detail/日志反映，不阻塞控制面。
+- 历史仓储：`crates/svc/src/module.rs:ServiceShared` 在服务进程打开 `winappguard.db`（失败退回内存库并记录警告），界面通过 IPC 查询，不直接打开数据库。
 - 写权限判定：`crates/svc/src/control_plane.rs:client_permissions` 读取管道客户端 PID 与令牌 `TokenElevation`，未提权或读取失败时只授予交互用户权限；`handle_connection` 把权限传给 `CommandRouter::dispatch_with_permissions`。
 - 自检：`crates/svc/src/selftest.rs:run_selftest` 使用系统临时目录与独立管道启动运行时，依次检查 status、ping、未知命令、版本不匹配、`auth.challenge` 和停止，输出 `SELFTEST PASSED` 或失败列表。
 
@@ -27,7 +29,9 @@
 | 文件 | 角色 | 关键符号 | 依赖与备注 |
 |---|---|---|---|
 | `crates/svc/src/main.rs` | CLI 入口与参数分发 | `main`、`run_default` | 依赖 `svc::scm`、`run_console`、`selftest` |
-| `crates/svc/src/builtin.rs` | 内置模块适配 | `StorageModule`、`WfpModule`、`RulesModule`、`ControlPlaneModule` | 依赖 `wfp`、`rules`、`corelib`、`ControlPlaneServer` |
+| `crates/svc/src/builtin.rs` | 内置模块适配 | `StorageModule`、`WfpModule`、`RulesModule`、`AuditModule`、`DnsModule`、`ConfigIntegrityModule`、`ControlPlaneModule` | 依赖 `wfp`、`rules`、`history`、`configguard`、`corelib` |
+| `crates/svc/src/records.rs` | 审计/DNS 服务与设置存储 | `SettingsStore`、`DomainIndex`、`AuditService`、`DnsService` | 依赖 `HistoryDb`、`corelib`、`wfp` |
+| `crates/svc/src/config_integrity.rs` | 本机配置完整性服务 | `ConfigIntegrityService` | 依赖 `configguard`、`JsonStateFile`、`JsonlEventLog` |
 | `crates/svc/src/rules.rs` | 服务端规则权威状态与严格模式状态机 | `RuleManager`、`FirewallBackend` | 依赖 `rules`、`wfp` 与 `JsonStateFile` |
 | `crates/svc/src/elevated_ipc.rs` | 提权助手请求转发 | `run_elevated_ipc` | 复用 `PipeClient` 默认管道 |
 | `crates/svc/src/module.rs` | 模块契约与宿主 | `ServiceModule`、`ModuleHost`、`ServiceShared`、`HostConfig` | 负责排序、失败隔离、有限重启与快照 |
@@ -59,10 +63,10 @@
 
 ## 7. 已知限制与注意事项
 
-- 内置模块为 storage、wfp、rules、control-plane，`wfp` 在没有管理员/写入权限时允许降级为 `failed`，rules 仍可加载规则状态但写 WFP 失败的条目会在 detail 中计数。
+- 内置模块为 storage、wfp、rules、audit、dns、config-integrity、control-plane；`wfp` 在无管理员权限时允许降级为 `failed`，审计 WFP 事件订阅与 DNS ETW 启动失败只影响对应数据源/采集中状态，配置完整性只告警不修改系统。
 - `--elevated-ipc` 是 P1 提权助手入口，需要界面提供请求/响应临时文件路径；受保护模式所有者签名仍在 P9 实现。
 - `crates/svc/src/scm.rs` 中的安装/启动/停止/卸载没有自动化测试，因为会修改真实 SCM；需管理员验收机验证。
-- 规则权威状态文件、WFP 过滤器与严格模式会话的交付语义见 [规则管理与严格模式](../规则管理与严格模式/README.md)；修改内置模块名称或 order 会影响 `status` 输出、自检和界面模块摘要，见 [map.md](../../map.md)。
+- 规则权威状态文件、WFP 过滤器与严格模式会话见 [规则管理与严格模式](../规则管理与严格模式/README.md)；记录层语义见 [审计与DNS记录](../审计与DNS记录/README.md)；配置完整性见 [本机配置完整性](../本机配置完整性/README.md)。修改内置模块名称或 order 会影响 `status` 输出、自检和界面模块摘要，见 [map.md](../../map.md)。
 
 ## 8. 业务规则
 
@@ -71,12 +75,16 @@
 - [INV-002](../../invariants.md) —— 路由分发按失败关闭的权限矩阵拒绝未授权命令。
 - [INV-008](../../invariants.md) —— 写命令由服务端依据管道客户端令牌判定提权，未提权返回 `not_elevated`。
 - [INV-009](../../invariants.md) —— 严格模式与临时锁网只使用动态 WFP 会话，服务停止自动撤销。
+- [INV-011](../../invariants.md) —— 历史数据库只允许服务读写，损坏改名保留后重建。
+- [INV-012](../../invariants.md) —— 本机配置完整性只读采集只告警，基线仅显式重采更新。
 
 ## 9. 设计理由
 
 - [服务模块失败隔离与有限重启](../../decisions/服务模块失败隔离与有限重启.md) —— 模块失败不能拖垮控制面，仅可重启模块采用 3 次/30 秒上限。
 - [规则元数据由服务端状态文件权威保存](../../decisions/规则元数据由服务端状态文件权威保存.md) —— 规则模块以 rules-state.json 为权威状态。
 - [提权写命令通过 UAC 助手复用同一管道协议](../../decisions/提权写命令通过UAC助手复用同一管道协议.md) —— 提权入口复用控制面协议。
+- [历史数据库统一服务端写入](../../decisions/历史数据库统一服务端写入.md) —— 服务是 SQLite 唯一访问者。
+- [本机配置完整性只告警不回滚](../../decisions/本机配置完整性只告警不回滚.md) —— 配置基线只用于告警与留痕。
 
 ## 10. 已知坑点
 

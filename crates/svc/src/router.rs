@@ -1,18 +1,20 @@
 use crate::module::ServiceShared;
 use crate::rules::{parse_action, parse_expiry, parse_scope, RuleManager};
 use contracts::commands::{
-    AUTH_CHALLENGE, PING, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM, RULES_CLEAR_ALL,
-    RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE, RULES_DELETE_FOR_GROUP,
-    RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT, RULES_LIST, RULES_PURGE_EXPIRED,
-    RULES_SET_GROUP, STATUS, STRICT_DISABLE, STRICT_ENABLE, STRICT_LOCKDOWN, STRICT_REFRESH,
+    AUDIT_CLEAR, AUDIT_CONFIGURE, AUTH_CHALLENGE, CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, PING,
+    QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS, REBASELINE_CONFIG_INTEGRITY, RULES_ADD_FOLDER,
+    RULES_ADD_IP, RULES_ADD_PROGRAM, RULES_CLEAR_ALL, RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST,
+    RULES_DELETE, RULES_DELETE_FOR_GROUP, RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT,
+    RULES_LIST, RULES_PURGE_EXPIRED, RULES_SET_GROUP, STATUS, STRICT_DISABLE, STRICT_ENABLE,
+    STRICT_LOCKDOWN, STRICT_REFRESH,
 };
 use contracts::policy::{AccessLevel, ClientPermissions, CommandPolicyTable, RegisteredCommand};
 use contracts::protocol::{ModuleStatus, ServiceRequest, ServiceResponse, StatusPayload};
 use contracts::{
-    commands::DECLARED_COMMANDS, ErrorCode, RuleAddRequest, RuleDeleteForGroupRequest,
-    RuleDeleteForProgramRequest, RuleDeleteRequest, RuleExportRequest, RuleFolderRequest,
-    RuleImportRequest, RuleSetGroupRequest, StrictCommandRequest, PROTOCOL_VERSION, SERVICE_NAME,
-    SERVICE_VERSION,
+    commands::DECLARED_COMMANDS, AuditConfigureRequest, AuditQueryRequest, DnsQueryRequest,
+    ErrorCode, RuleAddRequest, RuleDeleteForGroupRequest, RuleDeleteForProgramRequest,
+    RuleDeleteRequest, RuleExportRequest, RuleFolderRequest, RuleImportRequest,
+    RuleSetGroupRequest, StrictCommandRequest, PROTOCOL_VERSION, SERVICE_NAME, SERVICE_VERSION,
 };
 use rules::RuleError;
 use serde::de::DeserializeOwned;
@@ -137,6 +139,7 @@ impl CommandRouter {
         )?;
 
         router.register_rule_handlers()?;
+        router.register_record_handlers()?;
         router.validate()?;
         Ok(router)
     }
@@ -390,6 +393,78 @@ impl CommandRouter {
         )?;
 
         let _ = manager;
+        Ok(())
+    }
+
+    fn register_record_handlers(&mut self) -> Result<(), String> {
+        let audit_query = self.shared.audit.clone();
+        self.register(
+            QUERY_AUDIT,
+            "audit",
+            Arc::new(move |req| {
+                let params: AuditQueryRequest = parse_params(req)?;
+                to_value(audit_query.query(&params))
+            }),
+        )?;
+
+        let audit_configure = self.shared.audit.clone();
+        let dns_after_configure = self.shared.dns.clone();
+        self.register(
+            AUDIT_CONFIGURE,
+            "audit",
+            Arc::new(move |req| {
+                let params: AuditConfigureRequest = parse_params(req)?;
+                let settings = audit_configure.configure(&params);
+                dns_after_configure.apply_retention();
+                to_value(settings)
+            }),
+        )?;
+
+        let audit_clear = self.shared.audit.clone();
+        self.register(
+            AUDIT_CLEAR,
+            "audit",
+            Arc::new(move |_req| to_value(audit_clear.clear())),
+        )?;
+
+        let dns_query = self.shared.dns.clone();
+        self.register(
+            QUERY_DNS,
+            "dns",
+            Arc::new(move |req| {
+                let params: DnsQueryRequest = parse_params(req)?;
+                to_value(dns_query.query(&params))
+            }),
+        )?;
+
+        let dns_clear = self.shared.dns.clone();
+        self.register(
+            CLEAR_DNS,
+            "dns",
+            Arc::new(move |_req| to_value(dns_clear.clear())),
+        )?;
+
+        let config_query = self.shared.config.clone();
+        self.register(
+            QUERY_CONFIG_INTEGRITY,
+            "config-integrity",
+            Arc::new(move |_req| to_value(config_query.query())),
+        )?;
+
+        let config_clear = self.shared.config.clone();
+        self.register(
+            CLEAR_CONFIG_INTEGRITY,
+            "config-integrity",
+            Arc::new(move |_req| to_value(config_clear.clear_events())),
+        )?;
+
+        let config_rebaseline = self.shared.config.clone();
+        self.register(
+            REBASELINE_CONFIG_INTEGRITY,
+            "config-integrity",
+            Arc::new(move |_req| to_value(config_rebaseline.rebaseline())),
+        )?;
+
         Ok(())
     }
 
@@ -866,6 +941,176 @@ mod tests {
         let status: StrictStatusResult = serde_json::from_value(lockdown.data).unwrap();
         assert!(status.lockdown_active);
         assert!(status.lockdown_remaining_seconds > 3500);
+
+        host.stop_all();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn audit_commands_permission_configure_and_clear() {
+        let (host, router, shared, base) = setup();
+        let elevated = ClientPermissions::elevated_admin();
+
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_AUDIT, Value::Null));
+        assert!(resp.ok, "{resp:?}");
+        let result: contracts::AuditQueryResult = serde_json::from_value(resp.data).unwrap();
+        assert_eq!(result.total, 0);
+        assert!(result.settings.enabled);
+        assert!(!result.collecting);
+
+        let now = corelib::clock::now_unix_ms();
+        shared.audit.record_block_event(
+            &wfp::BlockEvent {
+                time_unix_ms: now,
+                process_path: r"C:\Apps\Bad.exe".to_string(),
+                remote_address: "203.0.113.5".to_string(),
+                remote_port: 80,
+                protocol: 6,
+                filter_id: 42,
+                layer_id: 0,
+            },
+            now,
+        );
+        let resp = router.dispatch(&ServiceRequest::new(
+            QUERY_AUDIT,
+            json!({"kind": "blocked", "page": 1, "size": 10}),
+        ));
+        assert!(resp.ok, "{resp:?}");
+        let result: contracts::AuditQueryResult = serde_json::from_value(resp.data).unwrap();
+        assert_eq!(result.total, 1);
+        assert_eq!(result.events[0].filter_id, 42);
+        assert_eq!(result.page, 1);
+        assert_eq!(result.size, 10);
+
+        let configure = ServiceRequest::new(
+            AUDIT_CONFIGURE,
+            json!({
+                "auditEnabled": false,
+                "auditDomainLookup": false,
+                "auditRetentionDays": 99,
+                "dnsRetentionDays": 3
+            }),
+        );
+        let denied = router.dispatch(&configure);
+        assert!(!denied.ok);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&configure, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let settings: contracts::AuditSettingsDto = serde_json::from_value(allowed.data).unwrap();
+        assert!(!settings.enabled);
+        assert!(!settings.domain_lookup);
+        assert_eq!(settings.retention_days, 7);
+        assert_eq!(settings.dns_retention_days, 3);
+        assert_eq!(shared.settings.current(), settings);
+
+        let clear = ServiceRequest::new(AUDIT_CLEAR, Value::Null);
+        let denied = router.dispatch(&clear);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let cleared = router.dispatch_with_permissions(&clear, elevated);
+        assert!(cleared.ok, "{cleared:?}");
+        let result: contracts::ClearResult = serde_json::from_value(cleared.data).unwrap();
+        assert_eq!(result.deleted, 1);
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_AUDIT, Value::Null));
+        let result: contracts::AuditQueryResult = serde_json::from_value(resp.data).unwrap();
+        assert_eq!(result.total, 0);
+
+        host.stop_all();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn dns_commands_permission_query_and_clear() {
+        let (host, router, shared, base) = setup();
+        let elevated = ClientPermissions::elevated_admin();
+
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_DNS, Value::Null));
+        assert!(resp.ok, "{resp:?}");
+        let result: contracts::DnsQueryResult = serde_json::from_value(resp.data).unwrap();
+        assert_eq!(result.total, 0);
+        assert!(!result.collecting);
+        assert_eq!(result.retention_days, 7);
+
+        let now = corelib::clock::now_unix_ms();
+        shared.dns.record_event(&contracts::DnsRecordDto {
+            time_unix_ms: now,
+            pid: 1234,
+            process_path: r"C:\Apps\Browser.exe".to_string(),
+            process_name: "Browser.exe".to_string(),
+            query_name: "example.com".to_string(),
+            status: "OK".to_string(),
+            event_id: 3008,
+        });
+        let resp = router.dispatch(&ServiceRequest::new(
+            QUERY_DNS,
+            json!({"search": "example.com", "limit": 10, "offset": 0}),
+        ));
+        assert!(resp.ok, "{resp:?}");
+        let result: contracts::DnsQueryResult = serde_json::from_value(resp.data).unwrap();
+        assert_eq!(result.total, 1);
+        assert_eq!(result.records[0].query_name, "example.com");
+
+        let clear = ServiceRequest::new(CLEAR_DNS, Value::Null);
+        let denied = router.dispatch(&clear);
+        assert!(!denied.ok);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let cleared = router.dispatch_with_permissions(&clear, elevated);
+        assert!(cleared.ok, "{cleared:?}");
+        let result: contracts::ClearResult = serde_json::from_value(cleared.data).unwrap();
+        assert_eq!(result.deleted, 1);
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_DNS, Value::Null));
+        let result: contracts::DnsQueryResult = serde_json::from_value(resp.data).unwrap();
+        assert_eq!(result.total, 0);
+
+        host.stop_all();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn config_integrity_commands_permission_query_and_rebaseline() {
+        let (host, router, _shared, base) = setup();
+        let elevated = ClientPermissions::elevated_admin();
+
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_CONFIG_INTEGRITY, Value::Null));
+        assert!(resp.ok, "{resp:?}");
+        let view: contracts::ConfigIntegrityView = serde_json::from_value(resp.data).unwrap();
+        assert!(!view.status.baseline_ready);
+        assert_eq!(view.status.event_count, 0);
+
+        let rebaseline = ServiceRequest::new(REBASELINE_CONFIG_INTEGRITY, Value::Null);
+        let denied = router.dispatch(&rebaseline);
+        assert!(!denied.ok);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&rebaseline, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::ConfigIntegrityView = serde_json::from_value(allowed.data).unwrap();
+        assert!(view.status.baseline_ready);
+        assert_eq!(view.status.changed_count, 0);
+        assert!(view.status.baseline_unix_ms.is_some());
+
+        let clear = ServiceRequest::new(CLEAR_CONFIG_INTEGRITY, Value::Null);
+        let denied = router.dispatch(&clear);
+        assert!(!denied.ok);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&clear, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::ConfigIntegrityView = serde_json::from_value(allowed.data).unwrap();
+        assert_eq!(view.status.event_count, 0);
+        assert!(view.status.baseline_ready);
 
         host.stop_all();
         let _ = std::fs::remove_dir_all(base);

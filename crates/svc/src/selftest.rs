@@ -146,6 +146,20 @@ fn check_status(client: &PipeClient, failures: &mut Vec<String>) {
         rules_state,
     );
 
+    for (module_name, check_name) in [
+        ("audit", "status.module.audit"),
+        ("dns", "status.module.dns"),
+        ("config-integrity", "status.module.config-integrity"),
+    ] {
+        let state = status
+            .modules
+            .iter()
+            .find(|m| m.name == module_name)
+            .map(|m| m.state.as_str().to_string())
+            .unwrap_or_else(|| "<缺失>".to_string());
+        record(failures, state == "running", check_name, state);
+    }
+
     match status.modules.iter().find(|m| m.name == "wfp") {
         Some(wfp) => {
             let state = wfp.state.as_str();
