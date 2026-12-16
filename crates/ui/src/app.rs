@@ -10,15 +10,17 @@ use crate::theme;
 use crate::tray::{TrayAction, TrayHandle};
 use chrono::{Local, TimeZone};
 use contracts::commands::{
-    AUDIT_CLEAR, AUDIT_CONFIGURE, CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, QUERY_AUDIT,
-    QUERY_CONFIG_INTEGRITY, QUERY_DNS, REBASELINE_CONFIG_INTEGRITY, RULES_ADD_FOLDER, RULES_ADD_IP,
-    RULES_ADD_PROGRAM, RULES_CLEAR_ALL, RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE,
+    AUDIT_CLEAR, AUDIT_CONFIGURE, CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, CLEAR_TRAFFIC,
+    CONFIGURE_TRAFFIC, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_TRAFFIC,
+    REBASELINE_CONFIG_INTEGRITY, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM,
+    RULES_CLEAR_ALL, RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE,
     RULES_DELETE_FOR_GROUP, RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT, RULES_LIST,
     RULES_SET_GROUP, STRICT_DISABLE, STRICT_ENABLE, STRICT_LOCKDOWN, STRICT_REFRESH,
 };
 use contracts::{
     AuditQueryResult, ConfigIntegrityView, DnsQueryResult, ModuleState, PipeClient, RuleDto,
-    RuleExportResult, RulesView, ServiceRequest, StatusPayload, PROTOCOL_VERSION,
+    RuleExportResult, RulesView, ServiceRequest, StatusPayload, TrafficProgramDto,
+    TrafficSeriesDto, TrafficView, PROTOCOL_VERSION,
 };
 use corelib::{
     verify_authenticode, AppPaths, JsonStateFile, ProcessPathCache, SignatureStatus, TcpConnection,
@@ -39,6 +41,11 @@ const AUDIT_PAGE_SIZE: u32 = 100;
 const DNS_PAGE_SIZE: u32 = 500;
 const RETENTION_VALUES: [i64; 5] = [0, 1, 3, 7, 30];
 const AUDIT_KINDS: [&str; 3] = ["", "connect", "blocked"];
+const TRAFFIC_IN_COLOR: egui::Color32 = egui::Color32::from_rgb(0x3b, 0x82, 0xf6);
+const TRAFFIC_OUT_COLOR: egui::Color32 = egui::Color32::from_rgb(0xd9, 0x7a, 0x1f);
+const TRAFFIC_WARN_COLOR: egui::Color32 = egui::Color32::from_rgb(0xd9, 0x3c, 0x3c);
+const TRAFFIC_CAUTION_COLOR: egui::Color32 = egui::Color32::from_rgb(0xc9, 0x8b, 0x1f);
+const TRAFFIC_OK_COLOR: egui::Color32 = egui::Color32::from_rgb(0x2e, 0xa0, 0x43);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum UiPage {
@@ -128,6 +135,10 @@ struct DnsMsg {
 
 struct ConfigMsg {
     result: Result<ConfigIntegrityView, String>,
+}
+
+struct TrafficMsg {
+    result: Result<TrafficView, String>,
 }
 
 struct OpMsg {
@@ -241,6 +252,8 @@ pub struct WagApp {
     dns_rx: Receiver<DnsMsg>,
     config_tx: Sender<ConfigMsg>,
     config_rx: Receiver<ConfigMsg>,
+    traffic_tx: Sender<TrafficMsg>,
+    traffic_rx: Receiver<TrafficMsg>,
     audit_view: Option<AuditQueryResult>,
     audit_error: Option<String>,
     audit_kind: String,
@@ -262,6 +275,11 @@ pub struct WagApp {
     dns_requery_pending: bool,
     config_view: Option<ConfigIntegrityView>,
     config_error: Option<String>,
+    traffic_view: Option<TrafficView>,
+    traffic_error: Option<String>,
+    traffic_search: String,
+    traffic_confirm_clear: bool,
+    traffic_show_adapters: bool,
     nt_confirm_clear: Option<&'static str>,
     op_in_flight: bool,
     op_status: Option<(bool, String)>,
@@ -297,6 +315,7 @@ impl WagApp {
         let (audit_tx, audit_rx) = mpsc::channel();
         let (dns_tx, dns_rx) = mpsc::channel();
         let (config_tx, config_rx) = mpsc::channel();
+        let (traffic_tx, traffic_rx) = mpsc::channel();
 
         Self {
             paths,
@@ -344,6 +363,8 @@ impl WagApp {
             dns_rx,
             config_tx,
             config_rx,
+            traffic_tx,
+            traffic_rx,
             audit_view: None,
             audit_error: None,
             audit_kind: String::new(),
@@ -365,6 +386,11 @@ impl WagApp {
             dns_requery_pending: false,
             config_view: None,
             config_error: None,
+            traffic_view: None,
+            traffic_error: None,
+            traffic_search: String::new(),
+            traffic_confirm_clear: false,
+            traffic_show_adapters: false,
             nt_confirm_clear: None,
             op_in_flight: false,
             op_status: None,
@@ -464,6 +490,16 @@ impl WagApp {
                 Err(err) => self.config_error = Some(err),
             }
         }
+        while let Ok(msg) = self.traffic_rx.try_recv() {
+            self.scheduler.mark_finished(RefreshTask::Traffic);
+            match msg.result {
+                Ok(view) => {
+                    self.traffic_view = Some(view);
+                    self.traffic_error = None;
+                }
+                Err(err) => self.traffic_error = Some(err),
+            }
+        }
         let mut op_finished = false;
         while let Ok(msg) = self.op_rx.try_recv() {
             self.op_in_flight = false;
@@ -496,6 +532,10 @@ impl WagApp {
             {
                 self.spawn_config_query();
             }
+            if self.page == UiPage::Traffic && self.scheduler.force_start(RefreshTask::Traffic, now)
+            {
+                self.spawn_traffic_query();
+            }
         }
     }
 
@@ -523,6 +563,9 @@ impl WagApp {
                 .try_start(RefreshTask::ConfigIntegrity, now_ms)
         {
             self.spawn_config_query();
+        }
+        if self.page == UiPage::Traffic && self.scheduler.try_start(RefreshTask::Traffic, now_ms) {
+            self.spawn_traffic_query();
         }
     }
 
@@ -553,6 +596,10 @@ impl WagApp {
                 .force_start(RefreshTask::ConfigIntegrity, now_ms)
         {
             self.spawn_config_query();
+        }
+        if self.page == UiPage::Traffic && self.scheduler.force_start(RefreshTask::Traffic, now_ms)
+        {
+            self.spawn_traffic_query();
         }
     }
 
@@ -672,6 +719,35 @@ impl WagApp {
             self.scheduler.mark_finished(RefreshTask::ConfigIntegrity);
             self.config_view = None;
             self.config_error = Some("无法创建配置完整性查询线程".to_string());
+        }
+    }
+
+    fn spawn_traffic_query(&mut self) {
+        let tx = self.traffic_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ui-traffic".to_string())
+            .spawn(move || {
+                let request = ServiceRequest::new(QUERY_TRAFFIC, Value::Null);
+                let result = PipeClient::new()
+                    .request(&request, Duration::from_secs(3))
+                    .map_err(|err| err.to_string())
+                    .and_then(|response| {
+                        if !response.ok {
+                            return Err(response
+                                .message
+                                .or(response.error_code)
+                                .unwrap_or_else(|| "流量查询失败".to_string()));
+                        }
+                        serde_json::from_value::<TrafficView>(response.data)
+                            .map_err(|err| err.to_string())
+                    });
+                let _ = tx.send(TrafficMsg { result });
+            })
+            .is_ok();
+        if !spawned {
+            self.scheduler.mark_finished(RefreshTask::Traffic);
+            self.traffic_view = None;
+            self.traffic_error = Some("无法创建流量查询线程".to_string());
         }
     }
 
@@ -954,6 +1030,7 @@ impl WagApp {
             UiPage::StrictWhitelist => self.whitelist_page(ui),
             UiPage::Logs => self.logs_page(ui),
             UiPage::Dns => self.dns_page(ui),
+            UiPage::Traffic => self.traffic_page(ui),
             UiPage::Protection => self.protection_page(ui),
             UiPage::Settings => self.settings_page(ui),
             other => self.placeholder_page(ui, other),
@@ -2596,6 +2673,483 @@ impl WagApp {
         self.flush_actions(pending);
     }
 
+    fn traffic_page(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let view = self.traffic_view.clone();
+        let local_error = self.traffic_error.clone();
+        let mut manual_refresh = false;
+
+        ui.horizontal(|ui| {
+            ui.heading(lang.text(Text::NavTraffic));
+            ui.separator();
+            if self.scheduler.is_in_flight(RefreshTask::Traffic) {
+                ui.label(lang.pick("刷新中…", "Refreshing…"));
+            } else if self.scheduler.auto_refresh() {
+                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+            } else {
+                ui.label(lang.pick("自动刷新已关闭", "Auto refresh off"));
+            }
+            ui.separator();
+            if ui.button(lang.text(Text::Refresh)).clicked() {
+                manual_refresh = true;
+            }
+        });
+        ui.label(
+            egui::RichText::new(lang.pick(
+                "累计值跨服务重启保留；5 分钟曲线在服务重启或清空后重置；数据来自 Npcap（仅解析 TCP/UDP 头，不含载荷）。",
+                "Cumulative totals persist across service restarts; the 5-minute chart resets on service restart or clear; data comes from Npcap (TCP/UDP headers only, no payload).",
+            ))
+            .small()
+            .weak(),
+        );
+        if manual_refresh {
+            let now = self.now_ms();
+            self.request_manual_refresh(now);
+        }
+        ui.add_space(4.0);
+
+        if let Some(view) = &view {
+            let status = &view.status;
+            if !status.npcap_available {
+                let mut warning = format!(
+                    "{}: {}",
+                    lang.pick(
+                        "未检测到 Npcap，流量统计不可用",
+                        "Npcap is not available; traffic stats are disabled",
+                    ),
+                    lang.pick(
+                        "请安装 Npcap（安装时勾选 WinPcap 兼容模式），并确认 WinAppGuard 服务以管理员权限运行。",
+                        "Install Npcap (enable WinPcap compatible mode) and ensure the WinAppGuard service runs as administrator.",
+                    ),
+                );
+                if let Some(err) = status
+                    .last_error
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|err| !err.is_empty())
+                {
+                    warning.push_str(&format!("\n{}: {err}", lang.pick("最近错误", "Last error")));
+                }
+                egui::Frame::group(ui.style())
+                    .stroke(egui::Stroke::new(1.0, TRAFFIC_WARN_COLOR))
+                    .show(ui, |ui| {
+                        ui.colored_label(TRAFFIC_WARN_COLOR, egui::RichText::new(warning).strong());
+                    });
+                ui.add_space(4.0);
+            } else {
+                ui.horizontal(|ui| {
+                    let version = status
+                        .npcap_version
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|version| !version.is_empty());
+                    let text = match version {
+                        Some(version) => format!("Npcap {version}"),
+                        None => "Npcap".to_string(),
+                    };
+                    let resp = ui.label(text);
+                    if let Some(path) = status
+                        .wpcap_path
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|path| !path.is_empty())
+                    {
+                        resp.on_hover_text(format!("wpcap: {path}"));
+                    }
+                });
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                if !status.collecting {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("未采集", "Not collecting"));
+                } else if status.paused {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("已暂停", "Paused"));
+                } else {
+                    ui.colored_label(TRAFFIC_OK_COLOR, lang.pick("采集中", "Collecting"));
+                }
+                ui.separator();
+                ui.label(format!(
+                    "{} {}",
+                    lang.pick("统计起点", "Since"),
+                    format_local_time(status.started_unix_ms)
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{} {}/s",
+                    lang.pick("上传", "Upload"),
+                    format_bytes(status.rate_out_bps)
+                ));
+                ui.label(format!(
+                    "{} {}/s",
+                    lang.pick("下载", "Download"),
+                    format_bytes(status.rate_in_bps)
+                ));
+                ui.separator();
+                ui.label(format!("PPS {}", status.pps));
+                ui.separator();
+                ui.label(format!(
+                    "{} {}",
+                    lang.pick("丢包", "Dropped"),
+                    status.dropped
+                ));
+                ui.separator();
+                let adapter_text = if status.failed_adapter_count > 0 {
+                    format!(
+                        "{} {} ({} {})",
+                        lang.pick("网卡", "Adapters"),
+                        status.adapter_count,
+                        lang.pick("失败", "failed"),
+                        status.failed_adapter_count
+                    )
+                } else {
+                    format!("{} {}", lang.pick("网卡", "Adapters"), status.adapter_count)
+                };
+                let hover = view
+                    .adapters
+                    .iter()
+                    .map(|adapter| {
+                        let mut line =
+                            format!("{} ({}) {}", adapter.device, adapter.name, adapter.state);
+                        if let Some(err) = adapter
+                            .last_error
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|err| !err.is_empty())
+                        {
+                            line.push_str(" - ");
+                            line.push_str(err);
+                        }
+                        line
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let adapter_resp = if status.failed_adapter_count > 0 {
+                    ui.colored_label(TRAFFIC_WARN_COLOR, adapter_text)
+                } else {
+                    ui.label(adapter_text)
+                };
+                if !hover.is_empty() {
+                    adapter_resp.on_hover_text(hover);
+                }
+            });
+        }
+        let last_error = view
+            .as_ref()
+            .and_then(|v| {
+                v.status
+                    .last_error
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|err| !err.is_empty())
+                    .map(str::to_string)
+            })
+            .or(local_error);
+        if let Some(err) = &last_error {
+            ui.colored_label(
+                TRAFFIC_WARN_COLOR,
+                format!("{}: {err}", lang.pick("最近错误", "Last error")),
+            );
+        }
+        ui.add_space(4.0);
+
+        ui.horizontal(|ui| {
+            ui.label(lang.text(Text::Search));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.traffic_search)
+                    .hint_text(lang.pick(
+                        "按程序名、路径或 PID 过滤",
+                        "Filter by program, path or PID",
+                    ))
+                    .desired_width(280.0),
+            );
+            ui.separator();
+            if let Some(view) = &view {
+                let paused = view.status.paused;
+                let label = if paused {
+                    lang.pick("继续采集", "Resume")
+                } else {
+                    lang.pick("暂停采集", "Pause")
+                };
+                if ui.button(label).clicked() {
+                    pending.push(PendingAction {
+                        command: CONFIGURE_TRAFFIC,
+                        params: json!({ "paused": !paused }),
+                        label: label.to_string(),
+                    });
+                }
+            }
+            if ui.button(lang.pick("清空…", "Clear…")).clicked() {
+                self.traffic_confirm_clear = true;
+            }
+        });
+        if self.traffic_confirm_clear {
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    lang.pick(
+                        "确认清空全部流量统计（累计值清零并重置 5 分钟曲线）？",
+                        "Clear all traffic stats (totals reset and 5-minute chart cleared)?",
+                    ),
+                );
+                if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
+                    pending.push(PendingAction {
+                        command: CLEAR_TRAFFIC,
+                        params: Value::Null,
+                        label: lang.pick("清空流量统计", "Clear traffic stats").to_string(),
+                    });
+                    self.traffic_confirm_clear = false;
+                }
+                if ui.button(lang.pick("取消", "Cancel")).clicked() {
+                    self.traffic_confirm_clear = false;
+                }
+            });
+        }
+        ui.add_space(6.0);
+
+        let Some(view) = view else {
+            if let Some(err) = &last_error {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    format!(
+                        "{}: {err}",
+                        lang.pick("流量查询失败", "Traffic query failed")
+                    ),
+                );
+            } else {
+                ui.label(lang.pick(
+                    "暂无流量统计数据，等待服务采集…",
+                    "No traffic stats yet; waiting for the service to collect.",
+                ));
+            }
+            self.flush_actions(pending);
+            return;
+        };
+
+        ui.horizontal(|ui| {
+            ui.strong(lang.pick(
+                "最近 5 分钟（服务重启或清空后重置）",
+                "Last 5 minutes (resets on service restart or clear)",
+            ));
+            ui.separator();
+            ui.colored_label(TRAFFIC_IN_COLOR, lang.pick("下载", "Download"));
+            ui.colored_label(TRAFFIC_OUT_COLOR, lang.pick("上传", "Upload"));
+        });
+        traffic_series_chart(ui, lang, &view.series);
+        ui.add_space(8.0);
+
+        ui.horizontal(|ui| {
+            ui.strong(lang.pick("程序流量", "Program traffic"));
+            ui.separator();
+            ui.label(format!(
+                "{} {}",
+                lang.pick("程序数", "Programs"),
+                view.programs.len()
+            ));
+        });
+        if view.programs.is_empty() {
+            ui.label(lang.pick(
+                "本次服务运行以来还没有统计到任何程序流量",
+                "No program traffic has been recorded since the service started",
+            ));
+        } else {
+            let search = self.traffic_search.trim().to_string();
+            let filtered = filtered_traffic_programs(&view.programs, &search);
+            if filtered.is_empty() {
+                ui.label(lang.pick(
+                    "没有匹配当前过滤条件的程序流量。",
+                    "No program traffic matches the current filter.",
+                ));
+            } else {
+                egui_extras::TableBuilder::new(ui)
+                    .striped(true)
+                    .resizable(true)
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(egui_extras::Column::initial(150.0).clip(true))
+                    .column(egui_extras::Column::remainder().clip(true))
+                    .column(egui_extras::Column::initial(86.0).clip(true))
+                    .column(egui_extras::Column::initial(86.0).clip(true))
+                    .column(egui_extras::Column::initial(86.0).clip(true))
+                    .column(egui_extras::Column::initial(150.0).clip(true))
+                    .header(24.0, |mut header| {
+                        for key in [
+                            lang.text(Text::ColumnProcess),
+                            lang.text(Text::ColumnPath),
+                            lang.pick("上传", "Upload"),
+                            lang.pick("下载", "Download"),
+                            lang.pick("总计", "Total"),
+                            lang.pick("最后活动", "Last active"),
+                        ] {
+                            header.col(|ui| {
+                                ui.strong(key);
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(22.0, filtered.len(), |mut row| {
+                            let program = filtered[row.index()];
+                            row.col(|ui| {
+                                let name = if program.name.trim().is_empty() {
+                                    program.key.as_str()
+                                } else {
+                                    program.name.as_str()
+                                };
+                                let mut hover = name.to_string();
+                                if !program.pids.is_empty() {
+                                    let pids = program
+                                        .pids
+                                        .iter()
+                                        .map(u32::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    hover.push_str(&format!("\nPID: {pids}"));
+                                }
+                                if !program.key.trim().is_empty() {
+                                    hover.push_str(&format!("\n{}", program.key));
+                                }
+                                ui.label(name).on_hover_text(hover);
+                            });
+                            row.col(|ui| {
+                                let path = program
+                                    .path
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|path| !path.is_empty());
+                                match path {
+                                    Some(path) if program.is_path_known => {
+                                        ui.label(path).on_hover_text(path);
+                                    }
+                                    Some(path) => {
+                                        ui.label(lang.pick("(无法获取)", "(unavailable)"))
+                                            .on_hover_text(path);
+                                    }
+                                    None => {
+                                        ui.label(lang.pick("(无法获取)", "(unavailable)"))
+                                            .on_hover_text(program.key.as_str());
+                                    }
+                                }
+                            });
+                            row.col(|ui| {
+                                ui.monospace(format_bytes(program.bytes_out));
+                            });
+                            row.col(|ui| {
+                                ui.monospace(format_bytes(program.bytes_in));
+                            });
+                            row.col(|ui| {
+                                ui.monospace(format_bytes(
+                                    program.bytes_in.saturating_add(program.bytes_out),
+                                ));
+                            });
+                            row.col(|ui| {
+                                let last = if program.last_seen_unix_ms > 0 {
+                                    format_local_time(program.last_seen_unix_ms)
+                                } else {
+                                    "-".to_string()
+                                };
+                                ui.monospace(last);
+                            });
+                        });
+                    });
+            }
+        }
+        ui.add_space(8.0);
+
+        let adapters = view.adapters.clone();
+        let collapsing = egui::CollapsingHeader::new(lang.pick("网卡统计", "Adapters"))
+            .default_open(self.traffic_show_adapters)
+            .show(ui, |ui| {
+                if adapters.is_empty() {
+                    ui.label(lang.pick(
+                        "暂无网卡统计（未采集或未找到 Npcap）。",
+                        "No adapter stats yet (not collecting or Npcap not found).",
+                    ));
+                } else {
+                    egui_extras::TableBuilder::new(ui)
+                        .striped(true)
+                        .resizable(true)
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(egui_extras::Column::initial(110.0).clip(true))
+                        .column(egui_extras::Column::initial(110.0).clip(true))
+                        .column(egui_extras::Column::initial(64.0).clip(true))
+                        .column(egui_extras::Column::initial(78.0).clip(true))
+                        .column(egui_extras::Column::initial(78.0).clip(true))
+                        .column(egui_extras::Column::initial(72.0).clip(true))
+                        .column(egui_extras::Column::initial(72.0).clip(true))
+                        .column(egui_extras::Column::initial(78.0).clip(true))
+                        .column(egui_extras::Column::initial(68.0).clip(true))
+                        .column(egui_extras::Column::remainder().clip(true))
+                        .header(24.0, |mut header| {
+                            for key in [
+                                lang.pick("设备", "Device"),
+                                lang.pick("名称", "Name"),
+                                lang.pick("状态", "State"),
+                                lang.pick("上传", "Upload"),
+                                lang.pick("下载", "Download"),
+                                lang.pick("TCP 包", "TCP pkts"),
+                                lang.pick("UDP 包", "UDP pkts"),
+                                lang.pick("接收", "Received"),
+                                lang.pick("丢包", "Dropped"),
+                                lang.pick("错误", "Error"),
+                            ] {
+                                header.col(|ui| {
+                                    ui.strong(key);
+                                });
+                            }
+                        })
+                        .body(|body| {
+                            body.rows(22.0, adapters.len(), |mut row| {
+                                let adapter = &adapters[row.index()];
+                                row.col(|ui| {
+                                    ui.label(&adapter.device).on_hover_text(&adapter.device);
+                                });
+                                row.col(|ui| {
+                                    ui.label(&adapter.name).on_hover_text(&adapter.name);
+                                });
+                                row.col(|ui| {
+                                    ui.label(&adapter.state).on_hover_text(&adapter.state);
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(format_bytes(adapter.bytes_out));
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(format_bytes(adapter.bytes_in));
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(adapter.tcp_packets.to_string());
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(adapter.udp_packets.to_string());
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(adapter.received.to_string());
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(adapter.dropped.to_string());
+                                });
+                                row.col(|ui| {
+                                    match adapter
+                                        .last_error
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|err| !err.is_empty())
+                                    {
+                                        Some(err) => {
+                                            ui.colored_label(TRAFFIC_WARN_COLOR, err)
+                                                .on_hover_text(err);
+                                        }
+                                        None => {
+                                            ui.label("-");
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                }
+            });
+        self.traffic_show_adapters = collapsing.openness > 0.0;
+        self.flush_actions(pending);
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         let before_lang = self.lang;
         let before_dark = self.dark;
@@ -2947,6 +3501,132 @@ fn retention_label(index: usize, lang: Lang) -> String {
     }
 }
 
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let value = bytes as f64;
+    if value < KB {
+        format!("{bytes} B")
+    } else if value < MB {
+        format!("{:.1} KB", value / KB)
+    } else if value < GB {
+        format!("{:.1} MB", value / MB)
+    } else {
+        format!("{:.1} GB", value / GB)
+    }
+}
+
+fn traffic_program_matches(program: &TrafficProgramDto, query: &str) -> bool {
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    if program.name.to_ascii_lowercase().contains(&query) {
+        return true;
+    }
+    if let Some(path) = &program.path {
+        if path.to_ascii_lowercase().contains(&query) {
+            return true;
+        }
+    }
+    program
+        .pids
+        .iter()
+        .any(|pid| pid.to_string().contains(&query))
+}
+
+fn filtered_traffic_programs<'a>(
+    programs: &'a [TrafficProgramDto],
+    query: &str,
+) -> Vec<&'a TrafficProgramDto> {
+    programs
+        .iter()
+        .filter(|program| traffic_program_matches(program, query))
+        .collect()
+}
+
+fn series_max(bytes_in: &[u64], bytes_out: &[u64]) -> u64 {
+    bytes_in
+        .iter()
+        .chain(bytes_out.iter())
+        .copied()
+        .max()
+        .unwrap_or(0)
+}
+
+fn normalize_series(values: &[u64], max: u64) -> Vec<f32> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    if max == 0 {
+        return vec![0.0; values.len()];
+    }
+    let denom = max as f64;
+    values
+        .iter()
+        .map(|&value| ((value as f64) / denom).clamp(0.0, 1.0) as f32)
+        .collect()
+}
+
+fn traffic_series_chart(ui: &mut egui::Ui, lang: Lang, series: &TrafficSeriesDto) {
+    let max = series_max(&series.bytes_in, &series.bytes_out);
+    let (response, painter) = ui.allocate_painter(
+        egui::vec2(ui.available_width(), 110.0),
+        egui::Sense::hover(),
+    );
+    let rect = response.rect;
+    let visuals = ui.visuals();
+    painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    if max == 0 {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            lang.pick("暂无可绘制的流量数据", "No traffic data to plot yet"),
+            egui::FontId::proportional(13.0),
+            visuals.weak_text_color(),
+        );
+        return;
+    }
+    let plot = rect.shrink2(egui::vec2(4.0, 6.0));
+    let draw_series = |values: &[u64], color: egui::Color32| {
+        let count = values.len();
+        if count == 0 || plot.width() <= 0.0 || plot.height() <= 0.0 {
+            return;
+        }
+        let normalized = normalize_series(values, max);
+        let points: Vec<egui::Pos2> = normalized
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let x = if count == 1 {
+                    plot.center().x
+                } else {
+                    plot.left() + plot.width() * (index as f32) / ((count - 1) as f32)
+                };
+                let y = plot.bottom() - plot.height() * value.clamp(0.0, 1.0);
+                egui::pos2(x, y)
+            })
+            .collect();
+        if points.len() == 1 {
+            painter.circle_filled(points[0], 2.0, color);
+        } else {
+            for pair in points.windows(2) {
+                painter.line_segment([pair[0], pair[1]], egui::Stroke::new(1.5, color));
+            }
+        }
+    };
+    painter.text(
+        rect.left_top() + egui::vec2(4.0, 2.0),
+        egui::Align2::LEFT_TOP,
+        format!("{}: {}", lang.pick("峰值", "Peak"), format_bytes(max)),
+        egui::FontId::monospace(11.0),
+        visuals.weak_text_color(),
+    );
+    draw_series(&series.bytes_in, TRAFFIC_IN_COLOR);
+    draw_series(&series.bytes_out, TRAFFIC_OUT_COLOR);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3203,5 +3883,199 @@ mod tests {
         assert_eq!(config.events.len(), 1);
         assert_eq!(config.events[0].summary, "dns changed");
         assert_eq!(config.events[0].new_value, "1.1.1.1");
+    }
+
+    fn sample_program(name: &str, path: Option<&str>, pids: Vec<u32>) -> TrafficProgramDto {
+        TrafficProgramDto {
+            key: path
+                .map(|value| value.to_ascii_lowercase())
+                .unwrap_or_else(|| "unattributed".to_string()),
+            path: path.map(str::to_string),
+            name: name.to_string(),
+            is_path_known: path.is_some(),
+            pids,
+            bytes_in: 0,
+            bytes_out: 0,
+            tcp_bytes_in: 0,
+            tcp_bytes_out: 0,
+            udp_bytes_in: 0,
+            udp_bytes_out: 0,
+            packets_in: 0,
+            packets_out: 0,
+            last_seen_unix_ms: 0,
+        }
+    }
+
+    #[test]
+    fn traffic_byte_formatting() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1), "1 B");
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1024), "1.0 KB");
+        assert_eq!(format_bytes(1536), "1.5 KB");
+        assert_eq!(format_bytes(1024 * 1024), "1.0 MB");
+        assert_eq!(format_bytes(1_572_864), "1.5 MB");
+        assert_eq!(format_bytes(1024 * 1024 * 1024), "1.0 GB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.0 GB");
+    }
+
+    #[test]
+    fn traffic_filter_matches_name_path_and_pid_case_insensitively() {
+        let programs = vec![
+            sample_program("Browser.exe", Some(r"C:\Apps\Browser.exe"), vec![42]),
+            sample_program("svc.exe", Some(r"C:\Windows\System32\svc.exe"), vec![7]),
+            sample_program("unattributed", None, vec![]),
+        ];
+        assert_eq!(filtered_traffic_programs(&programs, "").len(), 3);
+        assert_eq!(filtered_traffic_programs(&programs, "   ").len(), 3);
+        assert_eq!(filtered_traffic_programs(&programs, "BROWSER").len(), 1);
+        assert_eq!(filtered_traffic_programs(&programs, "system32").len(), 1);
+        assert_eq!(filtered_traffic_programs(&programs, "42").len(), 1);
+        assert_eq!(
+            filtered_traffic_programs(&programs, "unattributed").len(),
+            1
+        );
+        assert!(filtered_traffic_programs(&programs, "does-not-exist").is_empty());
+
+        let names: Vec<&str> = filtered_traffic_programs(&programs, "exe")
+            .iter()
+            .map(|program| program.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Browser.exe", "svc.exe"]);
+    }
+
+    #[test]
+    fn traffic_series_max_and_normalization_are_safe() {
+        assert_eq!(series_max(&[], &[]), 0);
+        assert_eq!(series_max(&[0, 0], &[0]), 0);
+        assert_eq!(series_max(&[7], &[]), 7);
+        assert_eq!(series_max(&[10, 40, 20], &[5, 60]), 60);
+        assert_eq!(series_max(&[10, 40], &[5, 60, 30]), 60);
+
+        assert!(normalize_series(&[], 100).is_empty());
+        assert!(normalize_series(&[0, 5], 0)
+            .iter()
+            .all(|value| value.abs() < 1e-6));
+
+        let normalized = normalize_series(&[0, 50, 100], 100);
+        assert_eq!(normalized.len(), 3);
+        assert!((normalized[0] - 0.0).abs() < 1e-6);
+        assert!((normalized[1] - 0.5).abs() < 1e-6);
+        assert!((normalized[2] - 1.0).abs() < 1e-6);
+
+        let clamped = normalize_series(&[200], 100);
+        assert_eq!(clamped.len(), 1);
+        assert!((clamped[0] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn p3_traffic_view_parses_from_json() {
+        let view: TrafficView = serde_json::from_value(json!({
+            "programs": [{
+                "key": r"c:\apps\browser.exe",
+                "path": r"C:\Apps\Browser.exe",
+                "name": "Browser.exe",
+                "isPathKnown": true,
+                "pids": [42, 43],
+                "bytesIn": 2048,
+                "bytesOut": 1024,
+                "tcpBytesIn": 2048,
+                "tcpBytesOut": 1024,
+                "udpBytesIn": 0,
+                "udpBytesOut": 0,
+                "packetsIn": 10,
+                "packetsOut": 8,
+                "lastSeenUnixMs": 1_700_000_000_000i64
+            }],
+            "status": {
+                "collecting": true,
+                "paused": false,
+                "npcapAvailable": true,
+                "npcapVersion": "1.79",
+                "wpcapPath": r"C:\Windows\System32\Npcap\wpcap.dll",
+                "defaultRouteOnly": true,
+                "startedUnixMs": 1_700_000_000_000i64,
+                "adapterCount": 2,
+                "failedAdapterCount": 1,
+                "rateInBps": 4096,
+                "rateOutBps": 1024,
+                "pps": 30,
+                "dropped": 2
+            },
+            "series": {
+                "startUnixMs": 1_700_000_000_000i64,
+                "intervalMs": 1000,
+                "bytesIn": [0, 100, 200],
+                "bytesOut": [10, 20]
+            },
+            "adapters": [{
+                "device": r"\Device\NPF_{1}",
+                "name": "Ethernet",
+                "state": "running",
+                "bytesIn": 100,
+                "bytesOut": 50,
+                "tcpBytesIn": 100,
+                "tcpBytesOut": 50,
+                "udpBytesIn": 0,
+                "udpBytesOut": 0,
+                "tcpPackets": 3,
+                "udpPackets": 0,
+                "received": 5,
+                "dropped": 1
+            }]
+        }))
+        .unwrap();
+        assert_eq!(view.programs.len(), 1);
+        assert_eq!(view.programs[0].pids, vec![42, 43]);
+        assert_eq!(view.programs[0].bytes_in, 2048);
+        assert_eq!(view.programs[0].bytes_out, 1024);
+        assert!(view.programs[0].is_path_known);
+        assert_eq!(view.programs[0].last_seen_unix_ms, 1_700_000_000_000);
+        assert!(view.status.collecting);
+        assert!(!view.status.paused);
+        assert!(view.status.npcap_available);
+        assert_eq!(view.status.npcap_version.as_deref(), Some("1.79"));
+        assert_eq!(view.status.adapter_count, 2);
+        assert_eq!(view.status.failed_adapter_count, 1);
+        assert_eq!(view.status.rate_in_bps, 4096);
+        assert_eq!(view.series.interval_ms, 1000);
+        assert_eq!(view.series.bytes_in, vec![0, 100, 200]);
+        assert_eq!(view.series.bytes_out, vec![10, 20]);
+        assert_eq!(view.adapters.len(), 1);
+        assert_eq!(view.adapters[0].tcp_packets, 3);
+        assert_eq!(view.adapters[0].received, 5);
+        assert!(view.adapters[0].last_error.is_none());
+
+        let minimal: TrafficView = serde_json::from_value(json!({
+            "programs": [],
+            "status": {
+                "collecting": false,
+                "paused": false,
+                "npcapAvailable": false,
+                "defaultRouteOnly": false,
+                "startedUnixMs": 0,
+                "adapterCount": 0,
+                "failedAdapterCount": 0,
+                "rateInBps": 0,
+                "rateOutBps": 0,
+                "pps": 0,
+                "dropped": 0
+            },
+            "series": {
+                "startUnixMs": 0,
+                "intervalMs": 1000,
+                "bytesIn": [],
+                "bytesOut": []
+            },
+            "adapters": []
+        }))
+        .unwrap();
+        assert!(minimal.programs.is_empty());
+        assert!(!minimal.status.npcap_available);
+        assert_eq!(
+            series_max(&minimal.series.bytes_in, &minimal.series.bytes_out),
+            0
+        );
+        assert!(normalize_series(&minimal.series.bytes_in, 0).is_empty());
     }
 }

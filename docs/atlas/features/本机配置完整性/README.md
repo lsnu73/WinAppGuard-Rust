@@ -15,7 +15,7 @@
 - 采集：`crates/configguard/src/lib.rs:collect_snapshot` 只读获取 hosts 归一化内容、HKEY_USERS 下各用户代理/PAC、HKLM WinHTTP、HKLM 组策略与 Tcpip 接口 NameServer/DhcpNameServer；`normalize_hosts` 去注释、校验 IP、名称小写排序去重。
 - 分析：`crates/configguard/src/lib.rs:ConfigAnalyzer` 维护基线、上次观察值 `observed` 与按 `kind|scope` 的 10 分钟告警冷却；首次 `compare` 建立基线不产生事件；已有基线时只对与 `observed` 不同的值生成 `ConfigChange`，新增的非默认项生成新增事件，消失的键只从 observed 移除不告警。
 - 服务：`crates/svc/src/config_integrity.rs:ConfigIntegrityService` 用 `JsonStateFile<ConfigState>` 持久化 config/state.json schema 1，用 `JsonlEventLog<ConfigEventDto>` 持久化 `config/events.jsonl`；内存事件最多 500 条；`start()` 加载状态/事件、立即采集一次并启动每 30 秒循环线程；`stop()` 保存状态并停止线程。
-- 模块与命令：`crates/svc/src/builtin.rs:ConfigIntegrityModule`（order 50）启停服务；`crates/svc/src/router.rs:register_record_handlers` 注册 `query.config-integrity`（Read）、`write.config-integrity.clear`（Write）、`write.config-integrity.rebaseline`（Write）。
+- 模块与命令：`crates/svc/src/builtin.rs:ConfigIntegrityModule`（order 50，P3 在其后增加 order 60 的流量模块）启停服务；`crates/svc/src/router.rs:register_record_handlers` 注册 `query.config-integrity`（Read）、`write.config-integrity.clear`（Write）、`write.config-integrity.rebaseline`（Write）。
 - 界面：`crates/ui/src/app.rs:protection_page` 通过 `spawn_config_query` 查询，展示基线状态、项表与事件表；重新采基线与带确认的清空事件经提权写路径发送。
 - 单测入口：`ConfigIntegrityService::collect_once_for_test` 可在不启动线程的情况下验证采集、变化事件、持久化与清空。
 
@@ -52,6 +52,7 @@
 ## 7. 已知限制与注意事项
 
 - 只告警不自动回滚；用户或企业策略修改 hosts/代理后需自行确认或通过“重新采基线”接受当前配置。
+- 服务模块顺序中 traffic(60) 位于本模块之后，配置完整性停止或失败不影响控制面与其他模块；界面防护页刷新任务间隔 3000ms。
 - DNS 服务器采集来自 TCP/IP 接口注册表键，未按物理网卡过滤 VPN/虚拟网卡，可能包含虚拟接口项；不同接口以 GUID 作为稳定 scope。
 - WinINET 代理按已加载用户 hive 的 SID 作为 scope；离线未加载的用户配置不会被采集。
 - 事件文件当前不按日期裁剪，仅由界面清空与内存 500 条上限约束；旧事件仍保留在 JSONL 文件中供重启恢复读取最近 500 条。

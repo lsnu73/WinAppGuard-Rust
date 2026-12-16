@@ -28,3 +28,8 @@
 | 域名推测 | 「域名猜测」「DNS缓存推测」 | `crates/svc/src/records.rs:DomainIndex` | 用系统 DNS 缓存按 IP 与 TTL 推测连接域名的索引 | DNS ETW 查询记录 |
 | DNS ETW | 「DNS采集会话」「DnsEtwMonitor」 | `crates/corelib/src/dns_etw.rs:DnsEtwMonitor` | 订阅 Microsoft-Windows-DNS-Client 完成事件的实时会话与多订阅者机制 | 审计 DNS 缓存读取 |
 | 本机配置完整性 | 「配置基线」「配置篡改监控」 | `crates/configguard/src/lib.rs:ConfigAnalyzer` | 只读采集 hosts/代理/DNS/策略并与基线比较告警的监控 | 自动配置回滚 |
+
+| 流量统计 | 「流量页」「Traffic」 | `crates/svc/src/traffic.rs:TrafficService` | 基于 Npcap 的按程序/网卡 TCP/UDP 字节与包统计服务 | ETW 事件流、连接表轮询 |
+| Npcap 会话 | 「抓包会话」「NpcapSession」 | `crates/npcap/src/session.rs:NpcapSession` | 动态加载 wpcap 后打开的独占抓包句柄，可被 P5/P6 复用 | 静态链接驱动 |
+| 端口归属 | 「本地端口映射」「PortOwnerTable」 | `crates/traffic/src/owner.rs:PortOwnerTable` | 通过 TCP/UDP 本地端口表把包映射到 PID 与程序路径 | 五元组流归属 |
+| 未归属流量 | 「unattributed」「未知程序流量」 | `crates/traffic/src/aggregator.rs:TrafficAggregator` | 无法匹配本地端口归属的包仍计入网卡统计但单列为未归属 | 伪造程序归属 |

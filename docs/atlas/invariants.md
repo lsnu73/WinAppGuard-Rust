@@ -44,11 +44,11 @@
   - 代码索引：见 [features/状态与日志存储/README.md](features/状态与日志存储/README.md)
   - 修订缘由：空 —— 未修订
 
-- **INV-008** 规则、严格模式、审计、DNS 与配置完整性写命令只允许提权客户端调用，服务端必须依据管道客户端进程令牌判定提权，不得信任客户端自报。
+- **INV-008** 规则、严格模式、审计、DNS、配置完整性与流量统计写命令只允许提权客户端调用，服务端必须依据管道客户端进程令牌判定提权，不得信任客户端自报。
   - 违反代价：普通权限进程可修改或清空防火墙规则、关闭严格模式，导致防护被任意绕过。
-  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `write.rules.*`、`write.strict.*`、`write.audit.*`、`write.dns.*`、`write.config-integrity.*` 标记为 `AccessLevel::Write`；`crates/svc/src/control_plane.rs:client_permissions` 通过 `GetNamedPipeClientProcessId`、`OpenProcessToken` 与 `TokenElevation` 生成权限；`crates/svc/src/router.rs:CommandRouter::dispatch_with_permissions` 对未提权返回 `ErrorCode::NotElevated`。
+  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `write.rules.*`、`write.strict.*`、`write.audit.*`、`write.dns.*`、`write.config-integrity.*`、`write.traffic.*` 标记为 `AccessLevel::Write`；`crates/svc/src/control_plane.rs:client_permissions` 通过 `GetNamedPipeClientProcessId`、`OpenProcessToken` 与 `TokenElevation` 生成权限；`crates/svc/src/router.rs:CommandRouter::dispatch_with_permissions` 对未提权返回 `ErrorCode::NotElevated`。
   - 代码索引：见 [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)
-  - 修订缘由：P2 将写命令范围扩展至审计、DNS 与配置完整性。
+  - 修订缘由：P2 扩展至审计、DNS 与配置完整性，P3 扩展至流量统计。
 
 - **INV-009** 严格模式与临时锁网必须只存在于动态 WFP 会话且不写入持久化状态；服务停止或会话关闭必须自动撤销。
   - 违反代价：落盘的严格模式会在服务重启后意外断网，用户无法通过预期路径恢复；进程崩溃残留持久阻止规则会让系统无法上网。
@@ -72,4 +72,16 @@
   - 违反代价：自动回滚可能覆盖用户或企业策略造成断网或配置损坏，且服务需要本不需要的系统写权限。
   - 强制点：`crates/configguard/src/lib.rs:collect_snapshot` 只调用只读文件/注册表 API；`ConfigAnalyzer::compare` 只更新内存观察值与返回变化事件；`crates/svc/src/config_integrity.rs:ConfigIntegrityService::rebaseline` 是唯一调用 `set_baseline` 的命令入口。
   - 代码索引：见 [features/本机配置完整性/README.md](features/本机配置完整性/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-013** 流量统计的字节与包计数唯一口径为 Npcap 抓包解析，不得在 ETW 流路径上累加字节或混用多套口径。
+  - 违反代价：同一页面数字来源不一致、短连接漏计或与网卡实际吞吐偏差，后续 IDS/事件链引用流量基线会失真。
+  - 强制点：`crates/svc/src/traffic.rs:TrafficService` 只通过 `crates/npcap/src/session.rs:NpcapSession` 与 `crates/npcap/src/packet.rs:parse_packet` 产生流量计数；`crates/traffic/src/aggregator.rs:TrafficAggregator` 只接受 `observe` 的 Npcap 包事实；`crates/contracts/src/traffic.rs:TrafficProgramDto` 来源固定为 Npcap。
+  - 代码索引：见 [features/流量统计/README.md](features/流量统计/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-014** 流量统计只解析报文头与长度，不读取或保存载荷内容；无法归属本地端口的流量必须归入 `unattributed`，不得猜测或伪造 PID。
+  - 违反代价：读取或保存载荷会侵犯用户隐私并增加数据泄露面；伪造归属会把流量算错程序，误导用户封禁或放行决策。
+  - 强制点：`crates/npcap/src/packet.rs:parse_packet` 只返回协议、源/目的 IP 与端口；`crates/npcap/src/session.rs:NpcapSession::open` 默认 snaplen=192；`crates/traffic/src/owner.rs:resolve_endpoint` 未命中本地端口表时返回 `None` 由聚合器归入 `unattributed`。
+  - 代码索引：见 [features/流量统计/README.md](features/流量统计/README.md)
   - 修订缘由：空 —— 未修订

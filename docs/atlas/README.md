@@ -23,7 +23,7 @@
 - 不修改原 C# 项目 `C:\Users\wang\Coding\github\winappguard`，Rust 工程独立演进。
 - 不使用内核驱动或网络过滤驱动，所有拦截依赖 WFP 用户态 API。
 - 受保护进程只禁止被阻止，不禁止被放行。
-- P2 已实现 SQLite 记录层、审计与 DNS 记录以及本机配置完整性；之后不实现流量统计、Suricata、受保护模式密钥生命周期和安装器。
+- P3 已实现 SQLite 记录层、审计与 DNS、本机配置完整性和 Npcap 流量统计；之后不实现 Suricata、受保护模式密钥生命周期和安装器。
 
 ## 核心术语
 
@@ -58,6 +58,7 @@
 | 改严格模式或临时锁网 | [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md) |
 | 改审计、DNS 记录、保留期或历史数据库 | [features/审计与DNS记录/README.md](features/审计与DNS记录/README.md) |
 | 改本机配置完整性、hosts/代理/DNS 基线告警 | [features/本机配置完整性/README.md](features/本机配置完整性/README.md) |
+| 改流量统计、Npcap 抓包、速率曲线或流量归属 | [features/流量统计/README.md](features/流量统计/README.md) |
 | 查系统资源占用与卸载残留 | [system-resources.md](system-resources.md) |
 | 查必须遵守的硬约束 | [invariants.md](invariants.md) |
 | 改模块前判断会牵连谁 | [map.md](map.md) |

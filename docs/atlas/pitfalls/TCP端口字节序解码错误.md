@@ -35,4 +35,4 @@ assertion `left == right` failed
 
 - 功能文档：[../features/界面外壳与连接扫描/README.md](../features/界面外壳与连接扫描/README.md)
 - 触发位置：`crates/corelib/src/tcp.rs:port_from_raw`、`crates/corelib/src/tcp.rs:sockaddr_v4`
-- 同模块的 `query_process_path` 也供 DNS ETW 在事件发生时刻解析进程路径，修改进程路径解析需同时关注连接页与 DNS 记录归属。
+- 同模块的 `query_process_path` 已公开导出，供 DNS ETW 在事件发生时刻解析进程路径以及流量 `PortOwnerTable` 归属程序，修改进程路径解析需同时关注连接页、DNS 记录与流量程序归属。

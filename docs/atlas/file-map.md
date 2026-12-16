@@ -68,3 +68,14 @@
 | `crates/svc/src/records.rs` | [审计与DNS记录](features/审计与DNS记录/README.md) | 服务运行时 | 审计三源、DNS 服务与设置存储 |
 | `crates/svc/src/config_integrity.rs` | [本机配置完整性](features/本机配置完整性/README.md) | 服务运行时 | 配置完整性状态/事件服务 |
 | `crates/wfp/src/block_events.rs` | [WFP过滤封装](features/WFP过滤封装/README.md) | 审计与DNS记录 | WFP CLASSIFY_DROP 事件订阅 |
+| `crates/contracts/src/traffic.rs` | [控制面协议](features/控制面协议/README.md) | 流量统计 | 流量统计 IPC DTO |
+| `crates/npcap/src/lib.rs` | [流量统计](features/流量统计/README.md) | — | Npcap crate 导出 |
+| `crates/npcap/src/ffi.rs` | [流量统计](features/流量统计/README.md) | — | wpcap 函数签名动态解析 |
+| `crates/npcap/src/info.rs` | [流量统计](features/流量统计/README.md) | — | Npcap 定位与版本可用性探测 |
+| `crates/npcap/src/library.rs` | [流量统计](features/流量统计/README.md) | — | 动态加载库与设备枚举过滤 |
+| `crates/npcap/src/session.rs` | [流量统计](features/流量统计/README.md) | — | 可复用独占抓包会话 |
+| `crates/npcap/src/packet.rs` | [流量统计](features/流量统计/README.md) | — | TCP/UDP 报文头解析 |
+| `crates/traffic/src/lib.rs` | [流量统计](features/流量统计/README.md) | — | 流量 crate 导出 |
+| `crates/traffic/src/owner.rs` | [流量统计](features/流量统计/README.md) | — | 本地端口归属表与方向判定 |
+| `crates/traffic/src/aggregator.rs` | [流量统计](features/流量统计/README.md) | — | 程序/网卡聚合、速率与 5 分钟曲线 |
+| `crates/svc/src/traffic.rs` | [流量统计](features/流量统计/README.md) | 服务运行时 | 流量服务、多网卡线程与持久化 |

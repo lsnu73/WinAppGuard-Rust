@@ -41,7 +41,7 @@
 
 ## 5. 对外接口
 
-- Rust 库：`crates/corelib/src/lib.rs` 导出 `AppPaths`、`JsonStateFile`、`LoadOutcome`、`StateError`、`JsonlEventLog`、`FileLog`、`SingleInstance` 与时间/TCP 工具。
+- Rust 库：`crates/corelib/src/lib.rs` 导出 `AppPaths`、`JsonStateFile`、`LoadOutcome`、`StateError`、`JsonlEventLog`、`FileLog`、`SingleInstance`、时间/TCP 工具与 `query_process_path`（供连接页、DNS ETW 与流量端口归属共用）。
 - 文件接口：状态文件 schema 外壳格式 `{ "schema": <u32>, "data": <T> }`；日志与备份命名规则由 `JsonStateFile` 与 `FileLog` 定义。
 - 环境变量：`WAG_SERVICE_DATA_DIR`、`WAG_LOCAL_DATA_DIR` 见 [system-resources.md](../../system-resources.md)。
 

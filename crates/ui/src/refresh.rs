@@ -9,6 +9,7 @@ pub enum RefreshTask {
     Audit,
     Dns,
     ConfigIntegrity,
+    Traffic,
 }
 
 impl RefreshTask {
@@ -20,6 +21,7 @@ impl RefreshTask {
             RefreshTask::Audit => 1500,
             RefreshTask::Dns => 2000,
             RefreshTask::ConfigIntegrity => 3000,
+            RefreshTask::Traffic => 2000,
         }
     }
 }
@@ -191,5 +193,27 @@ mod tests {
         for task in p2 {
             assert!(scheduler.try_start(task, task.interval_ms()));
         }
+
+        assert_eq!(RefreshTask::Traffic.interval_ms(), 2000);
+    }
+
+    #[test]
+    fn p3_traffic_task_is_throttled_to_interval() {
+        let mut scheduler = UiRefreshScheduler::new(true);
+        assert!(scheduler.try_start(RefreshTask::Traffic, 0));
+        assert!(scheduler.is_in_flight(RefreshTask::Traffic));
+        assert!(!scheduler.try_start(RefreshTask::Traffic, 1000));
+        assert!(!scheduler.force_start(RefreshTask::Traffic, 1000));
+
+        scheduler.mark_finished(RefreshTask::Traffic);
+        assert!(!scheduler.try_start(RefreshTask::Traffic, 1999));
+        assert!(scheduler.try_start(RefreshTask::Traffic, 2000));
+        scheduler.mark_finished(RefreshTask::Traffic);
+
+        // 手动刷新不受自动刷新开关与节流限制，但在途时仍不重叠。
+        scheduler.set_auto_refresh(false);
+        assert!(!scheduler.try_start(RefreshTask::Traffic, 10_000));
+        assert!(scheduler.force_start(RefreshTask::Traffic, 2500));
+        assert!(!scheduler.force_start(RefreshTask::Traffic, 2500));
     }
 }
