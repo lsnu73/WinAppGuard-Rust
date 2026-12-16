@@ -1,6 +1,6 @@
 # 状态与日志存储
 
-- 最后校验：2026-12-16（@ `master`）
+- 最后校验：2026-12-17（@ `master`）
 - 状态：开发中
 
 ## 1. 业务需求
@@ -18,7 +18,7 @@
 - 事件日志：`crates/corelib/src/event_log.rs:JsonlEventLog::append` 创建父目录并追加一行 JSON；配置 `max_bytes` 时若现有文件长度加新行超限则先删除旧 `.1` 并把当前文件改名为 `.1`；`read_all` 按 `.1` 在前、当前文件在后读取并跳过空行与坏行；`tail(limit)` 截取末尾；`clear` 删除两份文件并容忍不存在。
 - 文件日志：`crates/corelib/src/file_log.rs:FileLog::new` 创建目录并调用 `cleanup_old`，只删除文件名以 `<name>-` 开头、`.log` 结尾且修改时间早于 `retain_days` 天的文件；写入时拼本地时间、级别、错误码并把消息中的换行替换为空格，追加到 `<dir>/<name>-YYYYMMDD.log`；可选 `with_stderr` 同时回显 stderr。
 - 单实例：`crates/corelib/src/single_instance.rs:SingleInstance::acquire` 创建 `Local\<name>` 命名互斥体，`GetLastError` 为 `ERROR_ALREADY_EXISTS` 时关闭句柄并返回 `AlreadyExists`；守卫 Drop 关闭互斥体句柄。
-- 时钟：`crates/corelib/src/clock.rs:now_unix_ms`、`compact_timestamp`、`local_from_unix_ms` 提供 Unix 毫秒与本地时间格式化工具。
+- 时钟：`crates/corelib/src/clock.rs:now_unix_ms`、`compact_timestamp`、`local_from_unix_ms`、`boot_time_unix_ms` 提供 Unix 毫秒、本地时间与开机时刻估算工具。
 
 ## 3. 涉及文件
 
@@ -29,7 +29,7 @@
 | `crates/corelib/src/event_log.rs` | JSONL 追加与轮转日志 | `JsonlEventLog::append`、`read_all`、`tail`、`clear` | 可选单备份轮转，读取容忍坏行 |
 | `crates/corelib/src/file_log.rs` | 按天服务日志与保留期清理 | `FileLog::new`、`info`、`warn`、`error`、`cleanup_old` | 依赖 `chrono` 本地时间；无单文件上限 |
 | `crates/corelib/src/single_instance.rs` | 命名互斥体单实例守卫 | `SingleInstance::acquire` | 依赖 Win32 `CreateMutexW`；名称限定 `Local\` |
-| `crates/corelib/src/clock.rs` | 时间工具 | `now_unix_ms`、`compact_timestamp`、`local_from_unix_ms` | 依赖 `chrono`；备份时间戳来自 `compact_timestamp` |
+| `crates/corelib/src/clock.rs` | 时间工具 | `now_unix_ms`、`compact_timestamp`、`local_from_unix_ms`、`boot_time_unix_ms` | 依赖 `chrono` 与 `GetTickCount64`；到期规则用开机时刻判断 |
 | `crates/corelib/src/lib.rs` | 公共导出 | `pub use` | 对 svc/ui 暴露路径、日志与状态类型 |
 
 ## 4. 数据流 / 关键流程
@@ -53,7 +53,7 @@
 
 ## 7. 已知限制与注意事项
 
-- 状态文件目前由库提供，界面设置使用 schema 1；服务端业务状态文件将在后续阶段接入。
+- 状态文件由库提供，界面设置与服务端 rules-state.json 均使用 schema 1；rules-state.json 的规则语义见 [规则管理与严格模式](../规则管理与严格模式/README.md)。
 - `FileLog` 不限制单文件大小，只按天滚动并保留 14 天；大日志需要后续评估大小轮转。
 - `JsonStateFile` 旧格式兼容只处理无外壳或更低 schema，不做字段级迁移；字段变更需提升调用方 schema 并在读取处补迁移。
 - 服务日志目录、界面目录与 `WFP` 持久对象都由不同组件创建，卸载清理尚未统一，见 [system-resources.md](../../system-resources.md)。
