@@ -1,6 +1,6 @@
 # 界面外壳与连接扫描
 
-- 最后校验：2026-12-16（@ `master`）
+- 最后校验：2026-12-17（@ `master`）
 - 状态：开发中
 
 ## 1. 业务需求
@@ -13,10 +13,11 @@
 ## 2. 入口与调用链
 
 - 图形入口：无参数启动 `crates/ui/src/main.rs:main` → `run_gui` 先 `SingleInstance::acquire("WinAppGuard.UI")`，设置 `NativeOptions` 窗口尺寸后 `eframe::run_native` 创建 `WagApp`。
-- 应用初始化：`crates/ui/src/app.rs:WagApp::new` 读取 `AppPaths::from_env` 并创建本地目录，通过 `JsonStateFile` 读取设置，解析语言与主题，调用 `theme::install_fonts` 与 `theme::apply`，建立状态和连接两个 mpsc 通道，初始页为连接页。
-- 帧循环：`WagApp::ui` 每帧调用 `poll_background` 排空后台结果并更新 `service`、`connections`、缓存与调度器状态；`maybe_start_refresh` 仅当调度器 `try_start` 允许时启动线程；随后 `request_repaint_after(200ms)` 并绘制顶部状态栏、左侧导航与中央页面。
-- 刷新线程：`spawn_status_request` 在 `ui-status` 线程调用 `PipeClient::new().status(800ms)` 发送结果；`spawn_connections_scan` 把 `ProcessPathCache` 移入 `ui-conn-scan` 线程调用 `scan_tcp_connections_with_cache`，计时并回传；后台结果到达后由 `mark_finished` 结束在途状态。
-- 连接页：`connections_page` 渲染标题、连接总数、上次扫描耗时与搜索框；搜索通过 `connection_matches` 对进程名、路径、PID、本地/远端地址和状态做大小写不敏感匹配；结果用 `egui_extras::TableBuilder` 行虚拟化渲染六列表格。
+- 应用初始化：`crates/ui/src/app.rs:WagApp::new` 读取 `AppPaths::from_env` 并创建本地目录，通过 `JsonStateFile` 读取设置，解析语言与主题，调用 `theme::install_fonts` 与 `theme::apply`，构建托盘 `TrayHandle`、读取开机自启状态，建立状态、连接、规则与操作通道，初始页为连接页；`--autostart` 启动时首帧隐藏到托盘。
+- 帧循环：`WagApp::ui` 每帧先处理托盘菜单/点击事件与关闭收进托盘逻辑，再调用 `poll_background` 排空后台结果并更新 `service`、`connections`、`rules`、缓存与调度器状态；`maybe_start_refresh` 仅当调度器 `try_start` 允许时启动状态、规则与连接线程；随后 `request_repaint_after(200ms)` 并绘制顶部状态栏、左侧导航与中央页面。
+- 刷新线程：`spawn_status_request` 在 `ui-status` 线程调用 `PipeClient::new().status(800ms)`；`spawn_rules_request` 在 `ui-rules` 线程发送 `rules.list` 解析 `RulesView`；`spawn_connections_scan` 把 `ProcessPathCache` 与签名缓存移入 `ui-conn-scan` 线程调用 `scan_tcp_connections_with_cache`，对唯一进程路径调用 `corelib::verify_authenticode` 并计时回传；后台结果到达后由 `mark_finished` 结束在途状态。
+- 连接页：`connections_page` 渲染连接总数、搜索、隐藏回环/监听/已结束、按程序汇总、排序与行操作；`crates/ui/src/p1.rs:filtered_connections` 完成筛选与排序，`summarize_connections` 按程序路径或 PID 聚合；表格显示规则状态（`rule_state_for`）、签名状态（`verify_authenticode` 结果）和阻止/解除/加白按钮，操作经 `elevation::send_command` 进入提权写路径。
+- 规则页：`blocklist_page` 与 `whitelist_page` 通过 `rule_add_form` 添加程序/IP/文件夹规则，选择分组与 4 种到期方式，支持分组筛选、设置分组、删除本组、两次确认清空、本地文件导入导出；白名单页还提供严格模式开关、刷新与 30 分钟/2 小时临时锁网按钮。
 - 设置页：`settings_page` 提供语言与主题单选，变更时调用 `theme::apply` 并 `save_settings` 以 schema 1 写入设置文件；同时展示数据目录路径与关于信息。
 - 连接扫描：`crates/corelib/src/tcp.rs:scan_tcp_connections_with_cache` 分别查询 IPv4/IPv6 `GetExtendedTcpTable`，`port_from_raw` 按网络字节序取低 16 位端口，`ProcessPathCache::resolve` 用 `OpenProcess` + `QueryFullProcessImageNameW` 解析进程路径，解析失败不写入缓存；结果按进程名、PID、地址排序。
 - 自检入口：`ui.exe --check` → `crates/ui/src/main.rs:run_check` 打印数据目录与字体路径，探测默认服务管道 500ms，扫描 TCP 连接，全部成功时输出 `UI CHECK OK` 并返回 0，扫描失败返回 1。
@@ -27,11 +28,16 @@
 | 文件 | 角色 | 关键符号 | 依赖与备注 |
 |---|---|---|---|
 | `crates/ui/src/main.rs` | 图形入口与无窗口自检 | `run_gui`、`run_check` | 依赖 `eframe`、`PipeClient`、`SingleInstance` |
-| `crates/ui/src/app.rs` | 应用状态、页面与后台刷新 | `WagApp`、`connection_matches`、`format_uptime`、`UiSettings` | 依赖 `UiRefreshScheduler`、`JsonStateFile`、`egui_extras` |
+| `crates/ui/src/app.rs` | 应用状态、页面与后台刷新 | `WagApp`、`connections_page`、`blocklist_page`、`whitelist_page`、`UiSettings` | 依赖 `p1`、`elevation`、`autostart`、`tray`、`egui_extras` |
+| `crates/ui/src/p1.rs` | 连接筛选排序汇总与规则合成 | `filtered_connections`、`summarize_connections`、`rule_state_for`、`expiry_display` | 纯逻辑单测 |
+| `crates/ui/src/elevation.rs` | UAC 提权写命令 | `send_command`、`elevated_script` | 拉起同目录 `svc.exe --elevated-ipc` |
+| `crates/ui/src/autostart.rs` | 开机自启 | `is_enabled`、`set_enabled`、`autostart_command_for` | 写 HKCU Run 项 |
+| `crates/ui/src/tray.rs` | 系统托盘图标与菜单 | `TrayHandle`、`TrayAction` | 依赖 `tray-icon` |
 | `crates/ui/src/refresh.rs` | 统一刷新调度 | `RefreshTask`、`UiRefreshScheduler` | 独立节流、在途去重、手动刷新 |
 | `crates/ui/src/i18n.rs` | 中英文文案 | `Lang`、`Text` | 所有页面与控件文案集中映射 |
 | `crates/ui/src/theme.rs` | 主题与中文字体 | `preferred_font_path`、`install_fonts`、`apply` | 从系统字体目录挑 CJK 字体加入回退链 |
 | `crates/corelib/src/tcp.rs` | TCP 表扫描与进程路径缓存 | `scan_tcp_connections_with_cache`、`TcpConnection`、`ProcessPathCache` | 依赖 IpHelper 与 `OpenProcess` |
+| `crates/corelib/src/signature.rs` | Authenticode 签名校验 | `verify_authenticode`、`SignatureStatus` | WinVerifyTrust，不做联网吊销检查 |
 
 ## 4. 数据流 / 关键流程
 
@@ -42,31 +48,33 @@
 
 ## 5. 对外接口
 
-- UI：egui 桌面窗口，9 个页面中连接页与设置页可用，其余页为 P1–P8 占位提示。
-- CLI：`ui.exe --check` 无窗口自检、`--version`、`--help`；无参数启动图形界面。
-- IPC：通过 `contracts::PipeClient` 调用控制面 `status` 命令，协议见 [控制面协议](../控制面协议/README.md)。
+- UI：egui 桌面窗口，连接页、黑名单页、严格白名单页与设置页可用，防护/流量/记录/DNS/IDS 仍为占位；托盘菜单提供显示主界面与退出。
+- CLI：`ui.exe --check` 无窗口自检、`--autostart` 登录自启收进托盘、`--version`、`--help`；无参数启动图形界面。
+- IPC：通过 `contracts::PipeClient` 调用控制面 `status`、`rules.list`、`rules.export` 与 `write.*` 命令，协议见 [控制面协议](../控制面协议/README.md) 与 [规则管理与严格模式](../规则管理与严格模式/README.md)。
 
 ## 6. 配置与依赖
 
 - 环境变量：`WAG_LOCAL_DATA_DIR`、`WAG_SERVICE_DATA_DIR` 覆盖界面/服务目录；`--check` 与图形启动只读这些路径。
-- 第三方：`eframe` / `egui_extras` 0.38，`serde` / `serde_json`；系统字体从 `C:\Windows\Fonts` 查找微软雅黑、黑体或宋体作为 CJK 回退。
-- 数据表：无；界面设置使用 `JsonStateFile` schema 1。
+- 第三方：`eframe` / `egui_extras` 0.38，`tray-icon` 0.25，`serde` / `serde_json`；系统字体从 `C:\Windows\Fonts` 查找微软雅黑、黑体或宋体作为 CJK 回退；提权写路径调用系统 PowerShell。
+- 数据表：无；界面设置使用 `JsonStateFile` schema 1，自启写 HKCU Run 值 `WinAppGuard`。
 
 ## 7. 已知限制与注意事项
 
-- P0 只有连接页与设置页有实际功能，流量、防护、黑名单、严格白名单、记录、DNS、IDS 页面均为占位文案。
-- 连接页是本机主动扫描，不与服务共享连接快照；后续若增加云查、签名或域名归属需评估是否引入服务端能力。
+- P1 完成后防护、流量、记录、DNS、IDS 页面仍为占位文案；托盘图标构建失败时界面仍可正常使用但没有托盘入口。
+- 连接页是本机主动扫描，不与服务共享连接快照；签名校验按唯一进程路径缓存，首次扫描可能因 WinVerifyTrust 略微变慢。
 - GUI 没有像素级自动化测试，当前由模型单测、调度器单测与 `ui.exe --check` 覆盖；完整交互需手动验证。
 - 字体路径固定为 Windows 系统目录，非中文系统可能找不到候选字体，界面回退默认字体。
-- 修改 TCP 解析字段或连接搜索字段会同时影响连接页展示与测试，见 [map.md](../../map.md)。
+- 界面写命令依赖服务端提权判定与同目录 `svc.exe`；修改 TCP 解析、连接过滤或规则状态字段会同时影响连接页展示与测试，见 [map.md](../../map.md)。
 
 ## 8. 业务规则
 
 - [INV-007](../../invariants.md) —— 界面设置文件沿用原子写与损坏备份策略，不静默覆盖损坏文件。
+- [INV-008](../../invariants.md) —— 写规则与严格模式命令必须经提权路径，未提权请求被服务拒绝。
 
 ## 9. 设计理由
 
 - [连接页本地扫描与统一刷新调度](../../decisions/连接页本地扫描与统一刷新调度.md) —— 连接数据留在界面本地扫描，刷新统一由调度器按任务节流与去重。
+- [提权写命令通过 UAC 助手复用同一管道协议](../../decisions/提权写命令通过UAC助手复用同一管道协议.md) —— 界面写操作经 UAC 助手复用控制面协议。
 
 ## 10. 已知坑点
 

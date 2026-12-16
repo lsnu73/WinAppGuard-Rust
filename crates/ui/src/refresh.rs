@@ -5,6 +5,7 @@ use std::collections::HashMap;
 pub enum RefreshTask {
     ServiceStatus,
     Connections,
+    Rules,
 }
 
 impl RefreshTask {
@@ -12,6 +13,7 @@ impl RefreshTask {
         match self {
             RefreshTask::ServiceStatus => 1500,
             RefreshTask::Connections => 1000,
+            RefreshTask::Rules => 2000,
         }
     }
 }

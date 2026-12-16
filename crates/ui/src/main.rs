@@ -1,7 +1,11 @@
 mod app;
+mod autostart;
+mod elevation;
 mod i18n;
+mod p1;
 mod refresh;
 mod theme;
+mod tray;
 
 use contracts::PipeClient;
 use corelib::{scan_tcp_connections_with_cache, AppPaths, ProcessPathCache, SingleInstance};
@@ -10,7 +14,8 @@ use std::time::Duration;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
-        None => run_gui(),
+        None => run_gui(false),
+        Some("--autostart") => run_gui(true),
         Some("--check") => run_check(),
         Some("--version") | Some("-V") => {
             println!("ui {}", env!("CARGO_PKG_VERSION"));
@@ -29,7 +34,7 @@ fn main() {
     std::process::exit(code);
 }
 
-fn run_gui() -> i32 {
+fn run_gui(start_hidden: bool) -> i32 {
     let _guard = match SingleInstance::acquire("WinAppGuard.UI") {
         Ok(guard) => guard,
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -52,7 +57,7 @@ fn run_gui() -> i32 {
     match eframe::run_native(
         "WinAppGuard",
         options,
-        Box::new(|cc| Ok(Box::new(app::WagApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(app::WagApp::new(cc, start_hidden)))),
     ) {
         Ok(()) => 0,
         Err(err) => {
@@ -101,6 +106,7 @@ fn print_usage() {
     println!("WinAppGuard 界面 {}", env!("CARGO_PKG_VERSION"));
     println!("用法: ui [选项]");
     println!("  (无参数)   启动 egui 界面");
+    println!("  --autostart 由开机自启拉起（与无参数相同）");
     println!("  --check    无窗口自检（路径、字体、服务连通性、TCP 扫描）");
     println!("  --version  显示版本");
     println!("  --help     显示本帮助");

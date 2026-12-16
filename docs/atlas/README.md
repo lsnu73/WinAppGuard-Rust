@@ -1,8 +1,8 @@
 # WinAppGuard · 项目地图（atlas）
 
 > 录「代码做什么、在哪、为什么」：功能正文 + 规则 + 理由 + 坑点 + 隐性依赖。
-> 最后校验：2026-12-16
-> 状态：开发中
+> 最后校验：2026-12-17
+> 状态：维护中
 
 ## 一句话
 
@@ -23,7 +23,7 @@
 - 不修改原 C# 项目 `C:\Users\wang\Coding\github\winappguard`，Rust 工程独立演进。
 - 不使用内核驱动或网络过滤驱动，所有拦截依赖 WFP 用户态 API。
 - 受保护进程只禁止被阻止，不禁止被放行。
-- P0 不实现完整规则管理、审计/DNS、流量统计、Suricata、受保护模式密钥生命周期和安装器。
+- P1 已实现核心防火墙闭环与规则管理；P1 之后不实现审计/DNS、流量统计、Suricata、受保护模式密钥生命周期和安装器。
 
 ## 核心术语
 
@@ -53,7 +53,9 @@
 | 改服务启停、模块宿主或 Windows 服务安装 | [features/服务运行时/README.md](features/服务运行时/README.md) |
 | 改 WFP 子层、过滤器、程序设计规则或 DACL | [features/WFP过滤封装/README.md](features/WFP过滤封装/README.md) |
 | 改状态文件、日志、单实例或数据目录 | [features/状态与日志存储/README.md](features/状态与日志存储/README.md) |
-| 改界面、连接页或 TCP 扫描 | [features/界面外壳与连接扫描/README.md](features/界面外壳与连接扫描/README.md) |
+| 改界面、连接页、托盘或开机自启 | [features/界面外壳与连接扫描/README.md](features/界面外壳与连接扫描/README.md) |
+| 改规则、分组、限时到期、导入导出或提权写路径 | [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md) |
+| 改严格模式或临时锁网 | [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md) |
 | 查系统资源占用与卸载残留 | [system-resources.md](system-resources.md) |
 | 查必须遵守的硬约束 | [invariants.md](invariants.md) |
 | 改模块前判断会牵连谁 | [map.md](map.md) |
@@ -73,6 +75,6 @@
 
 ## 协作约定
 
-- AI 禁改：不修改原 C# 仓库；不把 `crates/corelib` 改名为 `core`；不取消权限失败关闭与受保护进程保护。
+- AI 禁改：不修改原 C# 仓库；不把 `crates/corelib` 改名为 `core`；不取消权限失败关闭、受保护进程保护、服务端令牌提权判定与动态严格模式会话约束。
 - 提交信息：采用 Google Git 提交规范，格式 `<type>(<scope>): <summary>`；文档与相关代码同批提交，不单独提交文档。
 - 分支：当前仓库默认分支为 `master`，后续分支策略待团队确认。

@@ -16,3 +16,10 @@
 | 模块宿主 | 「服务模块管理」「ModuleHost」 | `crates/svc/src/module.rs:ModuleHost` | 按 order 启停服务模块、隔离失败并有限重启的运行时 | Windows 服务控制管理器 SCM |
 | 单实例 | 「只能开一个」「互斥体」 | `crates/corelib/src/single_instance.rs:SingleInstance` | 通过 `Local\` 命名互斥体阻止同名进程重复启动的守卫 | 服务名 `WinAppGuardSvc` |
 | 新程序隔离 | 「guard 命令」「新程序拦截」 | `crates/contracts/src/commands.rs:GUARD_NEW_PROGRAM_BLOCK` | P4 预留给所有者免提权创建动态 WFP 过滤器的命令前缀 | 普通 Write 策略命令 |
+
+| 规则书 | 「规则列表」「rule book」 | `crates/rules/src/model.rs:RuleBook` | 内存规则集合与程序/文件夹/IP 增删、分组、清理操作 | WFP 过滤器 |
+| 规则作用范围 | 「协议端口限制」「scope」 | `crates/rules/src/scope.rs:RuleScope` | 规则限定的协议与远端端口范围，可为空表示任意 | 规则有效期 |
+| 严格模式 | 「只放行白名单」「strict mode」 | `crates/wfp/src/strict.rs:StrictSession` | 动态 WFP 会话内放行白名单并阻止其它出站连接的模式 | 临时锁网 |
+| 临时锁网 | 「定时严格模式」「lockdown」 | `crates/svc/src/rules.rs:RuleManager::lockdown` | 复用严格模式会话并按到期时间自动撤销的定时断网 | 手动严格模式 |
+| 提权助手 | 「UAC helper」「elevated-ipc」 | `crates/svc/src/elevated_ipc.rs:run_elevated_ipc` | 界面经 UAC 拉起的 `svc.exe --elevated-ipc` 进程，代发单个写请求 | 服务本体 |
+| 连接页汇总 | 「按程序汇总」 | `crates/ui/src/p1.rs:summarize_connections` | 按程序路径或 PID 聚合连接数与远端端点的视图模型 | 原始连接行列表 |

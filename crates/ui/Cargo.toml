@@ -9,7 +9,9 @@ contracts.workspace = true
 corelib.workspace = true
 eframe.workspace = true
 egui_extras.workspace = true
+tray-icon.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

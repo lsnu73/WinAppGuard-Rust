@@ -43,3 +43,20 @@
 | `crates/ui/src/refresh.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | 统一刷新调度器 |
 | `crates/ui/src/i18n.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | 中英文文案表 |
 | `crates/ui/src/theme.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | 主题切换与中文字体回退 |
+| `crates/contracts/src/rules.rs` | [控制面协议](features/控制面协议/README.md) | [规则管理与严格模式](features/规则管理与严格模式/README.md) | 规则与严格模式 IPC DTO |
+| `crates/corelib/src/signature.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | Authenticode 签名校验 |
+| `crates/rules/src/lib.rs` | [规则管理与严格模式](features/规则管理与严格模式/README.md) | — | 规则领域库导出 |
+| `crates/rules/src/model.rs` | [规则管理与严格模式](features/规则管理与严格模式/README.md) | — | 规则、规则书与批量结果 |
+| `crates/rules/src/expiry.rs` | [规则管理与严格模式](features/规则管理与严格模式/README.md) | — | 到期编码解析与过期判断 |
+| `crates/rules/src/scope.rs` | [规则管理与严格模式](features/规则管理与严格模式/README.md) | — | 协议与端口范围 |
+| `crates/rules/src/naming.rs` | [规则管理与严格模式](features/规则管理与严格模式/README.md) | — | 确定性规则名生成 |
+| `crates/rules/src/export.rs` | [规则管理与严格模式](features/规则管理与严格模式/README.md) | — | 规则导入导出文档 |
+| `crates/rules/src/folder.rs` | [规则管理与严格模式](features/规则管理与严格模式/README.md) | — | 文件夹 .exe 快照扫描 |
+| `crates/rules/src/strict.rs` | [规则管理与严格模式](features/规则管理与严格模式/README.md) | WFP过滤封装 | 严格模式放行名单规划 |
+| `crates/svc/src/rules.rs` | [规则管理与严格模式](features/规则管理与严格模式/README.md) | 服务运行时 | 规则权威状态与严格模式/锁网状态机 |
+| `crates/svc/src/elevated_ipc.rs` | [规则管理与严格模式](features/规则管理与严格模式/README.md) | 服务运行时 | UAC 提权助手入口 |
+| `crates/ui/src/p1.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | 规则管理与严格模式 | 连接筛选汇总与规则状态纯逻辑 |
+| `crates/ui/src/elevation.rs` | [规则管理与严格模式](features/规则管理与严格模式/README.md) | 界面外壳与连接扫描 | 界面 UAC 提权写命令 |
+| `crates/ui/src/autostart.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | HKCU Run 开机自启 |
+| `crates/ui/src/tray.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | 系统托盘图标与菜单 |
+| `crates/wfp/src/strict.rs` | [WFP过滤封装](features/WFP过滤封装/README.md) | 规则管理与严格模式 | 严格模式动态 WFP 会话 |

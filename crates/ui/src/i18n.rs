@@ -75,6 +75,13 @@ impl Lang {
         }
     }
 
+    pub const fn pick(self, zh: &'static str, en: &'static str) -> &'static str {
+        match self {
+            Self::Zh => zh,
+            Self::En => en,
+        }
+    }
+
     pub const fn text(self, key: Text) -> &'static str {
         match (self, key) {
             (Self::Zh, Text::NavConnections) => "网络连接",
@@ -154,14 +161,14 @@ impl Lang {
             (Self::Zh, Text::About) => "关于",
             (Self::En, Text::About) => "About",
             (Self::Zh, Text::AboutBody) => {
-                "P0 界面外壳：统一刷新调度、虚拟化连接表格、中英文与深浅主题。其余页面将在后续阶段接入服务能力。"
+                "P1 核心防火墙闭环：连接扫描与筛选汇总、规则管理、分组、限时到期、导入导出、严格模式与临时锁网。"
             }
             (Self::En, Text::AboutBody) => {
-                "P0 UI shell: shared refresh scheduler, virtualized connections table, zh/en localization and themes. Other pages will be wired to the service in later phases."
+                "P1 core firewall loop: connection scan with filters and summary, rule management, groups, expiry, import/export, strict mode and timed lockdown."
             }
-            (Self::Zh, Text::PlaceholderNote) => "该页面在 P0 阶段为占位，将在后续阶段接入服务能力。",
+            (Self::Zh, Text::PlaceholderNote) => "该页面将在后续阶段接入服务能力。",
             (Self::En, Text::PlaceholderNote) => {
-                "This page is a placeholder in P0 and will be wired to the service in later phases."
+                "This page will be wired to the service in a later phase."
             }
             (Self::Zh, Text::UnknownProcess) => "(未知进程)",
             (Self::En, Text::UnknownProcess) => "(unknown process)",
