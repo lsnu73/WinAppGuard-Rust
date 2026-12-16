@@ -1,0 +1,157 @@
+# 开发指南
+
+- 最后校验：2026-12-16
+
+> 命令均在 Windows x64 / Git Bash 或 PowerShell 中按仓库根目录给出；未在本轮重新执行的项沿用此前验证结果。
+
+## 前置要求
+
+- Rust 稳定版 >= 1.98，包含 `rustfmt` 与 `clippy` 组件。
+- Windows 10/11 x64，具备 Win32 WFP 与 SCM API。
+- 安装 GDI/OpenGL 可用的桌面会话用于启动 egui 窗口。
+- 管理员 PowerShell 用于安装/启停服务与运行 `#[ignore]` 的 WFP 写入测试。
+
+## 生命周期命令
+
+### 一次性初始化
+
+当前只需拉取 Rust 依赖并确认工具链可用，无需生成配置文件或初始化数据库。
+
+```bash
+rustup show  # 查看当前工具链
+cargo fetch  # 下载 Cargo.lock 锁定的依赖到本机 Cargo 缓存
+```
+
+影响：只写本机 Cargo 缓存与仓库内 `target/` 之外的 Cargo 元数据，不改全局配置。
+
+### 构建
+
+编译 workspace 内全部库与二进制，产出 `svc.exe`、`ui.exe`、`wfp-smoke.exe`。
+
+```bash
+cargo build --workspace  # 调试构建，产物在 target/debug
+```
+
+或
+
+```bash
+cargo build --workspace --release  # 发布构建，开启 workspace 的 LTO/单 codegen unit/strip
+```
+
+影响：只写 `target/` 目录，不联网，不安装或升级系统组件（首次缺少依赖时 Cargo 会联网）。
+
+### 运行
+
+#### 调试环境
+
+直接运行服务控制台模式与界面自检，不需要安装 Windows 服务。
+
+```bash
+cargo run -p svc -- --selftest  # 用临时目录与独立管道执行服务自检
+cargo run -p ui -- --check      # 无窗口检查路径、字体、服务连通性与 TCP 扫描
+```
+
+或直接运行构建产物：
+
+```bash
+./target/debug/svc.exe --selftest  # 预期末行 SELFTEST PASSED
+./target/debug/ui.exe --check      # 预期末行 UI CHECK OK
+```
+
+影响：`--selftest` 只写系统临时目录并自动删除；`--check` 读取服务管道与 TCP 表但不建窗口。控制台模式 `./target/debug/svc.exe --console` 会占用默认管道并写服务数据目录，Ctrl+C 退出。
+
+预期：非管理员身份下 `wfp` 模块可能显示 `failed` 或 `running`，`storage` 与 `control-plane` 必须为 `running`。
+
+#### 发布环境
+
+先把发布产物注册为 Windows 服务，需要管理员 PowerShell；如果机器上仍有原 C# 版同名服务，需先卸载旧服务。
+
+```powershell
+.\target\release\svc.exe --install-service  # 注册 WinAppGuardSvc 服务，指向当前 exe
+.\target\release\svc.exe --start-service    # 启动服务并等待 RUNNING
+.\target\release\svc.exe --stop-service     # 停止服务并等待 STOPPED
+.\target\release\svc.exe --uninstall-service  # 删除服务注册
+```
+
+影响：安装/卸载会写入或删除 `HKLM\SYSTEM\CurrentControlSet\Services\WinAppGuardSvc`；服务启动后写 `%ProgramData%\WinAppGuard` 日志并按运行身份访问 WFP。卸载命令当前不删除数据目录，也不清理 WFP 持久过滤器，见 [system-resources.md](system-resources.md)。
+
+### 测试
+
+覆盖协议/核心库单元测试、服务运行时与真实命名管道集成测试、CLI 测试、UI 模型测试，以及默认忽略的管理员 WFP 集成测试。
+
+```bash
+cargo test --workspace  # 运行全部可在普通权限下自动执行的测试
+cargo test -p wfp --test admin_wfp -- --ignored --nocapture  # 管理员 PowerShell：真实 WFP 持久/动态过滤器测试
+```
+
+影响：普通测试只在临时目录创建测试文件并清理，会短暂创建测试命名管道；管理员 WFP 测试会创建唯一前缀过滤器并在测试结束清理，仍建议只在验收机执行。
+
+### 代码检查
+
+检查格式与 Clippy 警告，CI 中警告视为错误。
+
+```bash
+cargo fmt --all -- --check  # 只报告格式差异，不改文件
+cargo clippy --workspace --all-targets -- -D warnings  # 只检查警告，不改源码
+```
+
+影响：只读源码并写 `target/` 缓存；需要自动修复格式时再单独运行 `cargo fmt --all`。
+
+### 打包
+
+当前产物是 workspace 的三个可执行文件，安装器与发布包属于 P9 后续工作。
+
+```bash
+cargo build --workspace --release  # 生成 target/release/svc.exe、ui.exe、wfp-smoke.exe
+```
+
+影响：只写 `target/release`，不创建提交、不推送、不改版本文件。
+
+### 发布部署
+
+由发布构建、管理员安装服务、启动服务三步组成；当前没有自动发布流水线。
+
+```bash
+cargo build --workspace --release
+# 管理员 PowerShell
+.\target\release\svc.exe --install-service
+.\target\release\svc.exe --start-service
+```
+
+影响：只写入 `target/release` 与服务注册表项、数据目录，不推送远端。
+
+- 流程：当前人工执行；CI 只做格式、Clippy、测试与构建，不部署服务。
+- 凭据：安装与启动服务需要管理员令牌或 LocalSystem 权限，无需额外网络凭据。
+- 回滚：管理员执行 `svc.exe --stop-service` 与 `svc.exe --uninstall-service`，再恢复上一版二进制并按需重装服务。
+
+### 清理与重置
+
+清理构建缓存会删除全部编译产物；清理运行数据会删除日志与界面设置且不可恢复。
+
+```bash
+cargo clean  # 删除 target/ 构建缓存
+```
+
+影响：只删 `target/`，不影响系统服务和用户数据。运行数据需手动删除 `%ProgramData%\WinAppGuard` 与 `%LOCALAPPDATA%\WinAppGuard`，删除前先停止服务并确认保住需要的数据。
+
+## 调试
+
+- 断点：在 `crates/svc/src/control_plane.rs`、`crates/svc/src/runtime.rs`、`crates/wfp/src/engine.rs`、`crates/corelib/src/tcp.rs` 等入口下断点，以调试器启动 `target/debug/svc.exe --console` 或 `target/debug/ui.exe`；服务自检可用 `--selftest` 避开 SCM。
+- 日志位置：`%ProgramData%\WinAppGuard\logs\service-YYYYMMDD.log`；测试与自检日志位于各自临时目录。
+- 日志级别开关：空 —— 当前 `FileLog` 固定写 `INFO`/`WARN`/`ERROR`，没有环境变量级开关。
+
+## 环境问题排查
+
+| 症状 | 原因 | 解决 |
+|---|---|---|
+| `WFP 访问被拒绝（需要管理员或 LocalSystem 权限）` 或 `wfp-smoke` 退出码 2 | 当前终端不是管理员，WFP 写入/枚举被系统拒绝 | 使用管理员终端运行，或接受 `--selftest` 中 `wfp` 模块降级；不要把它当协议失败 |
+| `服务 WinAppGuardSvc 已存在，如需重装请先执行 --uninstall-service。` | 机器上已有原 C# 版或旧版 Rust 服务同名注册 | 先卸载旧版服务并确认其文件不再运行，再执行 `--install-service` |
+| `服务实例已在运行` 或 `控制面管道 ... 已可连接` | 控制台模式或服务已经占用管道/互斥体 | 先停止已有服务进程，再启动新的实例 |
+| PowerShell 5.1 解析脚本报缺 `}` / `MissingEndParenthesis` | 含中文的 `.ps1` 文件保存为无 BOM UTF-8，被 5.1 按 ANSI 读取 | 用 UTF-8 BOM 保存脚本，或使用 PowerShell 7 |
+| `cargo test` 报 `cannot find write in core` 等派生宏错误 | 某个 crate 被命名为 `core`，遮蔽 Rust sysroot `core` | 保持 crate 名 `corelib`，参见坑点文档 |
+
+## 已知环境坑
+
+- 原 C# 服务与本项目服务注册名都为 `WinAppGuardSvc`，同机不能同时安装；卸载旧版前不要覆盖其二进制。
+- 非管理员下 `FwpmEngineOpen0` 可能成功，但过滤器枚举/写入返回访问拒绝；自检和测试必须允许分步 `AccessDenied`，不能假设打开失败。
+- 界面默认查找 `C:\Windows\Fonts` 下的微软雅黑/黑体/宋体，精简系统缺少字体时回退到 egui 默认字体，中文可能显示为缺字方块。

@@ -1,0 +1,73 @@
+# 技术架构
+
+- 最后校验：2026-12-16
+
+## 技术栈与版本
+
+| 层 | 选型 | 版本 | 备注 |
+|---|---|---|---|
+| 语言 | Rust | 1.98 稳定版 | edition 2021，Windows x64 |
+| 框架 | eframe / egui + egui_extras | 0.38 | UI 使用 glow 渲染，默认字体 + 系统 CJK 字体回退 |
+| 数据库 | 无 | — | P0 使用 JSON/JSONL 状态与事件文件 |
+| 缓存 | 无 | — | 进程内 HashMap 与内存通道 |
+| 消息队列 | 无 | — | 本地命名管道 + 标准库 mpsc |
+
+## 分层与模块
+
+```text
+ui (egui 外壳/连接扫描)
+  └─ contracts (IPC 帧/客户端/命令策略) + corelib (路径/状态/日志/TCP)
+
+svc (Windows 服务/模块宿主/控制面)
+  ├─ contracts (协议/策略表/客户端)
+  ├─ corelib (路径/日志/单实例/状态)
+  └─ wfp (WFP 引擎/过滤器/DACL/程序校验)
+
+corelib 与 wfp 不依赖 svc/ui；contracts 不依赖其他业务 crate；wfp 只依赖 windows-sys 与 sha2。
+```
+
+## 目录结构
+
+| 目录 | 职责 | 不该放什么 |
+|---|---|---|
+| `crates/contracts/` | IPC 帧格式、命令声明、权限策略表、响应 DTO、管道客户端 | Windows 服务逻辑、WFP 调用、UI 状态 |
+| `crates/corelib/` | 数据目录、原子状态文件、JSONL 事件日志、按天文件日志、单实例、时钟、TCP 连接扫描 | 协议命令语义、WFP 过滤器、界面控件 |
+| `crates/wfp/` | WFP 会话、子层、过滤器 CRUD、确定性键、描述前缀、DACL 检查、程序路径校验、Smoke 诊断程序 | 服务模块生命周期、UI 与 IPC 路由 |
+| `crates/svc/` | 服务入口与 SCM 集成、模块宿主、内置模块、控制面管道服务器、命令路由、自检 | UI 渲染、规则展示、直接操作数据库 |
+| `crates/ui/` | egui 应用外壳、刷新调度、连接页、主题字体、本地化、设置持久化 | 直接调用 WFP、直接打开服务端数据文件 |
+| `docs/` | 重写分析与基线文档、本 atlas 项目地图 | 生成的 API 文档或临时草稿 |
+| `tools/` | PowerShell 内存测量脚本 | 业务运行时逻辑 |
+
+## 关键第三方库
+
+| 库 | 用途 | 引入原因（一句话） | 注意事项 |
+|---|---|---|---|
+| `windows-sys` 0.61 | 直接调用 Win32 API | 保持零额外运行时依赖并精确控制句柄和 WFP 结构 | 各 crate 只开所需 feature；原始句柄需 RAII 封装 |
+| `eframe` / `egui_extras` 0.38 | 桌面窗口、虚拟化表格 | 比 WinForms 常驻内存低且纯 Rust | 0.38 的 `eframe::App` 必须实现 `ui` 方法；字体需自行挂 CJK 回退 |
+| `serde` / `serde_json` | 协议帧、状态与事件序列化 | 与 IPC JSON 负载一致，便于调试 | 帧长度上限 64 KiB；枚举字符串是协议的一部分 |
+| `thiserror` 2 | 错误类型派生 | 统一错误展示与来源转换 | crate 不能命名为 `core`，否则 `::core` 解析被遮蔽 |
+| `sha2` 0.10 | 生成确定性 WFP FilterKey | 复刻原版 .NET 的 GUID 字节布局 | 种子去空白规则和字节序变更会导致既有过滤器失联 |
+| `chrono` 0.4 | 本地时间与日志时间戳 | 日志和备份文件名按本地时间展示 | 状态文件 schema 与时间格式不混用 |
+
+## 配置与环境变量
+
+| 变量 | 含义 | 默认值 | 必填 |
+|---|---|---|---|
+| `WAG_SERVICE_DATA_DIR` | 覆盖服务数据根目录 | `%ProgramData%\WinAppGuard` | 否 |
+| `WAG_LOCAL_DATA_DIR` | 覆盖界面数据根目录 | `%LOCALAPPDATA%\WinAppGuard` | 否 |
+| `ProgramData` | 未设置 `WAG_SERVICE_DATA_DIR` 时的系统基准目录 | 读取系统环境变量，缺失回退 `C:\ProgramData` | 否 |
+| `LOCALAPPDATA` | 未设置 `WAG_LOCAL_DATA_DIR` 时的系统基准目录 | 读取系统环境变量，缺失回退 `C:\Users\Public` | 否 |
+| `SystemRoot` | `wfp-smoke` 默认目标 `notepad.exe` 所在系统目录 | 缺失回退 `C:\Windows` | 否 |
+
+## 编码约定
+
+- 命名规范：crate 使用短名 `contracts`、`corelib`、`wfp`、`svc`、`ui`；代码符号沿用英文，文档与用户文案用中文；禁止把 `corelib` 改回 `core`。
+- 分层规则：依赖方向为 `ui/svc → wfp/contracts/corelib`；`contracts` 不依赖 `wfp/svc/ui`，`wfp` 不依赖 `svc/ui`；例如 `crates/contracts/src/lib.rs` 只导出协议常量与客户端类型，不引用 WFP。
+- 错误处理：错误类型用 `thiserror` 派生并带上下文；权限或协议校验失败返回明确错误码；不在库代码 panic 作为控制流；FFI 返回码经 `map_error` 或 `win32_error` 转换。
+- 日志规范：服务日志通过 `FileLog` 写入按天文件，固定级别 `INFO`/`WARN`/`ERROR`，错误码以 `WAG-` 开头；不在日志中记录凭据或大块原始报文。
+- 测试规范：纯逻辑和协议单测随 crate 放置；跨进程管道和 CLI 放 `crates/*/tests/`；需要管理员权限且会写系统状态的测试标 `#[ignore]`，不在普通 `cargo test` 中执行。
+- 技术红线：WFP 写入、持久对象和 SCM 操作只在服务端或显式工具中调用；受保护进程只能放行不能被阻止；动态会话不能创建持久化对象；状态文件损坏必须保留备份而非覆盖；UTF-8 中文 PowerShell 脚本需带 BOM 以兼容 PowerShell 5.1。
+
+## 与规则、理由、坑点的边界
+
+模块间隐性依赖见 [map.md](map.md)，取舍见 [decisions/](decisions/)，坑见 [pitfalls/](pitfalls/)；功能专属条目就近放 `features/<功能>/`。

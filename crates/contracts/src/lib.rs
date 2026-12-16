@@ -1,0 +1,40 @@
+//! 跨进程契约：服务名、协议帧、命令目录与权限策略。
+//!
+//! 这一层只放纯数据和纯逻辑（外加一个最小的命名管道客户端），
+//! 不依赖 `core` / `wfp` / 服务实现。
+
+pub mod client;
+pub mod commands;
+pub mod error;
+pub mod policy;
+pub mod protocol;
+
+pub use client::{ClientError, PipeClient};
+pub use error::ErrorCode;
+pub use policy::{AccessLevel, CatalogError, CommandDecl, CommandPolicyTable, RegisteredCommand};
+pub use protocol::{
+    read_frame, write_frame, AuthEnvelope, FrameError, ModuleState, ModuleStatus, ServiceRequest,
+    ServiceResponse, StatusPayload,
+};
+
+/// 协议版本。Rust 重写作为新大版本，从 5 开始；命令名保持与原版语义一致。
+pub const PROTOCOL_VERSION: u32 = 5;
+
+/// 控制面命名管道。
+pub const PIPE_NAME: &str = r"\\.\pipe\WinAppGuard.Control.v5";
+
+/// Windows 服务名（与安装器/SCM 交互用）。
+pub const SERVICE_NAME: &str = "WinAppGuardSvc";
+
+/// 服务显示名。
+pub const SERVICE_DISPLAY_NAME: &str = "WinAppGuard 防护服务";
+
+/// 服务描述。
+pub const SERVICE_DESCRIPTION: &str =
+    "维护 WinAppGuard 的 WFP 规则与检测记录。停掉它不会删除已有规则。";
+
+/// 服务数据目录名（位于 `%ProgramData%` 下）与界面数据目录名（位于 `%LOCALAPPDATA%` 下）。
+pub const DATA_DIR_NAME: &str = "WinAppGuard";
+
+/// 界面程序自身版本。
+pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");

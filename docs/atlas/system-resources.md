@@ -1,0 +1,84 @@
+# 系统资源清单
+
+- 最后校验：2026-12-16
+- 适用项目类型：C 端客户端（桌面 App + Windows 服务）
+
+> 登记本机新增 / 修改 / 占用的全部资源，用于排障、隐私、卸载与迁移；服务端部署归 getting-started。未核实项标 `?`。
+
+## 环境变量
+
+| 变量 | 作用 | 设置方式（安装器 / 运行时 / 手动） | 默认值 | 何时清除 |
+|---|---|---|---|---|
+| `WAG_SERVICE_DATA_DIR` | 覆盖服务数据根目录，主要供测试隔离 | 运行时读取，手动设置 | `%ProgramData%\WinAppGuard` | 用户删除环境变量时；程序不会写入或清除该变量 |
+| `WAG_LOCAL_DATA_DIR` | 覆盖界面数据根目录，主要供测试隔离 | 运行时读取，手动设置 | `%LOCALAPPDATA%\WinAppGuard` | 用户删除环境变量时；程序不会写入或清除该变量 |
+| `SystemRoot` | `crates/wfp/src/bin/wfp-smoke.rs` 选默认 `notepad.exe` 目标 | 系统环境变量，手动覆盖 | 系统安装值，代码回退 `C:\Windows` | 系统变量，不归本程序管理 |
+
+## 注册表（仅 Windows）
+
+| 键路径 | 值名 | 作用 | 写入时机 | 卸载是否清除 |
+|---|---|---|---|---|
+| `HKLM\SYSTEM\CurrentControlSet\Services\WinAppGuardSvc` | 服务默认值 `ImagePath`、`Start`、`Type`、`ErrorControl` 及 `Description` 等 | 注册 Windows 服务，自动启动指向当前 `svc.exe` | 管理员执行 `svc.exe --install-service`，由 `CreateServiceW` 和 `ChangeServiceConfig2W` 写入 | 是，`--uninstall-service` 调 `DeleteService` 删除服务项 |
+
+> 当前 `--uninstall-service` 只删除 SCM 服务项，不删除下述数据目录与 WFP 持久对象。
+
+## 文件与目录
+
+| 路径 | 内容 | 何时创建 | 是否必须保留 | 卸载 / 退出时是否清除 |
+|---|---|---|---|---|
+| `%ProgramData%\WinAppGuard\` | 服务数据根目录，含状态与日志子目录 | `StorageModule::start` 调 `ensure_service_dirs`，或 `FileLog::new` 创建日志目录 | 运行日志与后续状态文件需要保留 | 否，当前需手动清理 |
+| `%ProgramData%\WinAppGuard\logs\` | 服务按天日志 `service-YYYYMMDD.log` | `FileLog::new("service", ...)` | 排障需要时保留 | 否，超过 14 天的日志由 `cleanup_old` 清理 |
+| `%LOCALAPPDATA%\WinAppGuard\` | 界面本地数据目录 | `WagApp::new` 调 `ensure_local_dirs` | 设置文件所在目录 | 否，当前需手动清理 |
+| %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言与主题设置，schema 外壳 JSON | 用户在设置页修改语言或主题时保存 | 保留用户偏好 | 否 |
+| %LOCALAPPDATA%\WinAppGuard\ui-state.json | 预留的界面状态文件路径 | 当前代码只定义 `AppPaths::ui_state_file`，未写入 | 否（预留） | 尚未创建 |
+| `%TEMP%\wag-selftest-<pid>-<timestamp>\` | `svc --selftest` 的临时服务/界面目录与日志 | 执行 `--selftest` 时创建 | 否 | 是，自检结束删除 |
+| `%TEMP%\wag-*` | 测试用的临时目录、命名管道测试资源 | 运行 `cargo test` 时创建 | 否 | 测试用例自行清理；异常中断可能残留 |
+
+## 持久化数据
+
+| 数据 | 存放位置 | 格式 | 备份 / 迁移方式 | 版本兼容策略 |
+|---|---|---|---|---|
+| 界面设置 | %LOCALAPPDATA%\WinAppGuard\settings.json | `{schema: 1, data: {language, dark}}` 的 JSON 外壳 | 文件可直接复制；损坏时原文件改名为 `.corrupt-<timestamp>` 备份 | 当前 schema 1；旧无外壳 JSON 可读并标记下次重写；高于支持版本拒绝加载且不改文件 |
+| 服务日志 | `%ProgramData%\WinAppGuard\logs\service-YYYYMMDD.log` | 按天 UTF-8 文本行 `[时间][级别][错误码] 消息` | 直接复制日志文件 | 无版本迁移，按天文件滚动并保留 14 天 |
+| 通用 JSONL 事件日志 | 由调用方指定路径，目前是库能力，未接入固定服务文件 | 每行一条 JSON，可选按大小轮转保留 `.1` | 直接复制 `.jsonl` 与 `.jsonl.1` | 读取时跳过坏行与空行 |
+| WFP 持久子层与持久过滤器 | Windows WFP 平台存储，不在文件系统 | WFP 对象，子层 GUID `6b1f0d2a-8e34-4c77-9f5b-2a7d3c8e1b60` | 由 WFP 持久化，重启后保留 | 子层 GUID 与 AppGuard 描述前缀格式版本 1 固定；当前无升级迁移，需通过引擎 API 清理 |
+
+## 缓存与日志
+
+| 类型 | 位置 | 清理策略 | 最大占用 |
+|---|---|---|---|
+| 服务日志 | `%ProgramData%\WinAppGuard\logs\` | 超过 `retain_days=14` 天的 `service-*.log` 在 `FileLog::new` 时删除 | 无单文件大小上限，按天数增长 |
+| 测试与自检临时目录 | `%TEMP%\wag-*` | 自检结束删除；测试 Drop 清理 | 无固定上限；异常退出可能残留 |
+| 界面本地设置 | %LOCALAPPDATA%\WinAppGuard\settings.json | 用户修改时覆盖保存 | 几十字节量级 |
+
+## 系统服务 / 计划任务 / 开机自启
+
+| 名称 | 类型（服务 / 计划任务 / Run / LaunchAgent） | 作用 | 注册位置 | 卸载是否移除 |
+|---|---|---|---|---|
+| `WinAppGuardSvc` | Windows 服务，`SERVICE_WIN32_OWN_PROCESS`，自动启动 | 以服务身份运行模块宿主、WFP 引擎与控制面管道 | SCM 服务库，`--install-service` 注册 | 是，`--uninstall-service` 调 `DeleteService` |
+
+> 进程运行期使用命名互斥体 `Local\WinAppGuardSvc`、`Local\WinAppGuard.UI` 做单实例；进程退出即释放，不落到文件或注册表。原 C# 版服务与本服务同名，安装前需先卸载旧版。
+
+## 网络监听与端口
+
+| 端口 | 用途 | 绑定地址 | 是否可配置 |
+|---|---|---|---|
+| 无 TCP/UDP 监听端口 | 控制面使用本地命名管道 `\\.\pipe\WinAppGuard.Control.v5`，创建时带 `PIPE_REJECT_REMOTE_CLIENTS` 拒绝远程客户端 | 本地命名管道命名空间 | 默认常量固定；测试与运行时 `start_with_pipe` 可传入自定义管道名 |
+
+## 凭据与密钥
+
+| 凭据 | 存储位置（钥匙串 / 凭据管理器 / 加密文件） | 加密方式 | 清除方式 |
+|---|---|---|---|
+| 空 —— P0 未启用受保护模式签名与密钥管理；协议仅预留 `AuthEnvelope` 字段 | — | — | — |
+
+## 卸载与残留清单
+
+- 卸载应删：Windows 服务注册项 `WinAppGuardSvc`（执行 `svc.exe --uninstall-service`）；后续安装器应清理 WFP 持久过滤器与子层、数据目录。
+- 按设计保留：当前没有自动保留策略，日志与设置默认保留，建议用户自行备份后删除。
+- 已知残留（登记进 [tech-debt.md](tech-debt.md)）：当前 `--uninstall-service` 不删除 `%ProgramData%\WinAppGuard`、`%LOCALAPPDATA%\WinAppGuard`、WFP 持久子层与持久过滤器；预留的界面状态文件只定义路径未使用。
+
+## 已知限制
+
+- P0 没有安装器与卸载器，仅能通过 `svc.exe --install-service` / `--uninstall-service` 手动注册和移除服务。
+- 原 C# 版 `WinAppGuardSvc` 与 Rust 版服务同名，旧服务未卸载时无法安装新服务；旧服务可能拉起 `suricata.exe` 并占用数百 MB 内存。
+- 控制面管道与单实例互斥体名称固定为 v5 / 当前常量，修改需同步协议版本与文档。
+- WFP 持久对象不是文件资源，卸载服务不会自动删除，需通过 `WfpEngine::delete_all_our_filters` / `delete_sublayer` 或后续安装器清理。
