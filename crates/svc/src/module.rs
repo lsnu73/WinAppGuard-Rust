@@ -1,6 +1,7 @@
 use crate::config_integrity::ConfigIntegrityService;
 use crate::records::{AuditService, DnsService, SettingsStore};
 use crate::rules::RuleManager;
+use crate::traffic::TrafficService;
 use contracts::{ModuleState, ModuleStatus};
 use corelib::{AppPaths, FileLog};
 use history::HistoryDb;
@@ -20,6 +21,7 @@ pub struct ServiceShared {
     pub audit: Arc<AuditService>,
     pub dns: Arc<DnsService>,
     pub config: Arc<ConfigIntegrityService>,
+    pub traffic: Arc<TrafficService>,
     pub started_unix_ms: i64,
     pub started_at: Instant,
     host: OnceLock<Weak<ModuleHost>>,
@@ -62,6 +64,7 @@ impl ServiceShared {
             log.clone(),
             Duration::from_secs(30),
         ));
+        let traffic = Arc::new(TrafficService::new(&paths, log.clone(), history.clone()));
         Arc::new(Self {
             paths,
             log,
@@ -71,6 +74,7 @@ impl ServiceShared {
             audit,
             dns,
             config,
+            traffic,
             started_unix_ms: corelib::clock::now_unix_ms(),
             started_at: Instant::now(),
             host: OnceLock::new(),

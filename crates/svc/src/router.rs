@@ -1,12 +1,13 @@
 use crate::module::ServiceShared;
 use crate::rules::{parse_action, parse_expiry, parse_scope, RuleManager};
 use contracts::commands::{
-    AUDIT_CLEAR, AUDIT_CONFIGURE, AUTH_CHALLENGE, CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, PING,
-    QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS, REBASELINE_CONFIG_INTEGRITY, RULES_ADD_FOLDER,
-    RULES_ADD_IP, RULES_ADD_PROGRAM, RULES_CLEAR_ALL, RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST,
-    RULES_DELETE, RULES_DELETE_FOR_GROUP, RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT,
-    RULES_LIST, RULES_PURGE_EXPIRED, RULES_SET_GROUP, STATUS, STRICT_DISABLE, STRICT_ENABLE,
-    STRICT_LOCKDOWN, STRICT_REFRESH,
+    AUDIT_CLEAR, AUDIT_CONFIGURE, AUTH_CHALLENGE, CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, CLEAR_TRAFFIC,
+    CONFIGURE_TRAFFIC, PING, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_TRAFFIC,
+    REBASELINE_CONFIG_INTEGRITY, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM,
+    RULES_CLEAR_ALL, RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE,
+    RULES_DELETE_FOR_GROUP, RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT, RULES_LIST,
+    RULES_PURGE_EXPIRED, RULES_SET_GROUP, STATUS, STRICT_DISABLE, STRICT_ENABLE, STRICT_LOCKDOWN,
+    STRICT_REFRESH,
 };
 use contracts::policy::{AccessLevel, ClientPermissions, CommandPolicyTable, RegisteredCommand};
 use contracts::protocol::{ModuleStatus, ServiceRequest, ServiceResponse, StatusPayload};
@@ -14,7 +15,8 @@ use contracts::{
     commands::DECLARED_COMMANDS, AuditConfigureRequest, AuditQueryRequest, DnsQueryRequest,
     ErrorCode, RuleAddRequest, RuleDeleteForGroupRequest, RuleDeleteForProgramRequest,
     RuleDeleteRequest, RuleExportRequest, RuleFolderRequest, RuleImportRequest,
-    RuleSetGroupRequest, StrictCommandRequest, PROTOCOL_VERSION, SERVICE_NAME, SERVICE_VERSION,
+    RuleSetGroupRequest, StrictCommandRequest, TrafficConfigRequest, PROTOCOL_VERSION,
+    SERVICE_NAME, SERVICE_VERSION,
 };
 use rules::RuleError;
 use serde::de::DeserializeOwned;
@@ -465,6 +467,30 @@ impl CommandRouter {
             Arc::new(move |_req| to_value(config_rebaseline.rebaseline())),
         )?;
 
+        let traffic_query = self.shared.traffic.clone();
+        self.register(
+            QUERY_TRAFFIC,
+            "traffic",
+            Arc::new(move |_req| to_value(traffic_query.query())),
+        )?;
+
+        let traffic_clear = self.shared.traffic.clone();
+        self.register(
+            CLEAR_TRAFFIC,
+            "traffic",
+            Arc::new(move |_req| to_value(traffic_clear.clear())),
+        )?;
+
+        let traffic_configure = self.shared.traffic.clone();
+        self.register(
+            CONFIGURE_TRAFFIC,
+            "traffic",
+            Arc::new(move |req| {
+                let params: TrafficConfigRequest = parse_params(req)?;
+                to_value(traffic_configure.configure(params))
+            }),
+        )?;
+
         Ok(())
     }
 
@@ -672,16 +698,14 @@ mod tests {
     #[test]
     fn router_registers_all_declared_commands() {
         let (host, router, _shared, base) = setup();
-        assert_eq!(router.command_count(), DECLARED_COMMANDS.len());
+        let declarations = DECLARED_COMMANDS;
+        assert_eq!(router.command_count(), declarations.len());
         let names: Vec<String> = router
             .registered_commands()
             .into_iter()
             .map(|c| c.name)
             .collect();
-        let mut expected: Vec<String> = DECLARED_COMMANDS
-            .iter()
-            .map(|c| c.name.to_string())
-            .collect();
+        let mut expected: Vec<String> = declarations.iter().map(|c| c.name.to_string()).collect();
         expected.sort();
         assert_eq!(names, expected);
         assert!(names.iter().any(|n| n == RULES_LIST));
@@ -1111,6 +1135,83 @@ mod tests {
         let view: contracts::ConfigIntegrityView = serde_json::from_value(allowed.data).unwrap();
         assert_eq!(view.status.event_count, 0);
         assert!(view.status.baseline_ready);
+
+        host.stop_all();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn traffic_commands_permission_query_configure_and_clear() {
+        let (host, router, shared, base) = setup();
+        let elevated = ClientPermissions::elevated_admin();
+
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_TRAFFIC, Value::Null));
+        assert!(resp.ok, "{resp:?}");
+        let view: contracts::TrafficView = serde_json::from_value(resp.data).unwrap();
+        assert!(!view.status.paused);
+        assert!(!view.status.collecting);
+        assert_eq!(view.series.bytes_in.len(), 300);
+        assert_eq!(view.series.bytes_out.len(), 300);
+        assert!(view.programs.is_empty());
+
+        let now = corelib::clock::now_unix_ms();
+        let packet = npcap::packet::ParsedPacket {
+            protocol: npcap::packet::TransportProtocol::Tcp,
+            src_ip: "192.0.2.1".parse().unwrap(),
+            dst_ip: "198.51.100.2".parse().unwrap(),
+            src_port: 51515,
+            dst_port: 443,
+        };
+        let owner = traffic::PortOwner::new(1234, r"C:\Apps\Browser.exe");
+        shared.traffic.ingest_with_direction_for_test(
+            "dev0",
+            &packet,
+            1500,
+            traffic::TrafficDirection::Outbound,
+            Some(&owner),
+            now,
+        );
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_TRAFFIC, Value::Null));
+        assert!(resp.ok, "{resp:?}");
+        let view: contracts::TrafficView = serde_json::from_value(resp.data).unwrap();
+        assert_eq!(view.programs.len(), 1);
+        assert_eq!(view.programs[0].bytes_out, 1500);
+        assert_eq!(
+            view.programs[0].path.as_deref(),
+            Some(r"C:\Apps\Browser.exe")
+        );
+
+        let configure = ServiceRequest::new(
+            CONFIGURE_TRAFFIC,
+            json!({"paused": true, "defaultRouteOnly": true, "deviceName": "Ethernet"}),
+        );
+        let denied = router.dispatch(&configure);
+        assert!(!denied.ok);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&configure, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::TrafficView = serde_json::from_value(allowed.data).unwrap();
+        assert!(view.status.paused);
+        assert!(view.status.default_route_only);
+        assert_eq!(view.status.device_name.as_deref(), Some("Ethernet"));
+        assert!(!view.status.collecting);
+
+        let clear = ServiceRequest::new(CLEAR_TRAFFIC, Value::Null);
+        let denied = router.dispatch(&clear);
+        assert!(!denied.ok);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&clear, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let result: contracts::TrafficClearResult = serde_json::from_value(allowed.data).unwrap();
+        assert_eq!(result.deleted_programs, 1);
+        assert!(result.view.programs.is_empty());
+        assert!(result.view.status.started_unix_ms > 0);
 
         host.stop_all();
         let _ = std::fs::remove_dir_all(base);

@@ -300,6 +300,51 @@ impl ServiceModule for ConfigIntegrityModule {
     }
 }
 
+/// 服务端流量统计（order 60，不可重启）。
+pub struct TrafficModule {
+    service: Mutex<Option<Arc<crate::traffic::TrafficService>>>,
+}
+
+impl TrafficModule {
+    pub fn new() -> Self {
+        Self {
+            service: Mutex::new(None),
+        }
+    }
+}
+
+impl Default for TrafficModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServiceModule for TrafficModule {
+    fn name(&self) -> &'static str {
+        "traffic"
+    }
+
+    fn order(&self) -> u32 {
+        60
+    }
+
+    fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
+        *self.service.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared.traffic.clone());
+        shared.traffic.start()
+    }
+
+    fn stop(&self) {
+        let service = self
+            .service
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(service) = service {
+            service.stop();
+        }
+    }
+}
+
 /// 控制面命名管道（order 120，最后启动、最先停止，不可重启）。
 pub struct ControlPlaneModule {
     pipe_name: String,
@@ -402,7 +447,7 @@ mod tests {
         let audit = AuditModule::new();
         let dns = DnsModule::new();
         let config = ConfigIntegrityModule::new();
-
+        let traffic = TrafficModule::new();
         assert_eq!(wfp.name(), "wfp");
         assert_eq!(wfp.order(), 10);
         assert_eq!(rules.name(), "rules");
@@ -413,6 +458,8 @@ mod tests {
         assert_eq!(dns.order(), 40);
         assert_eq!(config.name(), "config-integrity");
         assert_eq!(config.order(), 50);
+        assert_eq!(traffic.name(), "traffic");
+        assert_eq!(traffic.order(), 60);
         assert_eq!(control.name(), "control-plane");
         assert_eq!(control.order(), 120);
         assert!(StorageModule::new().order() < wfp.order());
@@ -420,7 +467,8 @@ mod tests {
         assert!(rules.order() < audit.order());
         assert!(audit.order() < dns.order());
         assert!(dns.order() < config.order());
-        assert!(config.order() < control.order());
+        assert!(config.order() < traffic.order());
+        assert!(traffic.order() < control.order());
 
         // 未启动时 stop 应为安全的空操作
         wfp.stop();
@@ -428,6 +476,7 @@ mod tests {
         audit.stop();
         dns.stop();
         config.stop();
+        traffic.stop();
         control.stop();
         let _ = std::fs::remove_dir_all(base);
     }

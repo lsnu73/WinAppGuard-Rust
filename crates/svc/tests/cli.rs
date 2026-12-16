@@ -59,6 +59,7 @@ fn selftest_passes_end_to_end() {
     assert!(out.contains("[PASS] status.module.audit"));
     assert!(out.contains("[PASS] status.module.dns"));
     assert!(out.contains("[PASS] status.module.config-integrity"));
+    assert!(out.contains("[PASS] status.module.traffic"));
     assert!(out.contains("[PASS] ping"));
     assert!(out.contains("[PASS] unknown_command"));
     assert!(out.contains("[PASS] version_mismatch"));

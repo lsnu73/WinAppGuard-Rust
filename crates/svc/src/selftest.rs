@@ -150,6 +150,7 @@ fn check_status(client: &PipeClient, failures: &mut Vec<String>) {
         ("audit", "status.module.audit"),
         ("dns", "status.module.dns"),
         ("config-integrity", "status.module.config-integrity"),
+        ("traffic", "status.module.traffic"),
     ] {
         let state = status
             .modules
