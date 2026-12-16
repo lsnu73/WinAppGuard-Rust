@@ -6,7 +6,7 @@
 ## 1. 业务需求
 
 - 使用角色：服务进程 `svc.exe`、管理员 Smoke 诊断工具、后续规则管理模块。
-- 使用场景：打开 WFP 引擎，确保本程序子层存在并带保护性 DACL，为程序创建 V4/V6 成对的出站阻止/放行过滤器，按前缀枚举或清理过滤器，校验程序路径并拒绝阻止受保护进程。
+- 使用场景：打开 WFP 引擎，确保本程序子层存在并带保护性 DACL，为程序创建 V4/V6 成对的出站阻止/放行过滤器，为 IP 创建出站或入站临时阻止过滤器，按前缀枚举或清理过滤器，校验程序路径并拒绝阻止受保护进程。
 - 解决的问题：裸调用 WFP API 容易出现 GUID 字节序不一致、过滤器 ID 不稳定、V4/V6 只写一半、动态会话误建持久对象和 DACL 过宽；封装把这些约束收在一处。
 - 成功标准：非管理员下只读与降级行为可预测；管理员下 `cargo test -p wfp --test admin_wfp -- --ignored` 覆盖持久过滤器幂等添加、前缀清理与动态会话过滤器随会话消失。
 
@@ -18,7 +18,7 @@
 - 单条过滤器：`add_filter` 校验名称与程序路径非空，再经事务和 `add_filter_raw` 调 `FwpmGetAppIdFromFileName0` 取 AppId，写入 `FWPM_CONDITION_ALE_APP_ID` 等值条件与权重。
 - 查询清理：`list_our_filters` 枚举全部过滤器后仅保留 `subLayerKey == SUBLAYER_KEY` 的条目；`filters_with_prefix`、`remove_filters_with_prefix`、`delete_all_our_filters` 基于描述前缀批量查询与删除。
 - 路径与保护：`crates/wfp/src/protection.rs:validate_program_path` 解析绝对路径、拒绝 UNC 网络路径、要求文件存在且扩展名为 `.exe`；`for_blocking` 为真时调用 `protected_reason` 拒绝本程序可执行文件与系统关键进程，放行规则不做保护检查。
-- IP 与作用域：`WfpEngine::add_ip_block` 按地址族选择 V4/V6 单层并按远端地址条件写入阻止过滤器；`add_program_filter_scoped` 可为程序过滤器附加 `FWPM_CONDITION_IP_PROTOCOL` 与远端端口等值/范围条件，全部条件仍在事务内写入。
+- IP 与作用域：`WfpEngine::add_ip_block` 按地址族选择出站 V4/V6 单层并按远端地址条件写入阻止过滤器；`WfpEngine::add_inbound_ip_block` 按地址族选择 `INBOUND_LAYERS`（`FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4/V6`）单层写入非持久入站阻止过滤器，键由 `inbound_ip_filter_key(feature, address, layer)` 生成；`validate_spec_fields` 允许与地址族匹配的出站或入站层；`add_program_filter_scoped` 可为程序过滤器附加 `FWPM_CONDITION_IP_PROTOCOL` 与远端端口等值/范围条件，全部条件仍在事务内写入。
 - 严格模式：`crates/wfp/src/strict.rs:StrictSession::start` 打开动态引擎、确保子层后写入白名单放行与两条阻止全部过滤器；`refresh` 用 `WfpEngine::replace_filters` 在同一事务替换旧过滤器，Drop 关闭动态引擎即撤销全部会话过滤器。
 - 巡检：`crates/wfp/src/dacl.rs:sddl_is_hardened` 要求 SDDL 带 `D:P` 保护标记并同时包含 SYSTEM 与 Administrators 的允许 ACE。
 
@@ -26,7 +26,9 @@
 
 | 文件 | 角色 | 关键符号 | 依赖与备注 |
 |---|---|---|---|
-| `crates/wfp/src/engine.rs` | WFP 会话、子层、过滤器与事务封装 | `WfpEngine`、`FilterSpec`、`add_program_filter`、`program_filter_specs` | 依赖 Win32 WFP API、`guid`、`naming`、`protection`、`dacl` |
+| `crates/wfp/src/engine.rs` | WFP 会话、子层、过滤器与事务封装 | `WfpEngine`、`FilterSpec`、`add_program_filter`、`add_inbound_ip_block`、`validate_spec_fields`、`INBOUND_LAYERS` | 依赖 Win32 WFP API、`guid`、`naming`、`protection`、`dacl` |
+| `crates/wfp/src/lib.rs` | 公共导出 | `pub use` | 导出引擎、入站层与键函数 |
+| `crates/wfp/tests/admin_wfp.rs` | 管理员 WFP 集成测试 | `inbound_ip_block_filter_roundtrip_v4_and_v6` 等 6 项 | 默认 `#[ignore]`，需管理员会话 |
 | `crates/wfp/src/guid.rs` | 固定子层键、权重与确定性 FilterKey | `SUBLAYER_KEY`、`SUBLAYER_WEIGHT`、`WEIGHT_BLOCK`、`build_filter_key` | 种子小写后取 SHA-256 前 16 字节按 .NET GUID 布局 |
 | `crates/wfp/src/naming.rs` | 描述前缀解析与显示名 | `DESCRIPTION_ROOT`、`filter_description`、`feature_of` | AppGuard 前缀与格式版本 1 用于清理与归属识别 |
 | `crates/wfp/src/dacl.rs` | 保护性 SDDL 解析与巡检 | `PROTECTIVE_SDDL`、`parse_sddl`、`sddl_is_hardened` | 依赖 Win32 安全描述符转换 |
@@ -46,7 +48,7 @@
 
 ## 5. 对外接口
 
-- Rust 库：`crates/wfp/src/lib.rs` 导出的 `WfpEngine`、`FilterSpec`、`FilterAction`、`StrictSession`、`program_filter_key`、`ip_filter_key`、`SUBLAYER_KEY`、`build_filter_key`、`validate_program_path`、`subscribe_block_events`、`BlockEvent` 等。
+- Rust 库：`crates/wfp/src/lib.rs` 导出的 `WfpEngine`、`FilterSpec`、`FilterAction`、`StrictSession`、`program_filter_key`、`ip_filter_key`、`inbound_ip_filter_key`、`OUTBOUND_LAYERS`、`INBOUND_LAYERS`、`SUBLAYER_KEY`、`build_filter_key`、`validate_program_path`、`subscribe_block_events`、`BlockEvent` 等。
 - 诊断 CLI：`crates/wfp/src/bin/wfp-smoke.rs`，默认目标系统目录 `notepad.exe`，需要管理员权限验证写入路径。
 - WFP 对象：子层 GUID `6b1f0d2a-8e34-4c77-9f5b-2a7d3c8e1b60`，权重 0xFFFF；过滤器描述前缀 `AppGuard|1|`。
 
@@ -58,7 +60,7 @@
 
 ## 7. 已知限制与注意事项
 
-- 真实写入、删除、IP、严格模式与拦截事件订阅测试需要管理员：`cargo test -p wfp --test admin_wfp -- --ignored --nocapture`（5 项），普通测试只验证纯函数与非管理员降级行为。
+- 真实写入、删除、IP、入站 IP、严格模式与拦截事件订阅测试需要管理员：`cargo test -p wfp --test admin_wfp -- --ignored --nocapture`（6 项），普通测试只验证纯函数与非管理员降级行为。
 - `subscribe_block_events` 使用独立 WFP 引擎会话与 `FwpmNetEventSubscribe4`，在非管理员或订阅失败时返回 `AccessDenied`/API 错误；审计服务将其视为可降级来源。
 - 非管理员下 `FwpmEngineOpen0` 可能成功，但枚举或写入会返回 `AccessDenied`，调用方必须按操作结果处理而不是只看 open。
 - 规则元数据与分组/到期由服务端 `RuleManager` 保存，WFP 只承载执行过滤器；旧 C# WFP 过滤器迁移与篡改自动重建尚未实现。
@@ -70,11 +72,14 @@
 - [INV-005](../../invariants.md) —— 持久 WFP 对象要求非动态会话与持久子层；动态会话禁止持久对象。
 - [INV-006](../../invariants.md) —— 子层 GUID、权重、描述前缀与过滤器键格式保持兼容，不随意修改。
 - [INV-009](../../invariants.md) —— 严格模式与临时锁网只使用动态 WFP 会话，不落盘。
+- [INV-016](../../invariants.md) —— 新程序/反扫描/局域网临时阻止与封禁只使用动态会话与非持久过滤器。
 
 ## 9. 设计理由
 
 - [WFP 过滤器使用确定性键与 V4/V6 事务](../../decisions/WFP过滤器使用确定性键与V4V6事务.md) —— 用稳定键实现幂等覆盖，用事务保证 V4/V6 成对成功或回滚。
+- [反扫描与局域网检测独立抓包会话且默认关闭](../../decisions/反扫描与局域网检测独立抓包会话且默认关闭.md) —— 入站封禁由检测服务通过动态会话写入。
 
 ## 10. 已知坑点
 
 - [WFP 非管理员时引擎打开成功但枚举被拒绝](../../pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md) —— 不能假设非管理员一定在 `open` 阶段失败，测试需接受分步访问拒绝。
+- [入站IP封禁层与地址族校验](../../pitfalls/入站IP封禁层与地址族校验.md) —— 过滤规格校验必须允许同协议族的入站授权层，否则入站封禁写入会被拒绝。

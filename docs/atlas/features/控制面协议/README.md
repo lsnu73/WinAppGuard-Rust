@@ -17,7 +17,7 @@
 - 状态映射：`PipeClient::status` 在 `response.ok == false` 时返回 `ClientError::Service { code, message }`；`data` 反序列化失败映射为 `invalid_payload`。
 - 帧校验：`crates/contracts/src/protocol.rs:read_frame` 在分配负载缓冲前拒绝长度为 0 或大于 `MAX_FRAME_LEN`（64 KiB）的帧；`write_frame` 对空负载或超限负载返回 `FrameError::InvalidLength`。
 - 策略对账：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 声明协议命令；`crates/contracts/src/policy.rs:CommandPolicyTable::from_declared` 拒绝重复声明和非新程序隔离命令使用 `OwnerTemporaryWfp`；`crates/contracts/src/policy.rs:CommandPolicyTable::validate_against` 在服务启动时要求声明集合与注册集合一一对应且模块名一致。
-- 权限判定：`crates/contracts/src/policy.rs:ClientPermissions::allows` 按 `AccessLevel` 判定；`ClientPermissions::interactive_user` 只放行 `Read`，`elevated` 与 `owner` 默认 false，未确认身份时失败关闭。
+- 权限判定：`crates/contracts/src/policy.rs:ClientPermissions::allows` 按 `AccessLevel` 判定；`ClientPermissions::interactive_user` 只放行 `Read`，`elevated` 与 `owner` 默认 false，未确认身份时失败关闭；`crates/svc/src/control_plane.rs:client_permissions` 将提权客户端的 `owner` 置为真以支持两条 `OwnerTemporaryWfp` guard 命令，普通交互用户仍拒绝。
 - 失败分支：未声明命令返回 `ErrorCode::UnknownCommand`；协议版本不等于 `PROTOCOL_VERSION`（5）返回 `VersionMismatch`；权限不足时 Write 命令且未提权返回 `NotElevated`，其它权限不足返回 `Forbidden`；`ServiceResponse::error` 把错误码写入 `errorCode` 并把 `data` 设为 null。
 
 ## 3. 涉及文件
@@ -26,12 +26,13 @@
 |---|---|---|---|
 | `crates/contracts/src/lib.rs` | 协议常量与公共导出 | `PROTOCOL_VERSION`、`PIPE_NAME`、`SERVICE_NAME` | 被 svc/ui 共用，v5 管道名与服务名固定 |
 | `crates/contracts/src/protocol.rs` | 帧编解码与 DTO | `ServiceRequest`、`ServiceResponse`、`write_frame`、`read_frame`、`StatusPayload` | 依赖 serde_json；`AuthEnvelope` 仅预留 |
-| `crates/contracts/src/commands.rs` | 协议命令声明 | `DECLARED_COMMANDS`、`PING`、`STATUS`、`AUTH_CHALLENGE`、`GUARD_NEW_PROGRAM_BLOCK` | 新程序隔离命令只声明常量，P0 未注册 Handler |
+| `crates/contracts/src/commands.rs` | 协议命令声明 | `DECLARED_COMMANDS`、`PING`、`STATUS`、`AUTH_CHALLENGE`、`GUARD_NEW_PROGRAM_BLOCK`、`QUERY_ANTISCAN`、`QUERY_LAN` | 共 50+ 条命令；guard 两条为 `OwnerTemporaryWfp`，其余读写分级 |
 | `crates/contracts/src/policy.rs` | 权限等级与策略表 | `AccessLevel`、`ClientPermissions`、`CommandPolicyTable` | 唯一策略校验点，失败关闭 |
 | `crates/contracts/src/error.rs` | 错误码与展示 | `ErrorCode::as_str` | 字符串值属于线协议，不可随意改名；含 `not_elevated` |
 | `crates/contracts/src/rules.rs` | 规则与严格模式 DTO | `RuleDto`、`RulesView`、`RuleWriteResult`、`StrictStatusResult` | camelCase；请求与响应结构集中定义 |
 | `crates/contracts/src/records.rs` | 审计/DNS/配置完整性 DTO | `AuditEventDto`、`AuditQueryResult`、`DnsRecordDto`、`ConfigIntegrityView` | camelCase；请求默认值由 serde 提供 |
 | `crates/contracts/src/traffic.rs` | 流量统计 DTO | `TrafficView`、`TrafficProgramDto`、`TrafficAdapterDto`、`TrafficConfigRequest` | camelCase；包数/分协议字节字段 |
+| `crates/contracts/src/security.rs` | P4/P5/P6 安全 DTO | `ValueRequest`、`GuardResult`、`AntiScanView`、`AntiScanConfigureRequest`、`LanView`、`LanBlockRequest`、`SecurityView` | camelCase；从 crate root 导出 |
 | `crates/contracts/src/client.rs` | 同步管道客户端 | `PipeClient::request`、`PipeClient::status` | 依赖 Win32 `CreateFileW`/`ReadFile`/`WriteFile` |
 
 ## 4. 数据流 / 关键流程
@@ -44,7 +45,7 @@
 ## 5. 对外接口
 
 - IPC：本地命名管道 `\\.\pipe\WinAppGuard.Control.v5`，每连接一帧请求对应一帧响应，帧格式为 4 字节小端长度加 UTF-8 JSON。
-- 命令：P3 声明并注册 `ping`、`status`、`auth.challenge`、规则/严格模式/审计/DNS/配置完整性命令，以及 `query.traffic`、`write.traffic.clear`、`write.traffic.configure`；`auth.challenge` 防御性返回 `unauthorized`，`status` 附带规则计数、严格模式与锁网状态。命令名与 DTO 定义见 `crates/contracts/src/commands.rs`、`crates/contracts/src/rules.rs`、`crates/contracts/src/records.rs`、`crates/contracts/src/traffic.rs` 与 `crates/contracts/src/protocol.rs`。
+- 命令：已声明并注册 `ping`、`status`、`auth.challenge`、规则/严格模式/审计/DNS/配置完整性命令、`query.traffic`/`write.traffic.*`、新程序守卫 `guard.new-program.block`/`guard.new-program.release`、反扫描 `query.antiscan`/`write.antiscan.*`、局域网 `query.lan`/`lan.scan`/`lan.scan.stop`/`write.lan.*`、分类安全 `query.dns-security`/`query.ipv6-security`/`query.name-resolution` 与对应 `write.*` 命令；`auth.challenge` 防御性返回 `unauthorized`，`status` 附带规则计数、严格模式与锁网状态。命令名与 DTO 定义见 `crates/contracts/src/commands.rs`、`crates/contracts/src/rules.rs`、`crates/contracts/src/records.rs`、`crates/contracts/src/traffic.rs`、`crates/contracts/src/security.rs` 与 `crates/contracts/src/protocol.rs`。
 - 定时任务：无。
 
 ## 6. 配置与依赖
@@ -56,19 +57,20 @@
 ## 7. 已知限制与注意事项
 
 - `AuthEnvelope` 只在帧里预留 `nonce` 与 `signature` 字段，P0 没有真正的握手实现；`auth.challenge` 直接返回未授权。
-- `ClientPermissions::interactive_user` 表示未提权交互用户；控制面 P1 已按客户端进程令牌设置 `elevated`，所有者身份与签名仍待 P9。
+- `ClientPermissions::interactive_user` 表示未提权交互用户；控制面按客户端进程令牌设置 `elevated`，并在当前阶段把提权客户端的 `owner` 置为真以执行新程序 guard 命令，真正所有者签名与免提权所有者身份仍待 P9。
 - 修改命令名、错误码字符串、DTO 字段或协议版本会同时影响 `svc` 路由、控制面测试、自检和 `ui` 状态展示，见 [map.md](../../map.md)。
 
 ## 8. 业务规则
 
 - [INV-001](../../invariants.md) —— 命令声明、模块归属与 Handler 必须精确对账，未声明命令不得执行。
 - [INV-002](../../invariants.md) —— 权限判定失败关闭，未满足访问等级时拒绝命令。
-- [INV-008](../../invariants.md) —— 规则、严格模式、审计、DNS、配置完整性与流量统计写命令只允许提权客户端调用。
+- [INV-008](../../invariants.md) —— 规则、严格模式、审计、DNS、配置完整性、流量统计、新程序守卫、反扫描与局域网安全写命令只允许提权客户端调用。
 
 ## 9. 设计理由
 
 - [协议采用 v5 并保留受保护模式签名位](../../decisions/协议采用v5并保留受保护模式签名位.md) —— 重写直接切到新协议版本，同时为受保护模式握手预留帧字段。
 - [提权写命令通过 UAC 助手复用同一管道协议](../../decisions/提权写命令通过UAC助手复用同一管道协议.md) —— 提权进程复用同一协议请求写命令。
+- [新程序临时阻止复用提权写路径](../../decisions/新程序临时阻止复用提权写路径.md) —— 所有者签名落地前 `OwnerTemporaryWfp` 映射到提权客户端，权限仍失败关闭。
 
 ## 10. 已知坑点
 

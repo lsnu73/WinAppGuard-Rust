@@ -9,6 +9,8 @@ members = [
     "crates/configguard",
     "crates/npcap",
     "crates/traffic",
+    "crates/antiscan",
+    "crates/lan",
     "crates/svc",
     "crates/ui",
 ]
@@ -43,6 +45,8 @@ history = { path = "crates/history" }
 configguard = { path = "crates/configguard" }
 npcap = { path = "crates/npcap" }
 traffic = { path = "crates/traffic" }
+antiscan = { path = "crates/antiscan" }
+lan = { path = "crates/lan" }
 
 [profile.release]
 lto = "thin"

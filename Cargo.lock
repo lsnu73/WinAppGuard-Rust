@@ -66,6 +66,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "antiscan"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1071,6 +1079,14 @@ dependencies = [
  "euclid",
  "polycool",
  "smallvec",
+]
+
+[[package]]
+name = "lan"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2088,11 +2104,13 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 name = "svc"
 version = "0.1.0"
 dependencies = [
+ "antiscan",
  "chrono",
  "configguard",
  "contracts",
  "corelib",
  "history",
+ "lan",
  "npcap",
  "rules",
  "serde",

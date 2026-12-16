@@ -19,7 +19,8 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FwpmTransactionCommit0, FWPM_ACTION0, FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_IP_PROTOCOL,
     FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0,
     FWPM_FILTER0, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT,
-    FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_SESSION0,
+    FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWPM_SESSION0,
     FWPM_SESSION_FLAG_DYNAMIC, FWPM_SUBLAYER0, FWPM_SUBLAYER_FLAG_PERSISTENT, FWP_ACTION_BLOCK,
     FWP_ACTION_PERMIT, FWP_BYTE_ARRAY16, FWP_BYTE_ARRAY16_TYPE, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE,
     FWP_CONDITION_VALUE0, FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_MATCH_RANGE, FWP_RANGE0,
@@ -38,6 +39,12 @@ const SUBLAYER_DESCRIPTION: &str = "WinAppGuard 防火墙子层";
 pub const OUTBOUND_LAYERS: [GUID; 2] = [
     FWPM_LAYER_ALE_AUTH_CONNECT_V4,
     FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+];
+
+/// 入站接受授权层：V4 与 V6 分别按地址族单层写入（反扫描封禁等）。
+pub const INBOUND_LAYERS: [GUID; 2] = [
+    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
+    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,38 +377,7 @@ impl WfpEngine {
     }
 
     fn validate_spec(&self, spec: &FilterSpec) -> WfpResult<()> {
-        if spec.name.trim().is_empty() {
-            return Err(WfpError::InvalidFilter("显示名称不能为空".to_string()));
-        }
-        if let Some(path) = &spec.app_path {
-            if path.trim().is_empty() {
-                return Err(WfpError::InvalidFilter("程序路径不能为空".to_string()));
-            }
-        }
-        if spec.app_path.is_some() && spec.ip_address.is_some() {
-            return Err(WfpError::InvalidFilter(
-                "过滤器不能同时指定程序路径与 IP 地址".to_string(),
-            ));
-        }
-        if let Some(ip) = spec.ip_address {
-            let expected_v4 = ip.is_ipv4() && guid_eq(&spec.layer_key, &OUTBOUND_LAYERS[0]);
-            let expected_v6 = ip.is_ipv6() && guid_eq(&spec.layer_key, &OUTBOUND_LAYERS[1]);
-            if !expected_v4 && !expected_v6 {
-                return Err(WfpError::InvalidFilter(
-                    "IP 地址与出站层协议族不匹配".to_string(),
-                ));
-            }
-        }
-        if let Some((from, to)) = spec.port_range {
-            if from == 0 || to == 0 || from > to {
-                return Err(WfpError::InvalidFilter("端口范围不合法".to_string()));
-            }
-            if spec.protocol.is_none() {
-                return Err(WfpError::InvalidFilter(
-                    "指定端口范围时必须指定协议".to_string(),
-                ));
-            }
-        }
+        validate_spec_fields(spec)?;
         self.ensure_persistent_allowed(spec.persistent)
     }
 
@@ -775,6 +751,39 @@ impl WfpEngine {
         self.delete_filter_by_key(&key)
     }
 
+    /// 添加一条封禁 IP 的入站过滤器：仅写对应地址族的一层、非持久。
+    pub fn add_inbound_ip_block(
+        &self,
+        feature: &str,
+        address: IpAddr,
+        weight: u64,
+        detail: &str,
+    ) -> WfpResult<u64> {
+        let layer = if address.is_ipv4() {
+            INBOUND_LAYERS[0]
+        } else {
+            INBOUND_LAYERS[1]
+        };
+        let addr = address.to_string();
+        let payload = if detail.trim().is_empty() {
+            addr.clone()
+        } else {
+            format!("{detail}|{addr}")
+        };
+        let key = inbound_ip_filter_key(feature, &addr, &layer);
+        let spec = FilterSpec::new(
+            key,
+            display_name(feature),
+            layer,
+            FilterAction::Block,
+            weight,
+        )
+        .with_description(filter_description(feature, &payload))
+        .with_ip_address(address)
+        .with_persistent(false);
+        self.add_filter(&spec)
+    }
+
     /// 添加程序级出站过滤器（V4 + V6 成对，事务保证原子性）。
     /// 返回 `[v4_filter_id, v6_filter_id]`。
     pub fn add_program_filter(
@@ -919,6 +928,54 @@ pub fn program_filter_key(feature: &str, full_path: &str, layer: &GUID) -> GUID 
 /// IP 规则的确定性 key：`feature|地址|层 GUID`。
 pub fn ip_filter_key(feature: &str, address: &str, layer: &GUID) -> GUID {
     build_filter_key(&format!("{feature}|{address}|{}", format_guid(layer)))
+}
+
+/// 入站 IP 规则的确定性 key：`feature|地址|层 GUID`（与出站 key 同构）。
+pub fn inbound_ip_filter_key(feature: &str, address: &str, layer: &GUID) -> GUID {
+    build_filter_key(&format!("{feature}|{address}|{}", format_guid(layer)))
+}
+
+/// IP 条件只允许挂在同协议族的出站或入站授权层上。
+fn ip_layer_matches_family(ip: IpAddr, layer: &GUID) -> bool {
+    if ip.is_ipv4() {
+        guid_eq(layer, &OUTBOUND_LAYERS[0]) || guid_eq(layer, &INBOUND_LAYERS[0])
+    } else {
+        guid_eq(layer, &OUTBOUND_LAYERS[1]) || guid_eq(layer, &INBOUND_LAYERS[1])
+    }
+}
+
+fn validate_spec_fields(spec: &FilterSpec) -> WfpResult<()> {
+    if spec.name.trim().is_empty() {
+        return Err(WfpError::InvalidFilter("显示名称不能为空".to_string()));
+    }
+    if let Some(path) = &spec.app_path {
+        if path.trim().is_empty() {
+            return Err(WfpError::InvalidFilter("程序路径不能为空".to_string()));
+        }
+    }
+    if spec.app_path.is_some() && spec.ip_address.is_some() {
+        return Err(WfpError::InvalidFilter(
+            "过滤器不能同时指定程序路径与 IP 地址".to_string(),
+        ));
+    }
+    if let Some(ip) = spec.ip_address {
+        if !ip_layer_matches_family(ip, &spec.layer_key) {
+            return Err(WfpError::InvalidFilter(
+                "IP 地址与过滤器层协议族不匹配".to_string(),
+            ));
+        }
+    }
+    if let Some((from, to)) = spec.port_range {
+        if from == 0 || to == 0 || from > to {
+            return Err(WfpError::InvalidFilter("端口范围不合法".to_string()));
+        }
+        if spec.protocol.is_none() {
+            return Err(WfpError::InvalidFilter(
+                "指定端口范围时必须指定协议".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1212,5 +1269,194 @@ mod tests {
             engine.add_filter(&persistent),
             Err(WfpError::DynamicSessionPersistentObject("filter"))
         ));
+    }
+
+    #[test]
+    fn inbound_ip_filter_key_is_deterministic_and_layer_scoped() {
+        let v4 = "198.51.100.88";
+        let v6 = "2001:db8::88";
+        let key = inbound_ip_filter_key("AntiScan", v4, &INBOUND_LAYERS[0]);
+        let again = inbound_ip_filter_key("AntiScan", v4, &INBOUND_LAYERS[0]);
+        let expected = build_filter_key(&format!(
+            "AntiScan|{v4}|{}",
+            crate::guid::format_guid(&INBOUND_LAYERS[0])
+        ));
+        assert!(guid_eq(&key, &again));
+        assert!(guid_eq(&key, &expected));
+        // 与出站 key、其他层、其他 feature、其他地址均不同
+        assert!(!guid_eq(
+            &key,
+            &ip_filter_key("AntiScan", v4, &OUTBOUND_LAYERS[0])
+        ));
+        assert!(!guid_eq(
+            &key,
+            &inbound_ip_filter_key("AntiScan", v4, &INBOUND_LAYERS[1])
+        ));
+        assert!(!guid_eq(
+            &key,
+            &inbound_ip_filter_key("Other", v4, &INBOUND_LAYERS[0])
+        ));
+        let key_v6 = inbound_ip_filter_key("AntiScan", v6, &INBOUND_LAYERS[1]);
+        assert!(!guid_eq(&key, &key_v6));
+        assert!(guid_eq(
+            &key_v6,
+            &inbound_ip_filter_key("AntiScan", v6, &INBOUND_LAYERS[1])
+        ));
+        for index in 0..2 {
+            assert!(!guid_eq(&INBOUND_LAYERS[index], &OUTBOUND_LAYERS[index]));
+        }
+    }
+
+    #[test]
+    fn ip_layer_matches_family_for_outbound_and_inbound_layers() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
+        let v6 = IpAddr::V6(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 7));
+        assert!(ip_layer_matches_family(v4, &OUTBOUND_LAYERS[0]));
+        assert!(ip_layer_matches_family(v4, &INBOUND_LAYERS[0]));
+        assert!(!ip_layer_matches_family(v4, &OUTBOUND_LAYERS[1]));
+        assert!(!ip_layer_matches_family(v4, &INBOUND_LAYERS[1]));
+        assert!(ip_layer_matches_family(v6, &OUTBOUND_LAYERS[1]));
+        assert!(ip_layer_matches_family(v6, &INBOUND_LAYERS[1]));
+        assert!(!ip_layer_matches_family(v6, &OUTBOUND_LAYERS[0]));
+        assert!(!ip_layer_matches_family(v6, &INBOUND_LAYERS[0]));
+        let foreign = build_filter_key("foreign-layer");
+        assert!(!ip_layer_matches_family(v4, &foreign));
+        assert!(!ip_layer_matches_family(v6, &foreign));
+    }
+
+    #[test]
+    fn validate_spec_fields_accepts_inbound_and_rejects_family_mismatch() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
+        let v6 = IpAddr::V6(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1));
+
+        let inbound_v4 = FilterSpec::new(
+            inbound_ip_filter_key("AntiScan", &v4.to_string(), &INBOUND_LAYERS[0]),
+            display_name("AntiScan"),
+            INBOUND_LAYERS[0],
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+        )
+        .with_description("AppGuard|1|AntiScan|detail|198.51.100.1")
+        .with_ip_address(v4);
+        assert!(validate_spec_fields(&inbound_v4).is_ok());
+
+        let inbound_v6 = FilterSpec::new(
+            inbound_ip_filter_key("AntiScan", &v6.to_string(), &INBOUND_LAYERS[1]),
+            display_name("AntiScan"),
+            INBOUND_LAYERS[1],
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+        )
+        .with_ip_address(v6);
+        assert!(validate_spec_fields(&inbound_v6).is_ok());
+
+        // 出站层行为保持不变
+        let outbound_v4 = FilterSpec::new(
+            ip_filter_key("RuleIp", &v4.to_string(), &OUTBOUND_LAYERS[0]),
+            display_name("RuleIp"),
+            OUTBOUND_LAYERS[0],
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+        )
+        .with_ip_address(v4);
+        assert!(validate_spec_fields(&outbound_v4).is_ok());
+        let outbound_v6 = FilterSpec::new(
+            ip_filter_key("RuleIp", &v6.to_string(), &OUTBOUND_LAYERS[1]),
+            display_name("RuleIp"),
+            OUTBOUND_LAYERS[1],
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+        )
+        .with_ip_address(v6);
+        assert!(validate_spec_fields(&outbound_v6).is_ok());
+
+        // 交叉协议族与非授权层必须被拒绝
+        for (ip, layer) in [
+            (v4, INBOUND_LAYERS[1]),
+            (v6, INBOUND_LAYERS[0]),
+            (v4, OUTBOUND_LAYERS[1]),
+            (v6, OUTBOUND_LAYERS[0]),
+            (v4, build_filter_key("foreign-layer-v4")),
+            (v6, build_filter_key("foreign-layer-v6")),
+        ] {
+            let spec = FilterSpec::new(
+                build_filter_key("mismatch"),
+                "AppGuard_Test",
+                layer,
+                FilterAction::Block,
+                WEIGHT_BLOCK,
+            )
+            .with_ip_address(ip);
+            assert!(
+                matches!(validate_spec_fields(&spec), Err(WfpError::InvalidFilter(_))),
+                "expected mismatch rejection for {ip} on layer {}",
+                crate::guid::format_guid(&layer)
+            );
+        }
+
+        // 基础字段校验保持有效
+        let blank = FilterSpec::new(
+            build_filter_key("blank"),
+            "   ",
+            INBOUND_LAYERS[0],
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+        );
+        assert!(matches!(
+            validate_spec_fields(&blank),
+            Err(WfpError::InvalidFilter(_))
+        ));
+        let both = FilterSpec::new(
+            build_filter_key("both"),
+            "AppGuard_Test",
+            INBOUND_LAYERS[0],
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+        )
+        .with_app_path(r"C:\Tools\a.exe")
+        .with_ip_address(v4);
+        assert!(matches!(
+            validate_spec_fields(&both),
+            Err(WfpError::InvalidFilter(_))
+        ));
+    }
+
+    #[test]
+    fn inbound_block_fails_cleanly_without_admin_and_cleans_up() {
+        // 非管理员环境下：打开引擎可能成功，但写入应返回 AccessDenied 而不是 panic。
+        match WfpEngine::open(false) {
+            Err(err) => assert!(err.is_access_denied(), "unexpected error: {err}"),
+            Ok(engine) => match engine.ensure_sublayer(false) {
+                Ok(_) => {
+                    let address = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77));
+                    let key = inbound_ip_filter_key(
+                        "InboundProbe",
+                        &address.to_string(),
+                        &INBOUND_LAYERS[0],
+                    );
+                    match engine.add_inbound_ip_block(
+                        "InboundProbe",
+                        address,
+                        WEIGHT_BLOCK,
+                        "probe",
+                    ) {
+                        Ok(_) => {
+                            // 若具备权限则验证写入后立即清理，不残留过滤器。
+                            assert!(engine.filter_exists(&key).unwrap());
+                            assert!(engine.delete_filter_by_key(&key).unwrap());
+                            assert!(!engine.filter_exists(&key).unwrap());
+                        }
+                        Err(err) => assert!(
+                            err.is_access_denied(),
+                            "unexpected inbound block error: {err}"
+                        ),
+                    }
+                }
+                Err(err) => assert!(
+                    err.is_access_denied(),
+                    "unexpected ensure sublayer error: {err}"
+                ),
+            },
+        }
     }
 }

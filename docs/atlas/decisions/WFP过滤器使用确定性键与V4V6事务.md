@@ -24,7 +24,7 @@
 
 ## 修订缘由
 
-空 —— 未修订。
+P5/P6 新增入站 IP 临时封禁沿用本决策，`inbound_ip_filter_key` 将地址与层 GUID 一起纳入确定性键，过滤器写入仍使用事务且 `persistent=false`。
 
 ## 相关功能代码
 

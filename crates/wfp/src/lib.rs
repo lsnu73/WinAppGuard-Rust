@@ -11,8 +11,8 @@ pub mod strict;
 
 pub use block_events::{subscribe_block_events, BlockEvent, BlockSubscription};
 pub use engine::{
-    ip_filter_key, program_filter_key, FilterAction, FilterInfo, FilterSpec, SublayerInfo,
-    WfpEngine, OUTBOUND_LAYERS,
+    inbound_ip_filter_key, ip_filter_key, program_filter_key, FilterAction, FilterInfo, FilterSpec,
+    SublayerInfo, WfpEngine, INBOUND_LAYERS, OUTBOUND_LAYERS,
 };
 pub use error::{describe_error_code, WfpError, WfpResult};
 pub use guid::{

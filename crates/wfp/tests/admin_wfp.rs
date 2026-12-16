@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use wfp::naming::feature_of;
 use wfp::{
-    build_filter_key, format_guid, guid_eq, subscribe_block_events, validate_program_path,
-    FilterAction, WfpEngine, OUTBOUND_LAYERS, WEIGHT_ALLOW, WEIGHT_BLOCK,
+    build_filter_key, format_guid, guid_eq, inbound_ip_filter_key, subscribe_block_events,
+    validate_program_path, FilterAction, WfpEngine, INBOUND_LAYERS, OUTBOUND_LAYERS, WEIGHT_ALLOW,
+    WEIGHT_BLOCK,
 };
 
 struct TempProgram {
@@ -189,6 +190,67 @@ fn ip_block_filter_roundtrip_v4_and_v6() {
         assert!(!engine.filter_exists(&key).unwrap());
         assert!(!engine.delete_ip_filter("RuleIp", ip).unwrap());
     }
+}
+
+#[test]
+#[ignore = "需要管理员权限与可写 WFP 会话"]
+fn inbound_ip_block_filter_roundtrip_v4_and_v6() {
+    let engine = WfpEngine::open(false).expect("open WFP engine");
+    engine
+        .ensure_sublayer(true)
+        .expect("ensure persistent sublayer");
+    let feature = "AdminInbound";
+    let prefix = format!("AppGuard|1|{feature}|");
+    let _cleanup = PrefixCleanup {
+        engine: &engine,
+        prefix: prefix.clone(),
+    };
+
+    for (raw, layer) in [
+        ("198.51.100.88", INBOUND_LAYERS[0]),
+        ("2001:db8::88", INBOUND_LAYERS[1]),
+    ] {
+        let ip = raw.parse().expect("valid ip");
+        let key = inbound_ip_filter_key(feature, raw, &layer);
+        let id = engine
+            .add_inbound_ip_block(feature, ip, WEIGHT_BLOCK, "admin-inbound-test")
+            .expect("add inbound ip block");
+        assert!(id > 0);
+        assert!(engine.filter_exists(&key).unwrap());
+
+        let found = engine
+            .filters_with_prefix(&prefix)
+            .expect("query inbound filters by prefix");
+        let filter = found
+            .iter()
+            .find(|f| guid_eq(&f.key, &key))
+            .expect("inbound filter should be listed by its deterministic key");
+        assert!(guid_eq(&filter.layer_key, &layer));
+        assert_eq!(filter.action_type, FilterAction::Block.to_wfp_type());
+        assert_eq!(filter.weight, WEIGHT_BLOCK);
+        assert!(!filter.persistent);
+        assert_eq!(feature_of(&filter.description), Some(feature));
+        assert_eq!(
+            filter.description,
+            format!("AppGuard|1|{feature}|admin-inbound-test|{raw}")
+        );
+
+        // 幂等重加替换同 key 的旧过滤器，不会堆积重复条目。
+        let id_again = engine
+            .add_inbound_ip_block(feature, ip, WEIGHT_BLOCK, "admin-inbound-test")
+            .expect("re-add inbound ip block");
+        assert!(id_again > 0);
+        let found_again = engine.filters_with_prefix(&prefix).unwrap();
+        assert_eq!(
+            found_again.iter().filter(|f| guid_eq(&f.key, &key)).count(),
+            1
+        );
+
+        assert!(engine.delete_filter_by_key(&key).unwrap());
+        assert!(!engine.filter_exists(&key).unwrap());
+        assert!(!engine.delete_filter_by_key(&key).unwrap());
+    }
+    assert!(engine.filters_with_prefix(&prefix).unwrap().is_empty());
 }
 
 #[test]
