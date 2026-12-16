@@ -1,7 +1,10 @@
 use crate::control_plane::ControlPlaneServer;
 use crate::module::{ServiceModule, ServiceShared};
 use crate::router::CommandRouter;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use wfp::{format_guid_braced, WfpEngine};
 
 /// 基础目录准备（order 1，不可重启）。
@@ -95,6 +98,70 @@ impl ServiceModule for WfpModule {
     fn stop(&self) {
         // 关闭引擎会话；持久子层与持久过滤器保留，非持久对象随会话消失。
         let _ = self.engine.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+/// 规则权威状态同步与到期/锁网定时维护（order 20，不可重启）。
+pub struct RulesModule {
+    stop: Arc<AtomicBool>,
+    timer: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl RulesModule {
+    pub fn new() -> Self {
+        Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            timer: Mutex::new(None),
+        }
+    }
+}
+
+impl Default for RulesModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServiceModule for RulesModule {
+    fn name(&self) -> &'static str {
+        "rules"
+    }
+
+    fn order(&self) -> u32 {
+        20
+    }
+
+    fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
+        let detail = shared.rules.load_and_apply();
+        let stop = self.stop.clone();
+        let rules = shared.rules.clone();
+        let handle = thread::Builder::new()
+            .name("wag-rules-timer".to_string())
+            .spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    let now = corelib::clock::now_unix_ms();
+                    let boot = corelib::clock::boot_time_unix_ms();
+                    rules.tick_at(now, boot);
+                    // 分片睡眠以便 stop 及时响应
+                    for _ in 0..10 {
+                        if stop.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            })
+            .map_err(|e| format!("创建规则维护线程失败: {e}"))?;
+        *self.timer.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        Ok(detail)
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let handle = self.timer.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -196,16 +263,21 @@ mod tests {
         let router = Arc::new(CommandRouter::new(shared).expect("router"));
         let control = ControlPlaneModule::new(r"\\.\pipe\WagBuiltinMetaTest", router);
         let wfp = WfpModule::new();
+        let rules = RulesModule::new();
 
         assert_eq!(wfp.name(), "wfp");
         assert_eq!(wfp.order(), 10);
+        assert_eq!(rules.name(), "rules");
+        assert_eq!(rules.order(), 20);
         assert_eq!(control.name(), "control-plane");
         assert_eq!(control.order(), 120);
         assert!(StorageModule::new().order() < wfp.order());
-        assert!(wfp.order() < control.order());
+        assert!(wfp.order() < rules.order());
+        assert!(rules.order() < control.order());
 
         // 未启动时 stop 应为安全的空操作
         wfp.stop();
+        rules.stop();
         control.stop();
         let _ = std::fs::remove_dir_all(base);
     }

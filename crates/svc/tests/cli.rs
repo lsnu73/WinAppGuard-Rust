@@ -40,7 +40,7 @@ fn unknown_argument_and_elevated_placeholder_exit_two() {
 
     let elevated = run(&["--elevated-ipc"]);
     assert_eq!(elevated.status.code(), Some(2));
-    assert!(stderr(&elevated).contains("预留"));
+    assert!(stderr(&elevated).contains("用法"));
 }
 
 #[test]
@@ -55,6 +55,7 @@ fn selftest_passes_end_to_end() {
     );
     assert!(out.contains("SELFTEST PASSED"), "stdout:\n{out}");
     assert!(out.contains("[PASS] status.serviceName"));
+    assert!(out.contains("[PASS] status.module.rules"));
     assert!(out.contains("[PASS] ping"));
     assert!(out.contains("[PASS] unknown_command"));
     assert!(out.contains("[PASS] version_mismatch"));

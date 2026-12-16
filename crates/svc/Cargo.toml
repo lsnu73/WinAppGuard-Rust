@@ -16,6 +16,7 @@ path = "src/main.rs"
 contracts.workspace = true
 corelib.workspace = true
 wfp.workspace = true
+rules.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

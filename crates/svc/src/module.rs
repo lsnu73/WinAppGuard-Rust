@@ -1,3 +1,4 @@
+use crate::rules::RuleManager;
 use contracts::{ModuleState, ModuleStatus};
 use corelib::{AppPaths, FileLog};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -6,10 +7,11 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// 运行时共享上下文：模块通过它访问路径、日志与宿主状态快照。
+/// 运行时共享上下文：模块通过它访问路径、日志、规则管理器与宿主状态快照。
 pub struct ServiceShared {
     pub paths: AppPaths,
     pub log: FileLog,
+    pub rules: Arc<RuleManager>,
     pub started_unix_ms: i64,
     pub started_at: Instant,
     host: OnceLock<Weak<ModuleHost>>,
@@ -17,9 +19,15 @@ pub struct ServiceShared {
 
 impl ServiceShared {
     pub fn new(paths: AppPaths, log: FileLog) -> Arc<Self> {
+        let rules = Arc::new(RuleManager::new_with_wfp(&paths, log.clone()));
+        Self::with_rules(paths, log, rules)
+    }
+
+    pub fn with_rules(paths: AppPaths, log: FileLog, rules: Arc<RuleManager>) -> Arc<Self> {
         Arc::new(Self {
             paths,
             log,
+            rules,
             started_unix_ms: corelib::clock::now_unix_ms(),
             started_at: Instant::now(),
             host: OnceLock::new(),

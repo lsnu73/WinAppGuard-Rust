@@ -1,7 +1,9 @@
 pub mod builtin;
 pub mod control_plane;
+pub mod elevated_ipc;
 pub mod module;
 pub mod router;
+pub mod rules;
 pub mod runtime;
 pub mod scm;
 pub mod selftest;

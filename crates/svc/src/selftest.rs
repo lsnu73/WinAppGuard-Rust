@@ -133,6 +133,19 @@ fn check_status(client: &PipeClient, failures: &mut Vec<String>) {
         control_state,
     );
 
+    let rules_state = status
+        .modules
+        .iter()
+        .find(|m| m.name == "rules")
+        .map(|m| m.state.as_str().to_string())
+        .unwrap_or_else(|| "<缺失>".to_string());
+    record(
+        failures,
+        rules_state == "running",
+        "status.module.rules",
+        rules_state,
+    );
+
     match status.modules.iter().find(|m| m.name == "wfp") {
         Some(wfp) => {
             let state = wfp.state.as_str();

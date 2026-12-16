@@ -1,6 +1,6 @@
 //! 服务运行时集成测试：临时目录 + 独立管道，验证模块宿主与控制面协同。
 
-use contracts::commands::{AUTH_CHALLENGE, PING};
+use contracts::commands::{AUTH_CHALLENGE, PING, RULES_LIST};
 use contracts::{
     ErrorCode, ModuleState, PipeClient, ServiceRequest, StatusPayload, PROTOCOL_VERSION,
     SERVICE_NAME, SERVICE_VERSION,
@@ -85,12 +85,13 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     assert_eq!(status.pid, std::process::id());
     assert!(status.uptime_ms < 60_000);
 
-    assert_eq!(status.modules.len(), 3);
+    assert_eq!(status.modules.len(), 4);
     assert_eq!(module_state(&status, "storage"), Some(ModuleState::Running));
     assert_eq!(
         module_state(&status, "control-plane"),
         Some(ModuleState::Running)
     );
+    assert_eq!(module_state(&status, "rules"), Some(ModuleState::Running));
     let wfp_state = module_state(&status, "wfp").expect("wfp module should be listed");
     assert!(
         matches!(wfp_state, ModuleState::Running | ModuleState::Failed),
@@ -107,9 +108,10 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     }
 
     let snapshot = runtime.snapshot();
-    assert_eq!(snapshot.len(), 3);
+    assert_eq!(snapshot.len(), 4);
     assert!(snapshot.iter().any(|m| m.name == "storage"));
     assert!(snapshot.iter().any(|m| m.name == "wfp"));
+    assert!(snapshot.iter().any(|m| m.name == "rules"));
     assert!(snapshot.iter().any(|m| m.name == "control-plane"));
 
     let resp = client
@@ -154,6 +156,28 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     assert_eq!(
         resp.error_code.as_deref(),
         Some(ErrorCode::Unauthorized.as_str())
+    );
+
+    // 只读规则列表对交互用户放行
+    let resp = client
+        .request(
+            &ServiceRequest::new(RULES_LIST, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("rules list response");
+    assert!(resp.ok, "{resp:?}");
+
+    // 写命令对未提权的同进程管道客户端默认拒绝
+    let resp = client
+        .request(
+            &ServiceRequest::new(contracts::commands::RULES_CLEAR_ALL, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("write command response");
+    assert!(!resp.ok);
+    assert_eq!(
+        resp.error_code.as_deref(),
+        Some(ErrorCode::NotElevated.as_str())
     );
 
     assert!(paths.service_data_dir().is_dir());

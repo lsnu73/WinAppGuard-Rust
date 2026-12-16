@@ -14,7 +14,14 @@ fn main() {
         Some("--uninstall-service") => report(uninstall_service()),
         Some("--start-service") => report(start_service()),
         Some("--stop-service") => report(stop_service()),
-        Some("--elevated-ipc") => elevated_ipc_placeholder(),
+        Some("--elevated-ipc") => {
+            if args.len() >= 3 {
+                svc::elevated_ipc::run_elevated_ipc(&args[1], &args[2])
+            } else {
+                eprintln!("用法: svc --elevated-ipc <请求文件> <响应文件>");
+                2
+            }
+        }
         Some("--version") | Some("-V") => {
             println!("svc {}", env!("CARGO_PKG_VERSION"));
             0
@@ -62,11 +69,6 @@ fn report(result: Result<String, String>) -> i32 {
     }
 }
 
-fn elevated_ipc_placeholder() -> i32 {
-    eprintln!("--elevated-ipc 是 P9 受保护模式预留的提权助手入口，P0 阶段仅占位，尚未实现。");
-    2
-}
-
 fn print_usage() {
     println!("WinAppGuard 服务 {}", env!("CARGO_PKG_VERSION"));
     println!("用法: svc [选项]");
@@ -77,6 +79,7 @@ fn print_usage() {
     println!("  --uninstall-service  卸载 Windows 服务（需管理员）");
     println!("  --start-service      启动 Windows 服务（需管理员）");
     println!("  --stop-service       停止 Windows 服务（需管理员）");
+    println!("  --elevated-ipc <请求文件> <响应文件>  提权助手：读取请求并经控制面发送");
     println!("  --version            显示版本");
     println!("  --help               显示本帮助");
 }

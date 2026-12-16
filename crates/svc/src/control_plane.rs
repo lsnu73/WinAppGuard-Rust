@@ -1,9 +1,11 @@
 use crate::router::CommandRouter;
+use contracts::policy::ClientPermissions;
 use contracts::protocol::{read_frame, write_frame, FrameError, ServiceRequest, ServiceResponse};
 use contracts::ErrorCode;
 use corelib::FileLog;
-use std::ffi::OsStr;
+use std::ffi::{c_void, OsStr};
 use std::io::{Read, Write};
+use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,13 +15,20 @@ use std::time::Duration;
 use wfp::dacl::{parse_sddl, OwnedSecurityDescriptor};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_SHARE_NONE, OPEN_EXISTING,
     PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    PIPE_WAIT,
+};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 const GENERIC_READ: u32 = 0x8000_0000;
@@ -234,9 +243,10 @@ fn accept_loop(
 }
 
 fn handle_connection(mut pipe: ServerPipe, router: &CommandRouter, log: &FileLog) {
+    let permissions = client_permissions(pipe.0, log);
     match read_frame::<_, ServiceRequest>(&mut pipe) {
         Ok(request) => {
-            let response = router.dispatch(&request);
+            let response = router.dispatch_with_permissions(&request, permissions);
             if let Err(err) = write_frame(&mut pipe, &response) {
                 log.warn("WAG-IPC-005", format!("写回响应失败: {err}"));
             }
@@ -261,6 +271,63 @@ fn handle_connection(mut pipe: ServerPipe, router: &CommandRouter, log: &FileLog
             );
             let _ = write_frame::<_, ServiceResponse>(&mut pipe, &response);
         }
+    }
+}
+
+fn client_permissions(pipe: HANDLE, log: &FileLog) -> ClientPermissions {
+    let mut pid: u32 = 0;
+    // SAFETY: pipe 有效，pid 可写。
+    if unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) } == 0 || pid == 0 {
+        log.warn(
+            "WAG-AUTH-001",
+            "无法获取管道客户端 PID，按普通交互用户降级处理。",
+        );
+        return ClientPermissions::interactive_user();
+    }
+    // SAFETY: pid 有效；只请求受限查询权限。
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        log.warn(
+            "WAG-AUTH-001",
+            format!("无法打开客户端进程 {pid}，按普通交互用户降级处理。"),
+        );
+        return ClientPermissions::interactive_user();
+    }
+    let mut token: HANDLE = null_mut();
+    // SAFETY: process/token 输出有效。
+    let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
+    // SAFETY: process 来自 OpenProcess。
+    unsafe {
+        CloseHandle(process);
+    }
+    if opened == 0 || token.is_null() {
+        log.warn(
+            "WAG-AUTH-001",
+            format!("无法读取客户端进程 {pid} 令牌，按普通交互用户降级处理。"),
+        );
+        return ClientPermissions::interactive_user();
+    }
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut returned: u32 = 0;
+    // SAFETY: token 有效，缓冲区大小与类型匹配。
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut TOKEN_ELEVATION as *mut c_void,
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+    };
+    // SAFETY: token 由 OpenProcessToken 返回。
+    unsafe {
+        CloseHandle(token);
+    }
+    let elevated = ok != 0 && elevation.TokenIsElevated != 0;
+    ClientPermissions {
+        interactive: true,
+        elevated,
+        owner: false,
     }
 }
 

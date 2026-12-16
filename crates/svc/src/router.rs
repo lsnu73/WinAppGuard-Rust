@@ -1,10 +1,21 @@
 use crate::module::ServiceShared;
-use contracts::commands::{AUTH_CHALLENGE, PING, STATUS};
-use contracts::policy::{ClientPermissions, CommandPolicyTable, RegisteredCommand};
+use crate::rules::{parse_action, parse_expiry, parse_scope, RuleManager};
+use contracts::commands::{
+    AUTH_CHALLENGE, PING, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM, RULES_CLEAR_ALL,
+    RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE, RULES_DELETE_FOR_GROUP,
+    RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT, RULES_LIST, RULES_PURGE_EXPIRED,
+    RULES_SET_GROUP, STATUS, STRICT_DISABLE, STRICT_ENABLE, STRICT_LOCKDOWN, STRICT_REFRESH,
+};
+use contracts::policy::{AccessLevel, ClientPermissions, CommandPolicyTable, RegisteredCommand};
 use contracts::protocol::{ModuleStatus, ServiceRequest, ServiceResponse, StatusPayload};
 use contracts::{
-    commands::DECLARED_COMMANDS, ErrorCode, PROTOCOL_VERSION, SERVICE_NAME, SERVICE_VERSION,
+    commands::DECLARED_COMMANDS, ErrorCode, RuleAddRequest, RuleDeleteForGroupRequest,
+    RuleDeleteForProgramRequest, RuleDeleteRequest, RuleExportRequest, RuleFolderRequest,
+    RuleImportRequest, RuleSetGroupRequest, StrictCommandRequest, PROTOCOL_VERSION, SERVICE_NAME,
+    SERVICE_VERSION,
 };
+use rules::RuleError;
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,6 +40,32 @@ pub type Handler = Arc<dyn Fn(&ServiceRequest) -> Result<Value, HandlerError> + 
 struct HandlerEntry {
     module: String,
     handler: Handler,
+}
+
+fn map_rule_error(err: RuleError) -> HandlerError {
+    let code = match &err {
+        RuleError::Invalid(_) | RuleError::Protected(_) => ErrorCode::InvalidRequest,
+        RuleError::NotFound(_) => ErrorCode::NotFound,
+        RuleError::Conflict(_) => ErrorCode::Conflict,
+        RuleError::Backend(_) => ErrorCode::Internal,
+    };
+    HandlerError::new(code, err.to_string())
+}
+
+fn parse_params<T>(request: &ServiceRequest) -> Result<T, HandlerError>
+where
+    T: DeserializeOwned + Default,
+{
+    if request.params.is_null() {
+        return Ok(T::default());
+    }
+    serde_json::from_value(request.params.clone())
+        .map_err(|e| HandlerError::new(ErrorCode::InvalidRequest, format!("请求参数不合法: {e}")))
+}
+
+fn to_value<T: serde::Serialize>(value: T) -> Result<Value, HandlerError> {
+    serde_json::to_value(value)
+        .map_err(|e| HandlerError::new(ErrorCode::Internal, format!("序列化响应失败: {e}")))
 }
 
 /// 命令路由器：唯一注册点，启动期用 `CommandPolicyTable` 对账，分发时校验协议版本与权限。
@@ -64,6 +101,7 @@ impl CommandRouter {
             "system",
             Arc::new(move |_req| {
                 let modules: Vec<ModuleStatus> = status_shared.modules_snapshot();
+                let summary = status_shared.rules.summary();
                 let payload = StatusPayload {
                     service_name: SERVICE_NAME.to_string(),
                     service_version: SERVICE_VERSION.to_string(),
@@ -72,6 +110,14 @@ impl CommandRouter {
                     uptime_ms: status_shared.uptime_ms(),
                     pid: std::process::id(),
                     modules,
+                    block_rule_count: summary.block_rule_count,
+                    allow_rule_count: summary.allow_rule_count,
+                    ip_rule_count: summary.ip_rule_count,
+                    strict_mode_active: summary.strict_mode_active,
+                    strict_mode_permitted_count: summary.strict_mode_permitted_count,
+                    strict_mode_lockdown_active: summary.strict_mode_lockdown_active,
+                    strict_mode_lockdown_remaining_seconds: summary
+                        .strict_mode_lockdown_remaining_seconds,
                 };
                 serde_json::to_value(payload).map_err(|e| {
                     HandlerError::new(ErrorCode::Internal, format!("序列化状态失败: {e}"))
@@ -85,13 +131,266 @@ impl CommandRouter {
             Arc::new(|_req| {
                 Err(HandlerError::new(
                     ErrorCode::Unauthorized,
-                    "受保护模式握手在 P0 尚未启用，auth.challenge 仅保留命令位。",
+                    "受保护模式握手尚未启用，auth.challenge 仅保留命令位。",
                 ))
             }),
         )?;
 
+        router.register_rule_handlers()?;
         router.validate()?;
         Ok(router)
+    }
+
+    fn register_rule_handlers(&mut self) -> Result<(), String> {
+        let manager = self.shared.rules.clone();
+
+        let list_manager: Arc<RuleManager> = manager.clone();
+        self.register(
+            RULES_LIST,
+            "rules",
+            Arc::new(move |_req| to_value(list_manager.list())),
+        )?;
+
+        let export_manager = manager.clone();
+        self.register(
+            RULES_EXPORT,
+            "rules",
+            Arc::new(move |req| {
+                let params: RuleExportRequest = parse_params(req)?;
+                let action = parse_action(params.action.as_deref()).map_err(map_rule_error)?;
+                export_manager
+                    .export(action)
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let add_program_manager = manager.clone();
+        self.register(
+            RULES_ADD_PROGRAM,
+            "rules",
+            Arc::new(move |req| {
+                let params: RuleAddRequest = parse_params(req)?;
+                let action = parse_action(params.action.as_deref()).map_err(map_rule_error)?;
+                let expiry = parse_expiry(params.expiry.as_deref());
+                let scope = parse_scope(params.scope.as_deref()).map_err(map_rule_error)?;
+                add_program_manager
+                    .add_program(
+                        &params.value,
+                        action,
+                        expiry,
+                        scope,
+                        params.group.as_deref().unwrap_or(""),
+                    )
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let add_ip_manager = manager.clone();
+        self.register(
+            RULES_ADD_IP,
+            "rules",
+            Arc::new(move |req| {
+                let params: RuleAddRequest = parse_params(req)?;
+                let expiry = parse_expiry(params.expiry.as_deref());
+                add_ip_manager
+                    .add_ip(&params.value, expiry, params.group.as_deref().unwrap_or(""))
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let add_folder_manager = manager.clone();
+        self.register(
+            RULES_ADD_FOLDER,
+            "rules",
+            Arc::new(move |req| {
+                let params: RuleFolderRequest = parse_params(req)?;
+                let action = parse_action(params.action.as_deref()).map_err(map_rule_error)?;
+                let expiry = parse_expiry(params.expiry.as_deref());
+                add_folder_manager
+                    .add_folder(
+                        &params.value,
+                        action,
+                        expiry,
+                        params.group.as_deref().unwrap_or(""),
+                    )
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let delete_manager = manager.clone();
+        self.register(
+            RULES_DELETE,
+            "rules",
+            Arc::new(move |req| {
+                let params: RuleDeleteRequest = parse_params(req)?;
+                delete_manager
+                    .delete_rule(&params.rule_name)
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let delete_program_manager = manager.clone();
+        self.register(
+            RULES_DELETE_FOR_PROGRAM,
+            "rules",
+            Arc::new(move |req| {
+                let params: RuleDeleteForProgramRequest = parse_params(req)?;
+                let action = parse_action(params.action.as_deref()).map_err(map_rule_error)?;
+                delete_program_manager
+                    .delete_for_program(&params.value, action)
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let delete_group_manager = manager.clone();
+        self.register(
+            RULES_DELETE_FOR_GROUP,
+            "rules",
+            Arc::new(move |req| {
+                let params: RuleDeleteForGroupRequest = parse_params(req)?;
+                let action = parse_action(params.action.as_deref()).map_err(map_rule_error)?;
+                delete_group_manager
+                    .delete_for_group(&params.value, action)
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let clear_block_manager = manager.clone();
+        self.register(
+            RULES_CLEAR_BLOCKLIST,
+            "rules",
+            Arc::new(move |_req| {
+                clear_block_manager
+                    .clear_action(rules::RuleAction::Block)
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let clear_allow_manager = manager.clone();
+        self.register(
+            RULES_CLEAR_WHITELIST,
+            "rules",
+            Arc::new(move |_req| {
+                clear_allow_manager
+                    .clear_action(rules::RuleAction::Allow)
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let clear_all_manager = manager.clone();
+        self.register(
+            RULES_CLEAR_ALL,
+            "rules",
+            Arc::new(move |_req| {
+                clear_all_manager
+                    .clear_all()
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let group_manager = manager.clone();
+        self.register(
+            RULES_SET_GROUP,
+            "rules",
+            Arc::new(move |req| {
+                let params: RuleSetGroupRequest = parse_params(req)?;
+                group_manager
+                    .set_group(&params.rule_name, &params.group)
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let import_manager = manager.clone();
+        self.register(
+            RULES_IMPORT,
+            "rules",
+            Arc::new(move |req| {
+                let params: RuleImportRequest = parse_params(req)?;
+                let action = parse_action(params.action.as_deref()).map_err(map_rule_error)?;
+                import_manager
+                    .import(action, &params.json)
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let purge_manager = manager.clone();
+        self.register(
+            RULES_PURGE_EXPIRED,
+            "rules",
+            Arc::new(move |_req| {
+                purge_manager
+                    .purge_expired_command()
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let strict_enable_manager = manager.clone();
+        self.register(
+            STRICT_ENABLE,
+            "strict",
+            Arc::new(move |_req| {
+                strict_enable_manager
+                    .enable_strict()
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let strict_disable_manager = manager.clone();
+        self.register(
+            STRICT_DISABLE,
+            "strict",
+            Arc::new(move |_req| {
+                strict_disable_manager
+                    .disable_strict()
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let strict_refresh_manager = manager.clone();
+        self.register(
+            STRICT_REFRESH,
+            "strict",
+            Arc::new(move |_req| {
+                strict_refresh_manager
+                    .refresh_strict()
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let strict_lockdown_manager = manager;
+        self.register(
+            STRICT_LOCKDOWN,
+            "strict",
+            Arc::new(move |req| {
+                let params: StrictCommandRequest = parse_params(req)?;
+                let seconds = params.lockdown_seconds.ok_or_else(|| {
+                    HandlerError::new(ErrorCode::InvalidRequest, "缺少 lockdownSeconds 参数。")
+                })?;
+                strict_lockdown_manager
+                    .lockdown(seconds)
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let _ = manager;
+        Ok(())
     }
 
     fn register(
@@ -148,7 +447,16 @@ impl CommandRouter {
         self.handlers.len()
     }
 
+    /// 测试/默认调用：按交互用户身份分发（只读命令可用，写命令返回 NotElevated）。
     pub fn dispatch(&self, request: &ServiceRequest) -> ServiceResponse {
+        self.dispatch_with_permissions(request, ClientPermissions::interactive_user())
+    }
+
+    pub fn dispatch_with_permissions(
+        &self,
+        request: &ServiceRequest,
+        permissions: ClientPermissions,
+    ) -> ServiceResponse {
         if request.protocol_version != PROTOCOL_VERSION {
             return ServiceResponse::error(
                 request.id,
@@ -176,12 +484,15 @@ impl CommandRouter {
             );
         };
 
-        // P0：未接入真实令牌与受保护模式签名，按交互用户能力判定（失败关闭）。
-        let permissions = ClientPermissions::interactive_user();
         if !permissions.allows(decl.policy) {
+            let code = if decl.policy == AccessLevel::Write && !permissions.elevated {
+                ErrorCode::NotElevated
+            } else {
+                ErrorCode::Forbidden
+            };
             return ServiceResponse::error(
                 request.id,
-                ErrorCode::Forbidden,
+                code,
                 format!(
                     "权限不足：命令 {} 需要 {:?} 权限，当前调用方不满足。",
                     request.command, decl.policy
@@ -200,9 +511,12 @@ impl CommandRouter {
 mod tests {
     use super::*;
     use crate::module::HostConfig;
-    use contracts::commands::GUARD_NEW_PROGRAM_BLOCK;
+    use crate::rules::{MemoryBackend, RuleManager};
+    use contracts::commands::{GUARD_NEW_PROGRAM_BLOCK, RULES_ADD_PROGRAM};
     use contracts::ModuleState;
+    use contracts::{RuleWriteResult, RulesView, StrictStatusResult};
     use corelib::{AppPaths, FileLog};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
     struct NoopModule(&'static str);
@@ -219,21 +533,28 @@ mod tests {
         fn stop(&self) {}
     }
 
-    fn setup() -> (
+    fn setup_with_backend() -> (
         Arc<crate::module::ModuleHost>,
         Arc<CommandRouter>,
         Arc<ServiceShared>,
+        MemoryBackend,
         std::path::PathBuf,
     ) {
-        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static SEQ: AtomicU32 = AtomicU32::new(0);
         let base = std::env::temp_dir().join(format!(
             "router-test-{}-{}",
             std::process::id(),
-            SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            SEQ.fetch_add(1, Ordering::SeqCst)
         ));
         let paths = AppPaths::with_roots(base.join("svc"), base.join("local"));
         let log = FileLog::new("test", paths.service_logs_dir(), 1);
-        let shared = ServiceShared::new(paths, log);
+        let backend = MemoryBackend::new();
+        let manager = Arc::new(RuleManager::new(
+            &paths,
+            log.clone(),
+            Arc::new(backend.clone()),
+        ));
+        let shared = ServiceShared::with_rules(paths, log, manager);
         let host = Arc::new(crate::module::ModuleHost::new(
             vec![Arc::new(NoopModule("system")) as Arc<dyn crate::module::ServiceModule>],
             shared.clone(),
@@ -245,7 +566,32 @@ mod tests {
         shared.bind_host(&host);
         host.start();
         let router = Arc::new(CommandRouter::new(shared.clone()).expect("router"));
+        (host, router, shared, backend, base)
+    }
+
+    fn setup() -> (
+        Arc<crate::module::ModuleHost>,
+        Arc<CommandRouter>,
+        Arc<ServiceShared>,
+        std::path::PathBuf,
+    ) {
+        let (host, router, shared, _backend, base) = setup_with_backend();
         (host, router, shared, base)
+    }
+
+    fn temp_exe(tag: &str) -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!(
+            "router-exe-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("App.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        (dir, exe.to_string_lossy().into_owned())
     }
 
     #[test]
@@ -257,7 +603,14 @@ mod tests {
             .into_iter()
             .map(|c| c.name)
             .collect();
-        assert_eq!(names, vec!["auth.challenge", "ping", "status"]);
+        let mut expected: Vec<String> = DECLARED_COMMANDS
+            .iter()
+            .map(|c| c.name.to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(names, expected);
+        assert!(names.iter().any(|n| n == RULES_LIST));
+        assert!(names.iter().any(|n| n == STRICT_LOCKDOWN));
         host.stop_all();
         let _ = std::fs::remove_dir_all(base);
     }
@@ -281,6 +634,8 @@ mod tests {
         assert_eq!(payload.modules.len(), 1);
         assert_eq!(payload.modules[0].state, ModuleState::Running);
         assert_eq!(payload.service_version, SERVICE_VERSION);
+        assert_eq!(payload.block_rule_count, 0);
+        assert!(!payload.strict_mode_active);
 
         let auth = ServiceRequest::new(AUTH_CHALLENGE, Value::Null);
         let resp = router.dispatch(&auth);
@@ -325,6 +680,193 @@ mod tests {
         let req = ServiceRequest::new(PING, Value::Null).with_id(4242);
         let resp = router.dispatch(&req);
         assert_eq!(resp.id, 4242);
+        host.stop_all();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn write_commands_require_elevation_and_work_when_elevated() {
+        let (host, router, _shared, backend, base) = setup_with_backend();
+        let (dir, exe) = temp_exe("write");
+
+        let add = ServiceRequest::new(RULES_ADD_PROGRAM, json!({"value": exe, "action": "block"}));
+        let denied = router.dispatch(&add);
+        assert!(!denied.ok);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+
+        let allowed = router.dispatch_with_permissions(&add, ClientPermissions::elevated_admin());
+        assert!(allowed.ok, "{allowed:?}");
+        let result: RuleWriteResult = serde_json::from_value(allowed.data).unwrap();
+        assert_eq!(result.affected, 1);
+        assert_eq!(backend.state().applied.len(), 1);
+
+        let list = router.dispatch(&ServiceRequest::new(RULES_LIST, Value::Null));
+        assert!(list.ok);
+        let view: RulesView = serde_json::from_value(list.data).unwrap();
+        assert_eq!(view.rules.len(), 1);
+        assert_eq!(view.rules[0].action, "block");
+
+        host.stop_all();
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn rule_lifecycle_group_import_export_and_purge_commands() {
+        let (host, router, _shared, _backend, base) = setup_with_backend();
+        let elevated = ClientPermissions::elevated_admin();
+        let (dir, exe) = temp_exe("lifecycle");
+
+        let add = ServiceRequest::new(
+            RULES_ADD_PROGRAM,
+            json!({"value": exe, "action": "allow", "group": "work"}),
+        );
+        let resp = router.dispatch_with_permissions(&add, elevated);
+        assert!(resp.ok, "{resp:?}");
+        let list_resp = router.dispatch(&ServiceRequest::new(RULES_LIST, Value::Null));
+        let view: RulesView = serde_json::from_value(list_resp.data).unwrap();
+        let name = view.rules[0].name.clone();
+
+        let set_group = ServiceRequest::new(
+            RULES_SET_GROUP,
+            json!({"ruleName": name, "group": "new-group"}),
+        );
+        let resp = router.dispatch_with_permissions(&set_group, elevated);
+        assert!(resp.ok, "{resp:?}");
+        let list_resp = router.dispatch(&ServiceRequest::new(RULES_LIST, Value::Null));
+        let view: RulesView = serde_json::from_value(list_resp.data).unwrap();
+        assert_eq!(view.rules[0].group, "new-group");
+
+        let export = router.dispatch(&ServiceRequest::new(
+            RULES_EXPORT,
+            json!({"action": "allow"}),
+        ));
+        assert!(export.ok, "{export:?}");
+        let export_json = export.data["json"].as_str().unwrap().to_string();
+        assert!(export_json.contains("WinAppGuard.Rules"));
+
+        let clear = router.dispatch_with_permissions(
+            &ServiceRequest::new(RULES_CLEAR_WHITELIST, Value::Null),
+            elevated,
+        );
+        assert!(clear.ok, "{clear:?}");
+
+        let import = router.dispatch_with_permissions(
+            &ServiceRequest::new(
+                RULES_IMPORT,
+                json!({"action": "allow", "json": export_json}),
+            ),
+            elevated,
+        );
+        assert!(import.ok, "{import:?}");
+        let result: RuleWriteResult = serde_json::from_value(import.data).unwrap();
+        assert_eq!(result.affected, 1);
+
+        let import_block = router.dispatch_with_permissions(
+            &ServiceRequest::new(RULES_IMPORT, json!({"action": "block", "json": "{}"})),
+            elevated,
+        );
+        assert!(!import_block.ok);
+        assert_eq!(
+            import_block.error_code.as_deref(),
+            Some(ErrorCode::InvalidRequest.as_str())
+        );
+
+        let delete_group = router.dispatch_with_permissions(
+            &ServiceRequest::new(
+                RULES_DELETE_FOR_GROUP,
+                json!({"value": "new-group", "action": "allow"}),
+            ),
+            elevated,
+        );
+        assert!(delete_group.ok, "{delete_group:?}");
+
+        let purge = router.dispatch_with_permissions(
+            &ServiceRequest::new(RULES_PURGE_EXPIRED, Value::Null),
+            elevated,
+        );
+        assert!(purge.ok, "{purge:?}");
+
+        let add_ip = router.dispatch_with_permissions(
+            &ServiceRequest::new(RULES_ADD_IP, json!({"value": "1.2.3.4"})),
+            elevated,
+        );
+        assert!(add_ip.ok, "{add_ip:?}");
+        let delete = router.dispatch_with_permissions(
+            &ServiceRequest::new(
+                RULES_DELETE,
+                json!({"ruleName": "AppGuard_BlockIp_1.2.3.4"}),
+            ),
+            elevated,
+        );
+        assert!(delete.ok, "{delete:?}");
+        let missing = router.dispatch_with_permissions(
+            &ServiceRequest::new(RULES_DELETE, json!({"ruleName": "nope"})),
+            elevated,
+        );
+        assert!(!missing.ok);
+        assert_eq!(missing.error_code.as_deref(), Some("not_found"));
+
+        let clear_all = router.dispatch_with_permissions(
+            &ServiceRequest::new(RULES_CLEAR_ALL, Value::Null),
+            elevated,
+        );
+        assert!(clear_all.ok);
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(base);
+        host.stop_all();
+    }
+
+    #[test]
+    fn strict_commands_manage_state_and_lockdown_params() {
+        let (host, router, _shared, backend, base) = setup_with_backend();
+        let elevated = ClientPermissions::elevated_admin();
+
+        let enable = router
+            .dispatch_with_permissions(&ServiceRequest::new(STRICT_ENABLE, Value::Null), elevated);
+        assert!(enable.ok, "{enable:?}");
+        let status: StrictStatusResult = serde_json::from_value(enable.data).unwrap();
+        assert!(status.strict_mode_active);
+        assert!(backend.state().strict_active);
+
+        let status_resp = router.dispatch(&ServiceRequest::new(STATUS, Value::Null));
+        let payload: StatusPayload = serde_json::from_value(status_resp.data).unwrap();
+        assert!(payload.strict_mode_active);
+
+        let refresh = router
+            .dispatch_with_permissions(&ServiceRequest::new(STRICT_REFRESH, Value::Null), elevated);
+        assert!(refresh.ok);
+
+        let bad_lockdown = router.dispatch_with_permissions(
+            &ServiceRequest::new(STRICT_LOCKDOWN, json!({"lockdownSeconds": 30})),
+            elevated,
+        );
+        assert!(!bad_lockdown.ok);
+        assert_eq!(
+            bad_lockdown.error_code.as_deref(),
+            Some(ErrorCode::InvalidRequest.as_str())
+        );
+
+        let disable = router
+            .dispatch_with_permissions(&ServiceRequest::new(STRICT_DISABLE, Value::Null), elevated);
+        assert!(disable.ok);
+        let status: StrictStatusResult = serde_json::from_value(disable.data).unwrap();
+        assert!(!status.strict_mode_active);
+        assert!(!backend.state().strict_active);
+
+        let lockdown = router.dispatch_with_permissions(
+            &ServiceRequest::new(STRICT_LOCKDOWN, json!({"lockdownSeconds": 3600})),
+            elevated,
+        );
+        assert!(lockdown.ok, "{lockdown:?}");
+        let status: StrictStatusResult = serde_json::from_value(lockdown.data).unwrap();
+        assert!(status.lockdown_active);
+        assert!(status.lockdown_remaining_seconds > 3500);
+
         host.stop_all();
         let _ = std::fs::remove_dir_all(base);
     }

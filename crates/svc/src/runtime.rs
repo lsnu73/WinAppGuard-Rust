@@ -1,4 +1,4 @@
-use crate::builtin::{ControlPlaneModule, StorageModule, WfpModule};
+use crate::builtin::{ControlPlaneModule, RulesModule, StorageModule, WfpModule};
 use crate::module::{HostConfig, ModuleHost, ServiceModule, ServiceShared};
 use crate::router::CommandRouter;
 use contracts::{ModuleStatus, PIPE_NAME};
@@ -79,6 +79,7 @@ impl ServiceRuntime {
         let modules: Vec<Arc<dyn ServiceModule>> = vec![
             Arc::new(StorageModule::new()),
             Arc::new(WfpModule::default()),
+            Arc::new(RulesModule::new()),
             Arc::new(ControlPlaneModule::new(pipe_name.to_string(), router)),
         ];
         let host = Arc::new(ModuleHost::new(
