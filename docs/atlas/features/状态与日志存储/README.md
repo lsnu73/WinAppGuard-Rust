@@ -53,7 +53,7 @@
 
 ## 7. 已知限制与注意事项
 
-- 状态文件由库提供，界面设置与服务端 rules-state.json 均使用 schema 1；rules-state.json 的规则语义见 [规则管理与严格模式](../规则管理与严格模式/README.md)。
+- 状态文件由库提供，界面设置、服务端 rules-state.json、audit-settings.json 与 config/state.json 均使用 schema 1；规则语义见 [规则管理与严格模式](../规则管理与严格模式/README.md)，审计/DNS 与配置完整性状态分别见 [审计与DNS记录](../审计与DNS记录/README.md) 与 [本机配置完整性](../本机配置完整性/README.md)。
 - `FileLog` 不限制单文件大小，只按天滚动并保留 14 天；大日志需要后续评估大小轮转。
 - `JsonStateFile` 旧格式兼容只处理无外壳或更低 schema，不做字段级迁移；字段变更需提升调用方 schema 并在读取处补迁移。
 - 服务日志目录、界面目录与 `WFP` 持久对象都由不同组件创建，卸载清理尚未统一，见 [system-resources.md](../../system-resources.md)。
