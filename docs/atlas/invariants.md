@@ -43,3 +43,21 @@
   - 强制点：`crates/corelib/src/state_file.rs:JsonStateFile::backup_corrupt` 把坏文件改名为 `.corrupt-<timestamp>`，`JsonStateFile::save` 写 `<文件>.tmp-<pid>` 后 `fs::rename`；`crates/corelib/src/state_file.rs` 单测覆盖损坏、空文件、旧 schema 与未来 schema。
   - 代码索引：见 [features/状态与日志存储/README.md](features/状态与日志存储/README.md)
   - 修订缘由：空 —— 未修订
+
+- **INV-008** 规则与严格模式写命令只允许提权客户端调用，服务端必须依据管道客户端进程令牌判定提权，不得信任客户端自报。
+  - 违反代价：普通权限进程可修改或清空防火墙规则、关闭严格模式，导致防护被任意绕过。
+  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `write.rules.*` 与 `write.strict.*` 标记为 `AccessLevel::Write`；`crates/svc/src/control_plane.rs:client_permissions` 通过 `GetNamedPipeClientProcessId`、`OpenProcessToken` 与 `TokenElevation` 生成权限；`crates/svc/src/router.rs:CommandRouter::dispatch_with_permissions` 对未提权返回 `ErrorCode::NotElevated`。
+  - 代码索引：见 [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-009** 严格模式与临时锁网必须只存在于动态 WFP 会话且不写入持久化状态；服务停止或会话关闭必须自动撤销。
+  - 违反代价：落盘的严格模式会在服务重启后意外断网，用户无法通过预期路径恢复；进程崩溃残留持久阻止规则会让系统无法上网。
+  - 强制点：`crates/wfp/src/strict.rs:StrictSession` 使用 `WfpEngine::open(true)` 动态会话且所有规格 `persistent=false`，Drop 关闭引擎；`crates/svc/src/rules.rs:RuleManager` 的 strict 与 lockdown 只保存在内存字段；`crates/svc/src/builtin.rs:RulesModule::stop` 停止维护线程并随运行时关闭模块。
+  - 代码索引：见 [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-010** 规则输入必须统一校验：添加/导入/文件夹规则只接受存在且为 `.exe` 的完整路径，阻止规则不得命中受保护进程；文件夹只做 `.exe` 快照且最多 2000 条、不跟随符号链接、拒绝 UNC；导入文档必须在修改状态前整份校验。
+  - 违反代价：非法或受保护目标进入 WFP 可导致系统断网或误拦自身；超大或坏文件导入会造成半导入状态或界面卡死。
+  - 强制点：`crates/rules/src/model.rs:Rule::new_program` 调 `wfp::validate_program_path`；`crates/rules/src/folder.rs:scan_folder_exe` 与 `MAX_FOLDER_RULES`；`crates/rules/src/export.rs:parse_export_document` 与 `RuleBook::import` 先全量校验再提交；`crates/wfp/src/protection.rs:validate_program_path`。
+  - 代码索引：见 [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)
+  - 修订缘由：空 —— 未修订

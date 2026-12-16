@@ -1,0 +1,689 @@
+use crate::expiry::RuleExpiry;
+use crate::naming::{build_ip_rule_name, build_program_rule_name};
+use crate::scope::RuleScope;
+use contracts::RuleDto;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::net::IpAddr;
+use std::path::Path;
+use wfp::WfpError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleKind {
+    Program,
+    Ip,
+}
+
+impl RuleKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Program => "program",
+            Self::Ip => "ip",
+        }
+    }
+
+    pub fn parse(token: &str) -> Result<Self, RuleError> {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "program" => Ok(Self::Program),
+            "ip" => Ok(Self::Ip),
+            other => Err(RuleError::Invalid(format!("规则类型不认识: {other}"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleAction {
+    Block,
+    Allow,
+}
+
+impl RuleAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Allow => "allow",
+        }
+    }
+
+    pub fn parse(token: &str) -> Result<Self, RuleError> {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "block" => Ok(Self::Block),
+            "allow" => Ok(Self::Allow),
+            other => Err(RuleError::Invalid(format!("规则动作不认识: {other}"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuleError {
+    Invalid(String),
+    Protected(String),
+    NotFound(String),
+    Conflict(String),
+    Backend(String),
+}
+
+impl fmt::Display for RuleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(msg) => f.write_str(msg),
+            Self::Protected(msg) => f.write_str(msg),
+            Self::NotFound(msg) => f.write_str(msg),
+            Self::Conflict(msg) => f.write_str(msg),
+            Self::Backend(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for RuleError {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    pub name: String,
+    pub kind: RuleKind,
+    pub value: String,
+    pub action: RuleAction,
+    pub expiry: RuleExpiry,
+    pub scope: RuleScope,
+    pub group: String,
+    pub enabled: bool,
+}
+
+impl Rule {
+    pub fn new_program(
+        path: &str,
+        action: RuleAction,
+        expiry: RuleExpiry,
+        scope: RuleScope,
+        group: &str,
+    ) -> Result<Self, RuleError> {
+        scope.validate().map_err(RuleError::Invalid)?;
+        let normalized = wfp::validate_program_path(path, action == RuleAction::Block).map_err(
+            |err| match err {
+                WfpError::ProtectedProcess(msg) => RuleError::Protected(msg),
+                other => RuleError::Invalid(other.to_string()),
+            },
+        )?;
+        let name = build_program_rule_name(action, &normalized, scope);
+        Ok(Self {
+            name,
+            kind: RuleKind::Program,
+            value: normalized,
+            action,
+            expiry,
+            scope,
+            group: normalize_group(group),
+            enabled: true,
+        })
+    }
+
+    pub fn new_ip(address: &str, expiry: RuleExpiry, group: &str) -> Result<Self, RuleError> {
+        let ip: IpAddr = address
+            .trim()
+            .parse()
+            .map_err(|_| RuleError::Invalid(format!("IP 地址不合法: {address}")))?;
+        let normalized = ip.to_string();
+        Ok(Self {
+            name: build_ip_rule_name(&normalized),
+            kind: RuleKind::Ip,
+            value: normalized,
+            action: RuleAction::Block,
+            expiry,
+            scope: RuleScope::ANY,
+            group: normalize_group(group),
+            enabled: true,
+        })
+    }
+
+    pub fn to_dto(&self) -> RuleDto {
+        RuleDto {
+            name: self.name.clone(),
+            kind: self.kind.as_str().to_string(),
+            value: self.value.clone(),
+            action: self.action.as_str().to_string(),
+            expiry: self.expiry.encode(),
+            scope: self.scope.encode(),
+            group: self.group.clone(),
+            enabled: self.enabled,
+        }
+    }
+
+    pub fn from_dto(dto: &RuleDto) -> Result<Self, RuleError> {
+        let kind = RuleKind::parse(&dto.kind)?;
+        let action = RuleAction::parse(&dto.action)?;
+        let expiry = RuleExpiry::parse(&dto.expiry);
+        let scope = RuleScope::parse(&dto.scope).map_err(RuleError::Invalid)?;
+        match kind {
+            RuleKind::Program => {
+                let mut rule = Self::new_program(&dto.value, action, expiry, scope, &dto.group)?;
+                rule.enabled = dto.enabled;
+                Ok(rule)
+            }
+            RuleKind::Ip => {
+                if action != RuleAction::Block {
+                    return Err(RuleError::Invalid("IP 规则只支持阻止动作。".to_string()));
+                }
+                let mut rule = Self::new_ip(&dto.value, expiry, &dto.group)?;
+                rule.enabled = dto.enabled;
+                Ok(rule)
+            }
+        }
+    }
+
+    pub fn matches_program(&self, value: &str) -> bool {
+        self.kind == RuleKind::Program && paths_equal(&self.value, value)
+    }
+}
+
+pub fn normalize_group(group: &str) -> String {
+    group.trim().chars().take(40).collect()
+}
+
+pub fn paths_equal(a: &str, b: &str) -> bool {
+    let normalize = |value: &str| {
+        value
+            .strip_prefix(r"\\?\")
+            .unwrap_or(value)
+            .to_ascii_lowercase()
+    };
+    let na = normalize(a);
+    let nb = normalize(b);
+    if na == nb {
+        return true;
+    }
+    // 一侧可能是相对路径，尝试按当前目录补全后比较
+    let full_a = std::path::absolute(a)
+        .ok()
+        .map(|p| normalize(&p.to_string_lossy()))
+        .unwrap_or(na);
+    let full_b = std::path::absolute(b)
+        .ok()
+        .map(|p| normalize(&p.to_string_lossy()))
+        .unwrap_or(nb);
+    full_a == full_b
+}
+
+pub fn program_path_exists_and_is_exe(path: &str) -> bool {
+    let p = Path::new(path);
+    p.is_file()
+        && p.extension()
+            .map(|e| e.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RuleBook {
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BatchOutcome {
+    pub added: Vec<Rule>,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
+impl RuleBook {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn list(&self) -> &[Rule] {
+        &self.rules
+    }
+
+    pub fn find(&self, name: &str) -> Option<&Rule> {
+        self.rules
+            .iter()
+            .find(|r| r.name.eq_ignore_ascii_case(name.trim()))
+    }
+
+    pub fn find_mut(&mut self, name: &str) -> Option<&mut Rule> {
+        self.rules
+            .iter_mut()
+            .find(|r| r.name.eq_ignore_ascii_case(name.trim()))
+    }
+
+    pub fn upsert(&mut self, rule: Rule) -> Option<Rule> {
+        if let Some(existing) = self
+            .rules
+            .iter_mut()
+            .find(|r| r.name.eq_ignore_ascii_case(&rule.name))
+        {
+            return Some(std::mem::replace(existing, rule));
+        }
+        self.rules.push(rule);
+        None
+    }
+
+    pub fn add_program(
+        &mut self,
+        path: &str,
+        action: RuleAction,
+        expiry: RuleExpiry,
+        scope: RuleScope,
+        group: &str,
+    ) -> Result<Rule, RuleError> {
+        if path.trim().is_empty() {
+            return Err(RuleError::Invalid("没有提供程序路径。".to_string()));
+        }
+        let rule = Rule::new_program(path, action, expiry, scope, group)?;
+        self.upsert(rule.clone());
+        Ok(rule)
+    }
+
+    pub fn add_ip(
+        &mut self,
+        address: &str,
+        expiry: RuleExpiry,
+        group: &str,
+    ) -> Result<Rule, RuleError> {
+        if address.trim().is_empty() {
+            return Err(RuleError::Invalid("没有提供 IP。".to_string()));
+        }
+        let rule = Rule::new_ip(address, expiry, group)?;
+        self.upsert(rule.clone());
+        Ok(rule)
+    }
+
+    pub fn delete_by_name(&mut self, name: &str) -> Result<Rule, RuleError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(RuleError::Invalid("没有提供规则名。".to_string()));
+        }
+        let Some(index) = self
+            .rules
+            .iter()
+            .position(|r| r.name.eq_ignore_ascii_case(name))
+        else {
+            return Err(RuleError::NotFound(format!("没有找到规则：{name}")));
+        };
+        Ok(self.rules.remove(index))
+    }
+
+    pub fn delete_for_program(
+        &mut self,
+        value: &str,
+        action: RuleAction,
+    ) -> Result<Vec<Rule>, RuleError> {
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(RuleError::Invalid("没有提供程序路径。".to_string()));
+        }
+        let mut removed = Vec::new();
+        let mut index = 0;
+        while index < self.rules.len() {
+            let rule = &self.rules[index];
+            if rule.kind == RuleKind::Program
+                && rule.action == action
+                && paths_equal(&rule.value, value)
+            {
+                removed.push(self.rules.remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        if removed.is_empty() {
+            return Err(RuleError::NotFound(match action {
+                RuleAction::Block => "该程序当前没有被本工具阻止。".to_string(),
+                RuleAction::Allow => "该程序当前不在白名单里。".to_string(),
+            }));
+        }
+        Ok(removed)
+    }
+
+    pub fn delete_for_group(
+        &mut self,
+        group: &str,
+        action: RuleAction,
+    ) -> Result<Vec<Rule>, RuleError> {
+        let group = normalize_group(group);
+        if group.is_empty() {
+            return Err(RuleError::Invalid("没有提供分组名。".to_string()));
+        }
+        let mut removed = Vec::new();
+        let mut index = 0;
+        while index < self.rules.len() {
+            let rule = &self.rules[index];
+            if rule.action == action && rule.group == group {
+                removed.push(self.rules.remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        if removed.is_empty() {
+            return Err(RuleError::NotFound(format!("分组「{group}」下没有规则。")));
+        }
+        Ok(removed)
+    }
+
+    pub fn clear_action(&mut self, action: RuleAction) -> Vec<Rule> {
+        let mut removed = Vec::new();
+        let mut index = 0;
+        while index < self.rules.len() {
+            if self.rules[index].action == action {
+                removed.push(self.rules.remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        removed
+    }
+
+    pub fn clear_all(&mut self) -> Vec<Rule> {
+        std::mem::take(&mut self.rules)
+    }
+
+    pub fn set_group(&mut self, name: &str, group: &str) -> Result<(), RuleError> {
+        let group = normalize_group(group);
+        let rule = self
+            .find_mut(name)
+            .ok_or_else(|| RuleError::NotFound(format!("没有找到规则：{}", name.trim())))?;
+        rule.group = group;
+        Ok(())
+    }
+
+    pub fn purge_expired(
+        &mut self,
+        now_unix_ms: i64,
+        current_boot_unix_ms: i64,
+        fresh_logon: bool,
+    ) -> Vec<Rule> {
+        let mut expired = Vec::new();
+        let mut index = 0;
+        while index < self.rules.len() {
+            let due =
+                self.rules[index]
+                    .expiry
+                    .is_expired(now_unix_ms, current_boot_unix_ms, fresh_logon);
+            if due {
+                expired.push(self.rules.remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        expired
+    }
+
+    pub fn block_count(&self) -> usize {
+        self.rules
+            .iter()
+            .filter(|r| r.action == RuleAction::Block)
+            .count()
+    }
+
+    pub fn allow_count(&self) -> usize {
+        self.rules
+            .iter()
+            .filter(|r| r.action == RuleAction::Allow)
+            .count()
+    }
+
+    pub fn ip_block_count(&self) -> usize {
+        self.rules
+            .iter()
+            .filter(|r| r.kind == RuleKind::Ip && r.action == RuleAction::Block)
+            .count()
+    }
+
+    pub fn to_dtos(&self) -> Vec<RuleDto> {
+        self.rules.iter().map(Rule::to_dto).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wfp::build_filter_key;
+
+    fn temp_exe(tag: &str, file_name: &str) -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!(
+            "wag-rules-test-{tag}-{}-{}",
+            std::process::id(),
+            crate::naming::short_hash(&format!("{tag}-{file_name}"))
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(file_name);
+        std::fs::write(&exe, b"MZ").unwrap();
+        let path = exe.to_string_lossy().into_owned();
+        (dir, path)
+    }
+
+    #[test]
+    fn program_rules_upsert_idempotently_and_validate() {
+        let (dir, path) = temp_exe("upsert", "App.exe");
+        let mut book = RuleBook::new();
+        let rule = book
+            .add_program(
+                &path,
+                RuleAction::Block,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "group1",
+            )
+            .unwrap();
+        assert_eq!(book.block_count(), 1);
+        assert!(rule.name.starts_with("AppGuard_Block_app.exe_"));
+
+        let again = book
+            .add_program(
+                &path,
+                RuleAction::Block,
+                RuleExpiry::at_after(1_000_000, 1800),
+                RuleScope::ANY,
+                "group2",
+            )
+            .unwrap();
+        assert_eq!(again.name, rule.name);
+        assert_eq!(book.list().len(), 1, "同路径同范围规则应覆盖而非重复");
+        assert_eq!(book.list()[0].group, "group2");
+
+        assert!(matches!(
+            book.add_program(
+                "relative.exe",
+                RuleAction::Block,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                ""
+            ),
+            Err(RuleError::Invalid(_))
+        ));
+        let lsass = dir.join("lsass.exe");
+        std::fs::write(&lsass, b"MZ").unwrap();
+        assert!(matches!(
+            book.add_program(
+                lsass.to_str().unwrap(),
+                RuleAction::Block,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                ""
+            ),
+            Err(RuleError::Protected(_))
+        ));
+        assert!(book
+            .add_program(
+                lsass.to_str().unwrap(),
+                RuleAction::Allow,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                ""
+            )
+            .is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ip_rules_validate_and_delete() {
+        let mut book = RuleBook::new();
+        let v4 = book
+            .add_ip("192.168.1.10", RuleExpiry::Never, "lan")
+            .unwrap();
+        assert_eq!(v4.name, "AppGuard_BlockIp_192.168.1.10");
+        assert_eq!(v4.kind, RuleKind::Ip);
+        assert_eq!(v4.action, RuleAction::Block);
+        let v6 = book.add_ip("2001:db8::1", RuleExpiry::Never, "").unwrap();
+        assert_eq!(v6.value, "2001:db8::1");
+        assert_eq!(book.ip_block_count(), 2);
+        assert!(book.add_ip("not-an-ip", RuleExpiry::Never, "").is_err());
+        assert!(matches!(
+            book.delete_by_name(&v4.name),
+            Ok(rule) if rule.name == v4.name
+        ));
+        assert!(matches!(
+            book.delete_by_name(&v4.name),
+            Err(RuleError::NotFound(_))
+        ));
+        assert_eq!(book.block_count(), 1);
+    }
+
+    #[test]
+    fn delete_for_program_only_removes_requested_action() {
+        let (dir, path) = temp_exe("delete-program", "Tool.exe");
+        let mut book = RuleBook::new();
+        book.add_program(
+            &path,
+            RuleAction::Block,
+            RuleExpiry::Never,
+            RuleScope::ANY,
+            "",
+        )
+        .unwrap();
+        book.add_program(
+            &path,
+            RuleAction::Allow,
+            RuleExpiry::Never,
+            RuleScope::ANY,
+            "",
+        )
+        .unwrap();
+        assert_eq!(book.list().len(), 2);
+
+        let removed = book
+            .delete_for_program(&path.to_uppercase(), RuleAction::Block)
+            .unwrap();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(book.list().len(), 1);
+        assert_eq!(book.list()[0].action, RuleAction::Allow);
+        assert!(matches!(
+            book.delete_for_program(&path, RuleAction::Block),
+            Err(RuleError::NotFound(_))
+        ));
+        assert_eq!(
+            book.delete_for_program(&path, RuleAction::Allow)
+                .unwrap()
+                .len(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn group_operations_and_clear() {
+        let (dir_a, a) = temp_exe("group-a", "A.exe");
+        let (dir_b, b) = temp_exe("group-b", "B.exe");
+        let mut book = RuleBook::new();
+        let ra = book
+            .add_program(
+                &a,
+                RuleAction::Allow,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "work",
+            )
+            .unwrap();
+        let rb = book
+            .add_program(
+                &b,
+                RuleAction::Block,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "work",
+            )
+            .unwrap();
+        book.set_group(&ra.name, "home").unwrap();
+        assert_eq!(book.find(&ra.name).unwrap().group, "home");
+        assert!(matches!(
+            book.set_group("missing", "x"),
+            Err(RuleError::NotFound(_))
+        ));
+
+        let removed = book.delete_for_group("work", RuleAction::Block).unwrap();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].name, rb.name);
+        assert!(matches!(
+            book.delete_for_group("work", RuleAction::Block),
+            Err(RuleError::NotFound(_))
+        ));
+
+        book.add_program(&b, RuleAction::Block, RuleExpiry::Never, RuleScope::ANY, "")
+            .unwrap();
+        assert_eq!(book.clear_action(RuleAction::Allow).len(), 1);
+        assert_eq!(book.clear_all().len(), 1);
+        assert!(book.list().is_empty());
+        let _ = std::fs::remove_dir_all(dir_a);
+        let _ = std::fs::remove_dir_all(dir_b);
+    }
+
+    #[test]
+    fn purge_expired_only_removes_due_rules() {
+        let (dir, path) = temp_exe("expire", "E.exe");
+        let mut book = RuleBook::new();
+        book.add_program(
+            &path,
+            RuleAction::Block,
+            RuleExpiry::at(1_000),
+            RuleScope::ANY,
+            "",
+        )
+        .unwrap();
+        // 与上面同名覆盖；再建一条 scope 不同的永久规则
+        book.add_program(
+            &path,
+            RuleAction::Block,
+            RuleExpiry::Never,
+            RuleScope::new(crate::scope::RuleProtocol::Tcp, 443, 443),
+            "",
+        )
+        .unwrap();
+        let expired = book.purge_expired(2_000, 0, false);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(book.list().len(), 1);
+        assert!(book.list()[0].expiry.is_permanent());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dto_roundtrip_and_type_parse() {
+        let (dir, path) = temp_exe("dto", "D.exe");
+        let rule = Rule::new_program(
+            &path,
+            RuleAction::Allow,
+            RuleExpiry::at(1_700_000_000_000),
+            RuleScope::new(crate::scope::RuleProtocol::Tcp, 443, 443),
+            "grp",
+        )
+        .unwrap();
+        let dto = rule.to_dto();
+        assert_eq!(dto.kind, "program");
+        assert_eq!(dto.action, "allow");
+        assert!(dto.scope.contains("tcp"));
+        let back = Rule::from_dto(&dto).unwrap();
+        assert_eq!(back, rule);
+        assert!(RuleAction::parse("ALLOW").is_ok());
+        assert!(RuleAction::parse("drop").is_err());
+        assert_eq!(RuleKind::parse("Program").unwrap(), RuleKind::Program);
+        let key = build_filter_key("test");
+        assert!(!wfp::guid_is_zero(&key));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn group_is_trimmed_and_truncated_to_40_chars() {
+        let long = format!("  {}  ", "x".repeat(60));
+        let normalized = normalize_group(&long);
+        assert_eq!(normalized.chars().count(), 40);
+        assert_eq!(normalize_group("  work  "), "work");
+    }
+}

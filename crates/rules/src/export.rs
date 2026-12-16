@@ -1,0 +1,367 @@
+use crate::expiry::RuleExpiry;
+use crate::model::{normalize_group, paths_equal, Rule, RuleAction, RuleBook, RuleError, RuleKind};
+use crate::scope::RuleScope;
+use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
+use std::path::Path;
+
+pub const FORMAT_NAME: &str = "WinAppGuard.Rules";
+pub const FORMAT_VERSION: u32 = 1;
+pub const MAX_RULES: usize = 5000;
+pub const MAX_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct RuleExportEntry {
+    pub kind: String,
+    pub value: String,
+    pub action: String,
+    pub expiry: String,
+    pub group: String,
+    pub scope: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct RuleExportDocument {
+    pub format: String,
+    pub version: u32,
+    #[serde(default)]
+    pub scope: String,
+    pub exported_utc: String,
+    pub rules: Vec<RuleExportEntry>,
+}
+
+pub fn build_export_document(
+    rules: &[Rule],
+    action: RuleAction,
+    exported_utc: &str,
+) -> RuleExportDocument {
+    let entries = rules
+        .iter()
+        .filter(|r| r.action == action)
+        .map(|r| RuleExportEntry {
+            kind: r.kind.as_str().to_string(),
+            value: r.value.clone(),
+            action: r.action.as_str().to_string(),
+            expiry: r.expiry.encode(),
+            group: r.group.clone(),
+            scope: r.scope.encode(),
+        })
+        .collect();
+    RuleExportDocument {
+        format: FORMAT_NAME.to_string(),
+        version: FORMAT_VERSION,
+        scope: action.as_str().to_string(),
+        exported_utc: exported_utc.to_string(),
+        rules: entries,
+    }
+}
+
+pub fn serialize_export(doc: &RuleExportDocument) -> Result<String, RuleError> {
+    serde_json::to_string_pretty(doc)
+        .map_err(|e| RuleError::Invalid(format!("导出序列化失败: {e}")))
+}
+
+/// 解析并严格校验导入文档；任何一条不合法都整份拒绝，不产生部分导入。
+pub fn parse_export_document(
+    json: &str,
+    expected_action: RuleAction,
+) -> Result<(Vec<Rule>, usize), RuleError> {
+    if json.trim().is_empty() {
+        return Err(RuleError::Invalid("文件是空的。".to_string()));
+    }
+    if json.len() > MAX_BYTES {
+        return Err(RuleError::Invalid(format!(
+            "文件太大（超过 {} MB），不像是规则文件。",
+            MAX_BYTES / 1024 / 1024
+        )));
+    }
+    let doc: RuleExportDocument = serde_json::from_str(json)
+        .map_err(|e| RuleError::Invalid(format!("不是合法的 JSON：{e}")))?;
+    if doc.format != FORMAT_NAME {
+        return Err(RuleError::Invalid(format!(
+            "不是 WinAppGuard 规则文件（Format = {}）。",
+            doc.format
+        )));
+    }
+    if doc.version == 0 || doc.version > FORMAT_VERSION {
+        return Err(RuleError::Invalid(format!(
+            "规则文件版本 {} 不受支持（本程序支持到 {}）。",
+            doc.version, FORMAT_VERSION
+        )));
+    }
+    let doc_scope = doc.scope.trim().to_ascii_lowercase();
+    if !doc_scope.is_empty() && doc_scope != expected_action.as_str() {
+        return Err(RuleError::Invalid(format!(
+            "规则文件导出范围是 {}，不能导入到 {} 页面。",
+            doc_scope,
+            expected_action.as_str()
+        )));
+    }
+    if doc.rules.len() > MAX_RULES {
+        return Err(RuleError::Invalid(format!(
+            "规则太多（{} 条，上限 {MAX_RULES}）。",
+            doc.rules.len()
+        )));
+    }
+
+    let mut rules = Vec::with_capacity(doc.rules.len());
+    let mut skipped_protected = 0usize;
+    for (index, entry) in doc.rules.iter().enumerate() {
+        let position = format!("第 {} 条", index + 1);
+        let kind = RuleKind::parse(&entry.kind)
+            .map_err(|e| RuleError::Invalid(format!("{position}的{}", e)))?;
+        let action = RuleAction::parse(&entry.action)
+            .map_err(|e| RuleError::Invalid(format!("{position}的{}", e)))?;
+        if action != expected_action {
+            return Err(RuleError::Invalid(format!(
+                "{position}的动作 {} 与导入页 {} 不一致。",
+                action.as_str(),
+                expected_action.as_str()
+            )));
+        }
+        let value = entry.value.trim();
+        if value.is_empty() {
+            return Err(RuleError::Invalid(format!(
+                "{position}没有值（路径或 IP）。"
+            )));
+        }
+        let scope = RuleScope::parse(&entry.scope)
+            .map_err(|e| RuleError::Invalid(format!("{position}：{e}")))?;
+        let expiry = RuleExpiry::parse(&entry.expiry);
+        let group = normalize_group(&entry.group);
+        match kind {
+            RuleKind::Program => {
+                if !Path::new(value).is_absolute() {
+                    return Err(RuleError::Invalid(format!(
+                        "{position}的程序路径不是完整路径：{value}"
+                    )));
+                }
+                match Rule::new_program(value, action, expiry, scope, &group) {
+                    Ok(rule) => rules.push(rule),
+                    Err(RuleError::Protected(_)) => skipped_protected += 1,
+                    Err(err) => return Err(RuleError::Invalid(format!("{position}：{err}"))),
+                }
+            }
+            RuleKind::Ip => {
+                if action != RuleAction::Block {
+                    return Err(RuleError::Invalid(format!(
+                        "{position}的 IP 规则只支持 block 动作。"
+                    )));
+                }
+                if value.parse::<IpAddr>().is_err() {
+                    return Err(RuleError::Invalid(format!(
+                        "{position}的 IP 不合法：{value}"
+                    )));
+                }
+                let rule = Rule::new_ip(value, expiry, &group)
+                    .map_err(|e| RuleError::Invalid(format!("{position}：{e}")))?;
+                rules.push(rule);
+            }
+        }
+    }
+    Ok((rules, skipped_protected))
+}
+
+impl RuleBook {
+    pub fn export(&self, action: RuleAction, exported_utc: &str) -> Result<String, RuleError> {
+        serialize_export(&build_export_document(&self.rules, action, exported_utc))
+    }
+
+    /// 批量导入：整份解析校验通过后合并；已存在的同名规则跳过。
+    pub fn import(
+        &mut self,
+        expected_action: RuleAction,
+        json: &str,
+    ) -> Result<crate::model::BatchOutcome, RuleError> {
+        let (rules, skipped_protected) = parse_export_document(json, expected_action)?;
+        let mut outcome = crate::model::BatchOutcome {
+            skipped: skipped_protected,
+            ..Default::default()
+        };
+        for rule in rules {
+            if self.find(&rule.name).is_some() {
+                outcome.skipped += 1;
+                continue;
+            }
+            self.upsert(rule.clone());
+            outcome.added.push(rule);
+        }
+        Ok(outcome)
+    }
+
+    /// 兼容旧接口：把已有规则列表直接按动作筛选成导入文档。
+    pub fn contains_program(&self, path: &str, action: RuleAction) -> bool {
+        self.rules.iter().any(|r| {
+            r.kind == RuleKind::Program && r.action == action && paths_equal(&r.value, path)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_exe(tag: &str, name: &str) -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!(
+            "wag-export-test-{tag}-{}-{}",
+            std::process::id(),
+            crate::naming::short_hash(&format!("{tag}-{name}"))
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(name);
+        std::fs::write(&exe, b"MZ").unwrap();
+        (dir, exe.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn export_serializes_pascal_case_and_roundtrips() {
+        let (dir, path) = temp_exe("roundtrip", "App.exe");
+        let mut book = RuleBook::new();
+        book.add_program(
+            &path,
+            RuleAction::Block,
+            RuleExpiry::at(1_700_000_000_000),
+            RuleScope::ANY,
+            "work",
+        )
+        .unwrap();
+        book.add_ip("1.2.3.4", RuleExpiry::Never, "servers")
+            .unwrap();
+        book.add_program(
+            &path,
+            RuleAction::Allow,
+            RuleExpiry::Never,
+            RuleScope::ANY,
+            "",
+        )
+        .unwrap();
+
+        let json = book
+            .export(RuleAction::Block, "2026-12-17T00:00:00Z")
+            .unwrap();
+        assert!(json.contains("\"Format\": \"WinAppGuard.Rules\""));
+        let doc: RuleExportDocument = serde_json::from_str(&json).unwrap();
+        assert_eq!(doc.scope, "block");
+        assert_eq!(doc.rules.len(), 2);
+
+        let mut target = RuleBook::new();
+        let outcome = target.import(RuleAction::Block, &json).unwrap();
+        assert_eq!(outcome.added.len(), 2);
+        assert_eq!(target.block_count(), 2);
+        assert_eq!(target.ip_block_count(), 1);
+        let program = target
+            .list()
+            .iter()
+            .find(|r| r.kind == RuleKind::Program)
+            .unwrap();
+        assert_eq!(program.group, "work");
+        assert_eq!(program.expiry, RuleExpiry::at(1_700_000_000_000));
+
+        // 重复导入跳过
+        let again = target.import(RuleAction::Block, &json).unwrap();
+        assert_eq!(again.added.len(), 0);
+        assert_eq!(again.skipped, 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn import_rejects_wrong_scope_and_malformed_whole_file() {
+        let bad_json = "";
+        assert!(parse_export_document(bad_json, RuleAction::Block).is_err());
+        assert!(parse_export_document("{not json", RuleAction::Block).is_err());
+
+        let allow_doc = RuleExportDocument {
+            format: FORMAT_NAME.to_string(),
+            version: FORMAT_VERSION,
+            scope: "allow".to_string(),
+            exported_utc: "2026-12-17T00:00:00Z".to_string(),
+            rules: vec![RuleExportEntry {
+                kind: "program".to_string(),
+                value: r"C:\Tools\a.exe".to_string(),
+                action: "allow".to_string(),
+                expiry: String::new(),
+                group: String::new(),
+                scope: String::new(),
+            }],
+        };
+        let json = serde_json::to_string(&allow_doc).unwrap();
+        assert!(matches!(
+            parse_export_document(&json, RuleAction::Block),
+            Err(RuleError::Invalid(_))
+        ));
+        assert!(
+            parse_export_document(&json, RuleAction::Allow).is_err(),
+            "路径不存在应整份拒绝"
+        );
+    }
+
+    #[test]
+    fn import_rejects_bad_entries_and_skips_protected() {
+        let (dir, path) = temp_exe("entries", "Tool.exe");
+        let doc = |rules: Vec<RuleExportEntry>| {
+            serde_json::to_string(&RuleExportDocument {
+                format: FORMAT_NAME.to_string(),
+                version: 1,
+                scope: "block".to_string(),
+                exported_utc: "2026-12-17T00:00:00Z".to_string(),
+                rules,
+            })
+            .unwrap()
+        };
+        let base = RuleExportEntry {
+            kind: "program".to_string(),
+            value: path.clone(),
+            action: "block".to_string(),
+            expiry: String::new(),
+            group: String::new(),
+            scope: String::new(),
+        };
+
+        let mut bad_format = doc(vec![base.clone()]);
+        bad_format = bad_format.replace("WinAppGuard.Rules", "Other.Format");
+        assert!(matches!(
+            parse_export_document(&bad_format, RuleAction::Block),
+            Err(RuleError::Invalid(_))
+        ));
+
+        let mut relative = base.clone();
+        relative.value = "relative.exe".to_string();
+        assert!(matches!(
+            parse_export_document(&doc(vec![relative]), RuleAction::Block),
+            Err(RuleError::Invalid(_))
+        ));
+
+        let mut bad_ip = base.clone();
+        bad_ip.kind = "ip".to_string();
+        bad_ip.value = "999.1.1.1".to_string();
+        assert!(matches!(
+            parse_export_document(&doc(vec![bad_ip]), RuleAction::Block),
+            Err(RuleError::Invalid(_))
+        ));
+
+        let mut wrong_action = base.clone();
+        wrong_action.action = "allow".to_string();
+        assert!(matches!(
+            parse_export_document(&doc(vec![wrong_action]), RuleAction::Block),
+            Err(RuleError::Invalid(_))
+        ));
+
+        let lsass = dir.join("lsass.exe");
+        std::fs::write(&lsass, b"MZ").unwrap();
+        let protected = RuleExportEntry {
+            kind: "program".to_string(),
+            value: lsass.to_string_lossy().into_owned(),
+            action: "block".to_string(),
+            expiry: String::new(),
+            group: "g".to_string(),
+            scope: String::new(),
+        };
+        let (rules, skipped) =
+            parse_export_document(&doc(vec![base, protected]), RuleAction::Block).unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(skipped, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

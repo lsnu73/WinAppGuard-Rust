@@ -122,6 +122,20 @@ pub struct StatusPayload {
     pub uptime_ms: u64,
     pub pid: u32,
     pub modules: Vec<ModuleStatus>,
+    #[serde(default)]
+    pub block_rule_count: u32,
+    #[serde(default)]
+    pub allow_rule_count: u32,
+    #[serde(default)]
+    pub ip_rule_count: u32,
+    #[serde(default)]
+    pub strict_mode_active: bool,
+    #[serde(default)]
+    pub strict_mode_permitted_count: u32,
+    #[serde(default)]
+    pub strict_mode_lockdown_active: bool,
+    #[serde(default)]
+    pub strict_mode_lockdown_remaining_seconds: u64,
 }
 
 #[derive(Debug, Error)]

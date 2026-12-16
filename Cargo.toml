@@ -4,6 +4,7 @@ members = [
     "crates/contracts",
     "crates/corelib",
     "crates/wfp",
+    "crates/rules",
     "crates/svc",
     "crates/ui",
 ]
@@ -27,10 +28,12 @@ eframe = { version = "0.38", default-features = false, features = [
     "glow",
 ] }
 egui_extras = "0.38"
+tray-icon = { version = "0.25", default-features = false }
 
 contracts = { path = "crates/contracts" }
 corelib = { path = "crates/corelib" }
 wfp = { path = "crates/wfp" }
+rules = { path = "crates/rules" }
 
 [profile.release]
 lto = "thin"

@@ -9,6 +9,7 @@ pub enum ErrorCode {
     VersionMismatch,
     Unauthorized,
     Forbidden,
+    NotElevated,
     UnknownCommand,
     NotFound,
     Conflict,
@@ -25,6 +26,7 @@ impl ErrorCode {
             Self::VersionMismatch => "version_mismatch",
             Self::Unauthorized => "unauthorized",
             Self::Forbidden => "forbidden",
+            Self::NotElevated => "not_elevated",
             Self::UnknownCommand => "unknown_command",
             Self::NotFound => "not_found",
             Self::Conflict => "conflict",
@@ -49,6 +51,7 @@ mod tests {
     #[test]
     fn error_code_strings_are_stable() {
         assert_eq!(ErrorCode::VersionMismatch.as_str(), "version_mismatch");
+        assert_eq!(ErrorCode::NotElevated.as_str(), "not_elevated");
         assert_eq!(
             serde_json::to_string(&ErrorCode::NotFound).unwrap(),
             "\"not_found\""

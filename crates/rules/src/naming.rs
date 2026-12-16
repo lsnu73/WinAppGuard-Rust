@@ -1,0 +1,106 @@
+use crate::model::RuleAction;
+use crate::scope::RuleScope;
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+pub const RULE_PREFIX: &str = "AppGuard_";
+pub const RULE_PREFIX_BLOCK: &str = "AppGuard_Block_";
+pub const RULE_PREFIX_ALLOW: &str = "AppGuard_Allow_";
+pub const RULE_PREFIX_BLOCK_IP: &str = "AppGuard_BlockIp_";
+
+pub fn build_program_rule_name(action: RuleAction, program_path: &str, scope: RuleScope) -> String {
+    let prefix = match action {
+        RuleAction::Block => RULE_PREFIX_BLOCK,
+        RuleAction::Allow => RULE_PREFIX_ALLOW,
+    };
+    let file_name = Path::new(program_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut safe: String = file_name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.chars().count() > 40 {
+        safe = safe.chars().take(40).collect();
+    }
+    let base = format!("{prefix}{safe}_{}", short_hash(program_path));
+    let suffix = scope.name_suffix();
+    if suffix.is_empty() {
+        base
+    } else {
+        format!("{base}_{suffix}")
+    }
+}
+
+pub fn build_ip_rule_name(address: &str) -> String {
+    format!("{RULE_PREFIX_BLOCK_IP}{address}")
+}
+
+pub fn short_hash(value: &str) -> String {
+    let digest = Sha256::digest(value.to_lowercase().as_bytes());
+    let bytes: Vec<String> = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    bytes.concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scope::RuleProtocol;
+
+    #[test]
+    fn program_rule_names_are_deterministic_and_sanitized() {
+        let block = build_program_rule_name(
+            RuleAction::Block,
+            r"C:\Program Files\Chrome\chrome.exe",
+            RuleScope::ANY,
+        );
+        let allow = build_program_rule_name(
+            RuleAction::Allow,
+            r"C:\Program Files\Chrome\chrome.exe",
+            RuleScope::ANY,
+        );
+        assert!(block.starts_with("AppGuard_Block_chrome.exe_"));
+        assert!(allow.starts_with("AppGuard_Allow_chrome.exe_"));
+        assert_ne!(block, allow);
+        assert_eq!(
+            build_program_rule_name(
+                RuleAction::Block,
+                r"c:\program files\chrome\CHROME.EXE",
+                RuleScope::ANY,
+            ),
+            block,
+            "路径大小写不改变规则名"
+        );
+        assert!(block.ends_with(&short_hash(r"C:\Program Files\Chrome\chrome.exe")));
+    }
+
+    #[test]
+    fn scope_and_ip_rules_have_distinct_names() {
+        let scope = RuleScope::new(RuleProtocol::Tcp, 443, 443);
+        let scoped = build_program_rule_name(RuleAction::Allow, r"C:\Tools\a.exe", scope);
+        let any = build_program_rule_name(RuleAction::Allow, r"C:\Tools\a.exe", RuleScope::ANY);
+        assert_ne!(scoped, any);
+        assert!(scoped.ends_with("_tcp443"));
+        assert_eq!(build_ip_rule_name("1.2.3.4"), "AppGuard_BlockIp_1.2.3.4");
+    }
+
+    #[test]
+    fn long_file_names_are_truncated() {
+        let long = format!(r"C:\Tools\{}.exe", "a".repeat(80));
+        let name = build_program_rule_name(RuleAction::Block, &long, RuleScope::ANY);
+        let file_part = name
+            .strip_prefix(RULE_PREFIX_BLOCK)
+            .unwrap()
+            .split('_')
+            .next()
+            .unwrap();
+        assert!(file_part.chars().count() <= 40);
+    }
+}

@@ -8,6 +8,7 @@ pub mod commands;
 pub mod error;
 pub mod policy;
 pub mod protocol;
+pub mod rules;
 
 pub use client::{ClientError, PipeClient};
 pub use error::ErrorCode;
@@ -15,6 +16,12 @@ pub use policy::{AccessLevel, CatalogError, CommandDecl, CommandPolicyTable, Reg
 pub use protocol::{
     read_frame, write_frame, AuthEnvelope, FrameError, ModuleState, ModuleStatus, ServiceRequest,
     ServiceResponse, StatusPayload,
+};
+pub use rules::{
+    RuleAddRequest, RuleClearRequest, RuleDeleteForGroupRequest, RuleDeleteForProgramRequest,
+    RuleDeleteRequest, RuleDto, RuleExportRequest, RuleExportResult, RuleFolderRequest,
+    RuleImportRequest, RuleSetGroupRequest, RuleWriteResult, RulesView, StrictCommandRequest,
+    StrictStatusResult,
 };
 
 /// 协议版本。Rust 重写作为新大版本，从 5 开始；命令名保持与原版语义一致。

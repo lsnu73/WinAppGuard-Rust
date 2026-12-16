@@ -9,12 +9,54 @@ pub const STATUS: &str = "status";
 pub const GUARD_NEW_PROGRAM_BLOCK: &str = "guard.new-program.block";
 pub const GUARD_NEW_PROGRAM_RELEASE: &str = "guard.new-program.release";
 
-/// 当前协议版本声明的全部命令。`ServiceCatalog` 启动时会校验
+/// 规则只读查询。
+pub const RULES_LIST: &str = "rules.list";
+pub const RULES_EXPORT: &str = "rules.export";
+
+/// 规则写命令（Write 权限，需要提权客户端）。
+pub const RULES_ADD_PROGRAM: &str = "write.rules.addProgram";
+pub const RULES_ADD_IP: &str = "write.rules.addIp";
+pub const RULES_ADD_FOLDER: &str = "write.rules.addFolder";
+pub const RULES_DELETE: &str = "write.rules.delete";
+pub const RULES_DELETE_FOR_PROGRAM: &str = "write.rules.deleteForProgram";
+pub const RULES_DELETE_FOR_GROUP: &str = "write.rules.deleteForGroup";
+pub const RULES_CLEAR_BLOCKLIST: &str = "write.rules.clearBlocklist";
+pub const RULES_CLEAR_WHITELIST: &str = "write.rules.clearWhitelist";
+pub const RULES_CLEAR_ALL: &str = "write.rules.clearAll";
+pub const RULES_SET_GROUP: &str = "write.rules.setGroup";
+pub const RULES_IMPORT: &str = "write.rules.import";
+pub const RULES_PURGE_EXPIRED: &str = "write.rules.purgeExpired";
+
+/// 严格模式与临时锁网。
+pub const STRICT_ENABLE: &str = "write.strict.enable";
+pub const STRICT_DISABLE: &str = "write.strict.disable";
+pub const STRICT_REFRESH: &str = "write.strict.refresh";
+pub const STRICT_LOCKDOWN: &str = "write.strict.lockdown";
+
+/// 当前协议版本声明的全部命令。`CommandPolicyTable` 启动期会校验
 /// “声明命令集合 == 已注册 Handler 集合”。
 pub const DECLARED_COMMANDS: &[CommandDecl] = &[
     CommandDecl::new(AUTH_CHALLENGE, "control-plane", AccessLevel::Read),
     CommandDecl::new(PING, "system", AccessLevel::Read),
     CommandDecl::new(STATUS, "system", AccessLevel::Read),
+    CommandDecl::new(RULES_LIST, "rules", AccessLevel::Read),
+    CommandDecl::new(RULES_EXPORT, "rules", AccessLevel::Read),
+    CommandDecl::new(RULES_ADD_PROGRAM, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_ADD_IP, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_ADD_FOLDER, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_DELETE, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_DELETE_FOR_PROGRAM, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_DELETE_FOR_GROUP, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_CLEAR_BLOCKLIST, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_CLEAR_WHITELIST, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_CLEAR_ALL, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_SET_GROUP, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_IMPORT, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_PURGE_EXPIRED, "rules", AccessLevel::Write),
+    CommandDecl::new(STRICT_ENABLE, "strict", AccessLevel::Write),
+    CommandDecl::new(STRICT_DISABLE, "strict", AccessLevel::Write),
+    CommandDecl::new(STRICT_REFRESH, "strict", AccessLevel::Write),
+    CommandDecl::new(STRICT_LOCKDOWN, "strict", AccessLevel::Write),
 ];
 
 pub fn declared_commands() -> &'static [CommandDecl] {
@@ -32,9 +74,41 @@ mod tests {
     #[test]
     fn declared_commands_are_exposed_verbatim() {
         assert_eq!(declared_commands(), DECLARED_COMMANDS);
-        assert_eq!(declared_commands().len(), 3);
+        assert!(declared_commands().len() > 3);
         assert!(declared_commands().iter().any(|c| c.name == STATUS));
+        assert!(declared_commands().iter().any(|c| c.name == RULES_LIST));
+        assert!(declared_commands()
+            .iter()
+            .any(|c| c.name == STRICT_LOCKDOWN));
         assert!(declared_commands().iter().all(|c| !c.name.is_empty()));
+    }
+
+    #[test]
+    fn rule_and_strict_commands_have_write_policy() {
+        for command in [
+            RULES_ADD_PROGRAM,
+            RULES_ADD_IP,
+            RULES_ADD_FOLDER,
+            RULES_DELETE,
+            RULES_IMPORT,
+            RULES_CLEAR_ALL,
+            STRICT_ENABLE,
+            STRICT_DISABLE,
+            STRICT_LOCKDOWN,
+        ] {
+            let decl = DECLARED_COMMANDS
+                .iter()
+                .find(|c| c.name == command)
+                .expect("declared");
+            assert_eq!(decl.policy, AccessLevel::Write, "{command}");
+        }
+        for command in [RULES_LIST, RULES_EXPORT] {
+            let decl = DECLARED_COMMANDS
+                .iter()
+                .find(|c| c.name == command)
+                .expect("declared");
+            assert_eq!(decl.policy, AccessLevel::Read, "{command}");
+        }
     }
 
     #[test]
