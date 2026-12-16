@@ -1,5 +1,6 @@
 //! WFP 引擎封装：子层、过滤器、确定性 key、程序校验与 DACL 巡检。
 
+pub mod block_events;
 pub mod dacl;
 pub mod engine;
 pub mod error;
@@ -8,6 +9,7 @@ pub mod naming;
 pub mod protection;
 pub mod strict;
 
+pub use block_events::{subscribe_block_events, BlockEvent, BlockSubscription};
 pub use engine::{
     ip_filter_key, program_filter_key, FilterAction, FilterInfo, FilterSpec, SublayerInfo,
     WfpEngine, OUTBOUND_LAYERS,

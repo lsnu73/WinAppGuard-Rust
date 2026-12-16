@@ -24,6 +24,7 @@ WFP 引擎会话打开与具体管理操作所需权限不同：`FwpmEngineOpen0
 - `crates/svc/src/builtin.rs:WfpModule::start` 在失败时只标记模块降级，`crates/svc/src/selftest.rs` 允许 `wfp` 模块为 `running` 或 `failed`。
 - `crates/wfp/src/bin/wfp-smoke.rs` 遇到访问拒绝时提示管理员运行并返回退出码 2。
 - P1 `WfpBackend` 写规则失败时保持规则状态不变并向调用方返回错误；`RuleManager::load_and_apply` 对启动同步失败只记录 detail，不阻止控制面启动。
+- P2 `AuditService` 的 WFP 拦截事件订阅失败同样只降级为连接轮询并记录错误，不阻断审计与其它模块。
 
 ## 复发防护
 

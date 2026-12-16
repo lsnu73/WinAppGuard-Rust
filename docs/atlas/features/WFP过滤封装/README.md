@@ -35,6 +35,7 @@
 | `crates/wfp/src/lib.rs` | 公共导出 | `pub use` | 对 svc 暴露引擎与工具函数 |
 | `crates/wfp/src/bin/wfp-smoke.rs` | 管理员 Smoke 诊断程序 | `run` | 添加并清理测试阻止过滤器；非管理员退出码 2 |
 | `crates/wfp/src/strict.rs` | 严格模式动态会话 | `StrictSession`、`normalize_programs` | 动态会话，persistent=false，Drop 即撤销 |
+| `crates/wfp/src/block_events.rs` | WFP 拦截事件订阅 | `subscribe_block_events`、`BlockEvent`、`BlockSubscription` | 独立引擎会话；回调解析 CLASSIFY_DROP，需要管理员权限 |
 
 ## 4. 数据流 / 关键流程
 
@@ -45,7 +46,7 @@
 
 ## 5. 对外接口
 
-- Rust 库：`crates/wfp/src/lib.rs` 导出的 `WfpEngine`、`FilterSpec`、`FilterAction`、`StrictSession`、`program_filter_key`、`ip_filter_key`、`SUBLAYER_KEY`、`build_filter_key`、`validate_program_path` 等。
+- Rust 库：`crates/wfp/src/lib.rs` 导出的 `WfpEngine`、`FilterSpec`、`FilterAction`、`StrictSession`、`program_filter_key`、`ip_filter_key`、`SUBLAYER_KEY`、`build_filter_key`、`validate_program_path`、`subscribe_block_events`、`BlockEvent` 等。
 - 诊断 CLI：`crates/wfp/src/bin/wfp-smoke.rs`，默认目标系统目录 `notepad.exe`，需要管理员权限验证写入路径。
 - WFP 对象：子层 GUID `6b1f0d2a-8e34-4c77-9f5b-2a7d3c8e1b60`，权重 0xFFFF；过滤器描述前缀 `AppGuard|1|`。
 
@@ -57,7 +58,8 @@
 
 ## 7. 已知限制与注意事项
 
-- 真实写入、删除、IP 与严格模式测试需要管理员：`cargo test -p wfp --test admin_wfp -- --ignored --nocapture`（4 项），普通测试只验证纯函数与非管理员降级行为。
+- 真实写入、删除、IP、严格模式与拦截事件订阅测试需要管理员：`cargo test -p wfp --test admin_wfp -- --ignored --nocapture`（5 项），普通测试只验证纯函数与非管理员降级行为。
+- `subscribe_block_events` 使用独立 WFP 引擎会话与 `FwpmNetEventSubscribe4`，在非管理员或订阅失败时返回 `AccessDenied`/API 错误；审计服务将其视为可降级来源。
 - 非管理员下 `FwpmEngineOpen0` 可能成功，但枚举或写入会返回 `AccessDenied`，调用方必须按操作结果处理而不是只看 open。
 - 规则元数据与分组/到期由服务端 `RuleManager` 保存，WFP 只承载执行过滤器；旧 C# WFP 过滤器迁移与篡改自动重建尚未实现。
 - 修改子层 GUID、权重、描述前缀或过滤器键种子会导致既有持久过滤器无法识别和清理，见 [map.md](../../map.md)。

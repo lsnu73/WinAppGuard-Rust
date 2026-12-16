@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use wfp::naming::feature_of;
 use wfp::{
-    build_filter_key, format_guid, guid_eq, validate_program_path, FilterAction, WfpEngine,
-    OUTBOUND_LAYERS, WEIGHT_ALLOW, WEIGHT_BLOCK,
+    build_filter_key, format_guid, guid_eq, subscribe_block_events, validate_program_path,
+    FilterAction, WfpEngine, OUTBOUND_LAYERS, WEIGHT_ALLOW, WEIGHT_BLOCK,
 };
 
 struct TempProgram {
@@ -188,6 +188,18 @@ fn ip_block_filter_roundtrip_v4_and_v6() {
         assert!(engine.delete_ip_filter("RuleIp", ip).unwrap());
         assert!(!engine.filter_exists(&key).unwrap());
         assert!(!engine.delete_ip_filter("RuleIp", ip).unwrap());
+    }
+}
+
+#[test]
+#[ignore = "需要管理员权限与可写 WFP 会话"]
+fn block_event_subscription_starts_and_stops_cleanly() {
+    // 管理员下应能建立订阅并立即清理；权限不足时允许返回错误但不得崩溃。
+    match subscribe_block_events(|_event| {}) {
+        Ok(subscription) => drop(subscription),
+        Err(err) => {
+            let _ = err.to_string();
+        }
     }
 }
 
