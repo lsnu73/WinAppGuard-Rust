@@ -1,0 +1,157 @@
+use std::collections::HashMap;
+
+/// 界面后台刷新任务。每个任务独立节流，且同一任务不会并发重叠。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RefreshTask {
+    ServiceStatus,
+    Connections,
+}
+
+impl RefreshTask {
+    pub const fn interval_ms(self) -> u64 {
+        match self {
+            RefreshTask::ServiceStatus => 1500,
+            RefreshTask::Connections => 1000,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct TaskState {
+    last_run_ms: Option<u64>,
+    in_flight: bool,
+}
+
+/// 统一刷新调度器：界面每个页面/状态栏共享同一套节流与在途控制。
+pub struct UiRefreshScheduler {
+    auto_refresh: bool,
+    states: HashMap<RefreshTask, TaskState>,
+}
+
+impl UiRefreshScheduler {
+    pub fn new(auto_refresh: bool) -> Self {
+        Self {
+            auto_refresh,
+            states: HashMap::new(),
+        }
+    }
+
+    pub fn auto_refresh(&self) -> bool {
+        self.auto_refresh
+    }
+
+    pub fn set_auto_refresh(&mut self, enabled: bool) {
+        self.auto_refresh = enabled;
+    }
+
+    pub fn is_in_flight(&self, task: RefreshTask) -> bool {
+        self.states
+            .get(&task)
+            .map(|state| state.in_flight)
+            .unwrap_or(false)
+    }
+
+    pub fn last_run_ms(&self, task: RefreshTask) -> Option<u64> {
+        self.states.get(&task).and_then(|state| state.last_run_ms)
+    }
+
+    pub fn should_start(&self, task: RefreshTask, now_ms: u64) -> bool {
+        if !self.auto_refresh || self.is_in_flight(task) {
+            return false;
+        }
+        match self.last_run_ms(task) {
+            None => true,
+            Some(last) => now_ms.saturating_sub(last) >= task.interval_ms(),
+        }
+    }
+
+    pub fn try_start(&mut self, task: RefreshTask, now_ms: u64) -> bool {
+        if !self.should_start(task, now_ms) {
+            return false;
+        }
+        self.mark_started(task, now_ms);
+        true
+    }
+
+    pub fn force_start(&mut self, task: RefreshTask, now_ms: u64) -> bool {
+        if self.is_in_flight(task) {
+            return false;
+        }
+        self.mark_started(task, now_ms);
+        true
+    }
+
+    pub fn mark_started(&mut self, task: RefreshTask, now_ms: u64) {
+        let state = self.states.entry(task).or_default();
+        state.in_flight = true;
+        state.last_run_ms = Some(now_ms);
+    }
+
+    pub fn mark_finished(&mut self, task: RefreshTask) {
+        if let Some(state) = self.states.get_mut(&task) {
+            state.in_flight = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_run_is_immediate_then_throttled() {
+        let mut scheduler = UiRefreshScheduler::new(true);
+        assert!(scheduler.try_start(RefreshTask::Connections, 0));
+        scheduler.mark_finished(RefreshTask::Connections);
+
+        assert!(!scheduler.try_start(RefreshTask::Connections, 500));
+        assert!(scheduler.try_start(RefreshTask::Connections, 1000));
+    }
+
+    #[test]
+    fn tasks_are_throttled_independently() {
+        let mut scheduler = UiRefreshScheduler::new(true);
+        assert!(scheduler.try_start(RefreshTask::ServiceStatus, 0));
+        assert!(scheduler.try_start(RefreshTask::Connections, 0));
+        scheduler.mark_finished(RefreshTask::ServiceStatus);
+        scheduler.mark_finished(RefreshTask::Connections);
+
+        assert!(scheduler.try_start(RefreshTask::Connections, 1000));
+        assert!(!scheduler.try_start(RefreshTask::ServiceStatus, 1000));
+        assert!(scheduler.try_start(RefreshTask::ServiceStatus, 1500));
+    }
+
+    #[test]
+    fn in_flight_task_never_overlaps() {
+        let mut scheduler = UiRefreshScheduler::new(true);
+        assert!(scheduler.try_start(RefreshTask::Connections, 0));
+        assert!(scheduler.is_in_flight(RefreshTask::Connections));
+        assert!(!scheduler.try_start(RefreshTask::Connections, 5000));
+        assert!(!scheduler.force_start(RefreshTask::Connections, 5000));
+
+        scheduler.mark_finished(RefreshTask::Connections);
+        assert!(!scheduler.is_in_flight(RefreshTask::Connections));
+        assert!(scheduler.try_start(RefreshTask::Connections, 5000));
+    }
+
+    #[test]
+    fn auto_refresh_off_blocks_scheduled_but_not_manual() {
+        let mut scheduler = UiRefreshScheduler::new(false);
+        assert!(!scheduler.try_start(RefreshTask::Connections, 0));
+        assert!(scheduler.force_start(RefreshTask::Connections, 0));
+        scheduler.mark_finished(RefreshTask::Connections);
+        assert!(!scheduler.should_start(RefreshTask::Connections, 10_000));
+    }
+
+    #[test]
+    fn reenabling_auto_refresh_respects_last_run() {
+        let mut scheduler = UiRefreshScheduler::new(true);
+        assert!(scheduler.try_start(RefreshTask::ServiceStatus, 100));
+        scheduler.mark_finished(RefreshTask::ServiceStatus);
+
+        scheduler.set_auto_refresh(false);
+        assert!(!scheduler.should_start(RefreshTask::ServiceStatus, 5000));
+        scheduler.set_auto_refresh(true);
+        assert!(scheduler.should_start(RefreshTask::ServiceStatus, 1600));
+    }
+}
