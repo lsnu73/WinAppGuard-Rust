@@ -6,8 +6,12 @@ pub mod error;
 pub mod guid;
 pub mod naming;
 pub mod protection;
+pub mod strict;
 
-pub use engine::{FilterAction, FilterInfo, FilterSpec, SublayerInfo, WfpEngine, OUTBOUND_LAYERS};
+pub use engine::{
+    ip_filter_key, program_filter_key, FilterAction, FilterInfo, FilterSpec, SublayerInfo,
+    WfpEngine, OUTBOUND_LAYERS,
+};
 pub use error::{describe_error_code, WfpError, WfpResult};
 pub use guid::{
     build_filter_key, format_guid, format_guid_braced, guid_eq, guid_is_zero, SUBLAYER_KEY,
@@ -17,3 +21,4 @@ pub use naming::{
     description_prefix, display_name, feature_of, filter_description, is_our_description,
 };
 pub use protection::validate_program_path;
+pub use strict::StrictSession;

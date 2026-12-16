@@ -162,3 +162,55 @@ fn dynamic_session_permit_filter_vanishes_when_engine_closes() {
     assert!(!fresh.filter_exists(&v4_key).unwrap());
     assert!(!fresh.filter_exists(&v6_key).unwrap());
 }
+
+#[test]
+#[ignore = "需要管理员权限与可写 WFP 会话"]
+fn ip_block_filter_roundtrip_v4_and_v6() {
+    let engine = WfpEngine::open(false).expect("open WFP engine");
+    engine
+        .ensure_sublayer(true)
+        .expect("ensure persistent sublayer");
+    for (raw, layer) in [
+        ("203.0.113.77", OUTBOUND_LAYERS[0]),
+        ("2001:db8::77", OUTBOUND_LAYERS[1]),
+    ] {
+        let ip = raw.parse().expect("valid ip");
+        let key = wfp::ip_filter_key("RuleIp", raw, &layer);
+        let id = engine
+            .add_ip_block("RuleIp", ip, true, "admin-ip-test")
+            .expect("add ip block");
+        assert!(id > 0);
+        assert!(engine.filter_exists(&key).unwrap());
+        // 重复添加保持幂等并替换同 key
+        assert!(engine
+            .add_ip_block("RuleIp", ip, true, "admin-ip-test")
+            .is_ok());
+        assert!(engine.delete_ip_filter("RuleIp", ip).unwrap());
+        assert!(!engine.filter_exists(&key).unwrap());
+        assert!(!engine.delete_ip_filter("RuleIp", ip).unwrap());
+    }
+}
+
+#[test]
+#[ignore = "需要管理员权限与可写 WFP 会话"]
+fn strict_session_starts_refreshes_and_releases_filters_on_drop() {
+    let temp = TempProgram::new("strict");
+    let path = temp.exe.to_string_lossy().into_owned();
+    let mut session = wfp::StrictSession::start(std::slice::from_ref(&path))
+        .expect("start dynamic strict session");
+    assert_eq!(session.permitted().len(), 1);
+    assert!(session.permitted()[0].eq_ignore_ascii_case(&path));
+
+    session.refresh(&[]).expect("refresh strict session");
+    assert!(session.permitted().is_empty());
+    drop(session);
+
+    // 新会话打开后旧严格模式放行/阻止全部过滤器都已随动态会话消失
+    let witness = WfpEngine::open(true).expect("open witness engine");
+    for layer in OUTBOUND_LAYERS {
+        let allow_key = build_filter_key(&format!("strict|allow|{path}|{}", format_guid(&layer)));
+        let block_key = build_filter_key(&format!("strict|blockall|{}", format_guid(&layer)));
+        assert!(!witness.filter_exists(&allow_key).unwrap());
+        assert!(!witness.filter_exists(&block_key).unwrap());
+    }
+}

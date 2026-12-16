@@ -23,6 +23,7 @@ WFP 引擎会话打开与具体管理操作所需权限不同：`FwpmEngineOpen0
 - `crates/wfp/src/engine.rs` 单测 `open_and_sublayer_fail_cleanly_without_admin` 对 `open`、`ensure_sublayer`、`list_our_filters` 每一步分别接受成功或 `AccessDenied`，不假设失败发生在固定步骤。
 - `crates/svc/src/builtin.rs:WfpModule::start` 在失败时只标记模块降级，`crates/svc/src/selftest.rs` 允许 `wfp` 模块为 `running` 或 `failed`。
 - `crates/wfp/src/bin/wfp-smoke.rs` 遇到访问拒绝时提示管理员运行并返回退出码 2。
+- P1 `WfpBackend` 写规则失败时保持规则状态不变并向调用方返回错误；`RuleManager::load_and_apply` 对启动同步失败只记录 detail，不阻止控制面启动。
 
 ## 复发防护
 
@@ -35,4 +36,4 @@ WFP 引擎会话打开与具体管理操作所需权限不同：`FwpmEngineOpen0
 ## 相关功能代码
 
 - 功能文档：[../features/WFP过滤封装/README.md](../features/WFP过滤封装/README.md)
-- 触发位置：`crates/wfp/src/engine.rs:WfpEngine::open`、`crates/wfp/src/engine.rs:WfpEngine::list_our_filters`
+- 触发位置：`crates/wfp/src/engine.rs:WfpEngine::open`、`crates/wfp/src/engine.rs:WfpEngine::list_our_filters`、`crates/svc/src/rules.rs:WfpBackend`

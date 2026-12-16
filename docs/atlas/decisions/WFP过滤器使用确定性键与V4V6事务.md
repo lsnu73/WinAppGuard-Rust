@@ -18,7 +18,7 @@
 
 ## 结论与理由
 
-选择 A：确定性 key 让添加变成幂等覆盖，事务回滚避免单向过滤；`.NET Guid(byte[16])` 的字节布局与大小写归一化保证跨语言稳定。代价是键种子和描述前缀成为兼容性契约，写入 `INV-006` 强制。
+选择 A：确定性 key 让添加变成幂等覆盖，事务回滚避免单向过滤；`.NET Guid(byte[16])` 的字节布局与大小写归一化保证跨语言稳定。P1 的 IP 过滤、程序作用域过滤与严格模式动态会话继续复用该确定性键与事务替换原则。代价是键种子和描述前缀成为兼容性契约，写入 `INV-006` 强制。
 
 未来当 WFP 过滤器来源需要支持多实例区分、路径规范化规则改变、或旧 C# 持久过滤器迁移方案确定时，应重新评估键种子与迁移策略。
 
@@ -29,4 +29,4 @@
 ## 相关功能代码
 
 - 功能文档：[features/WFP过滤封装/README.md](../features/WFP过滤封装/README.md)
-- 核心文件：`crates/wfp/src/guid.rs:build_filter_key`、`crates/wfp/src/engine.rs:WfpEngine::add_program_filter`、`crates/wfp/src/engine.rs:WfpEngine::run_in_transaction`
+- 核心文件：`crates/wfp/src/guid.rs:build_filter_key`、`crates/wfp/src/engine.rs:WfpEngine::add_program_filter_scoped`、`crates/wfp/src/engine.rs:WfpEngine::add_ip_block`、`crates/wfp/src/engine.rs:WfpEngine::replace_filters`、`crates/wfp/src/strict.rs:StrictSession`

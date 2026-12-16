@@ -1,6 +1,6 @@
 # WFP过滤封装
 
-- 最后校验：2026-12-16（@ `master`）
+- 最后校验：2026-12-17（@ `master`）
 - 状态：开发中
 
 ## 1. 业务需求
@@ -18,6 +18,8 @@
 - 单条过滤器：`add_filter` 校验名称与程序路径非空，再经事务和 `add_filter_raw` 调 `FwpmGetAppIdFromFileName0` 取 AppId，写入 `FWPM_CONDITION_ALE_APP_ID` 等值条件与权重。
 - 查询清理：`list_our_filters` 枚举全部过滤器后仅保留 `subLayerKey == SUBLAYER_KEY` 的条目；`filters_with_prefix`、`remove_filters_with_prefix`、`delete_all_our_filters` 基于描述前缀批量查询与删除。
 - 路径与保护：`crates/wfp/src/protection.rs:validate_program_path` 解析绝对路径、拒绝 UNC 网络路径、要求文件存在且扩展名为 `.exe`；`for_blocking` 为真时调用 `protected_reason` 拒绝本程序可执行文件与系统关键进程，放行规则不做保护检查。
+- IP 与作用域：`WfpEngine::add_ip_block` 按地址族选择 V4/V6 单层并按远端地址条件写入阻止过滤器；`add_program_filter_scoped` 可为程序过滤器附加 `FWPM_CONDITION_IP_PROTOCOL` 与远端端口等值/范围条件，全部条件仍在事务内写入。
+- 严格模式：`crates/wfp/src/strict.rs:StrictSession::start` 打开动态引擎、确保子层后写入白名单放行与两条阻止全部过滤器；`refresh` 用 `WfpEngine::replace_filters` 在同一事务替换旧过滤器，Drop 关闭动态引擎即撤销全部会话过滤器。
 - 巡检：`crates/wfp/src/dacl.rs:sddl_is_hardened` 要求 SDDL 带 `D:P` 保护标记并同时包含 SYSTEM 与 Administrators 的允许 ACE。
 
 ## 3. 涉及文件
@@ -32,6 +34,7 @@
 | `crates/wfp/src/error.rs` | WFP 错误映射 | `WfpError`、`map_error`、`describe_error_code` | 识别访问拒绝、已存在、未找到等 FWP 错误码 |
 | `crates/wfp/src/lib.rs` | 公共导出 | `pub use` | 对 svc 暴露引擎与工具函数 |
 | `crates/wfp/src/bin/wfp-smoke.rs` | 管理员 Smoke 诊断程序 | `run` | 添加并清理测试阻止过滤器；非管理员退出码 2 |
+| `crates/wfp/src/strict.rs` | 严格模式动态会话 | `StrictSession`、`normalize_programs` | 动态会话，persistent=false，Drop 即撤销 |
 
 ## 4. 数据流 / 关键流程
 
@@ -42,7 +45,7 @@
 
 ## 5. 对外接口
 
-- Rust 库：`crates/wfp/src/lib.rs` 导出的 `WfpEngine`、`FilterSpec`、`FilterAction`、`SUBLAYER_KEY`、`build_filter_key`、`validate_program_path` 等。
+- Rust 库：`crates/wfp/src/lib.rs` 导出的 `WfpEngine`、`FilterSpec`、`FilterAction`、`StrictSession`、`program_filter_key`、`ip_filter_key`、`SUBLAYER_KEY`、`build_filter_key`、`validate_program_path` 等。
 - 诊断 CLI：`crates/wfp/src/bin/wfp-smoke.rs`，默认目标系统目录 `notepad.exe`，需要管理员权限验证写入路径。
 - WFP 对象：子层 GUID `6b1f0d2a-8e34-4c77-9f5b-2a7d3c8e1b60`，权重 0xFFFF；过滤器描述前缀 `AppGuard|1|`。
 
@@ -54,9 +57,9 @@
 
 ## 7. 已知限制与注意事项
 
-- 真实写入、删除与 DACL 测试需要管理员：`cargo test -p wfp --test admin_wfp -- --ignored --nocapture`，普通测试只验证纯函数与非管理员降级行为。
+- 真实写入、删除、IP 与严格模式测试需要管理员：`cargo test -p wfp --test admin_wfp -- --ignored --nocapture`（4 项），普通测试只验证纯函数与非管理员降级行为。
 - 非管理员下 `FwpmEngineOpen0` 可能成功，但枚举或写入会返回 `AccessDenied`，调用方必须按操作结果处理而不是只看 open。
-- P0 还没有规则存储与稳定规则模型；`add_program_filter` 只提供底层 API，服务模块当前只确保子层，不添加业务规则。
+- 规则元数据与分组/到期由服务端 `RuleManager` 保存，WFP 只承载执行过滤器；旧 C# WFP 过滤器迁移与篡改自动重建尚未实现。
 - 修改子层 GUID、权重、描述前缀或过滤器键种子会导致既有持久过滤器无法识别和清理，见 [map.md](../../map.md)。
 
 ## 8. 业务规则
@@ -64,6 +67,7 @@
 - [INV-004](../../invariants.md) —— 受保护进程只能放行，禁止创建阻止规则。
 - [INV-005](../../invariants.md) —— 持久 WFP 对象要求非动态会话与持久子层；动态会话禁止持久对象。
 - [INV-006](../../invariants.md) —— 子层 GUID、权重、描述前缀与过滤器键格式保持兼容，不随意修改。
+- [INV-009](../../invariants.md) —— 严格模式与临时锁网只使用动态 WFP 会话，不落盘。
 
 ## 9. 设计理由
 

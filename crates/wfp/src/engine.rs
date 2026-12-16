@@ -6,6 +6,7 @@ use crate::guid::{
 use crate::naming::{display_name, filter_description};
 use crate::protection::validate_program_path;
 use std::ffi::c_void;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ptr::{null, null_mut};
 use windows_sys::core::{GUID, PCWSTR, PWSTR};
 use windows_sys::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
@@ -15,12 +16,14 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FwpmFilterGetByKey0, FwpmFilterGetSecurityInfoByKey0, FwpmFreeMemory0,
     FwpmGetAppIdFromFileName0, FwpmSubLayerAdd0, FwpmSubLayerDeleteByKey0, FwpmSubLayerGetByKey0,
     FwpmSubLayerGetSecurityInfoByKey0, FwpmTransactionAbort0, FwpmTransactionBegin0,
-    FwpmTransactionCommit0, FWPM_ACTION0, FWPM_CONDITION_ALE_APP_ID, FWPM_DISPLAY_DATA0,
+    FwpmTransactionCommit0, FWPM_ACTION0, FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_IP_PROTOCOL,
+    FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0,
     FWPM_FILTER0, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT,
     FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_SESSION0,
     FWPM_SESSION_FLAG_DYNAMIC, FWPM_SUBLAYER0, FWPM_SUBLAYER_FLAG_PERSISTENT, FWP_ACTION_BLOCK,
-    FWP_ACTION_PERMIT, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE, FWP_CONDITION_VALUE0,
-    FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_UINT32, FWP_UINT64, FWP_VALUE0, FWP_VALUE0_0,
+    FWP_ACTION_PERMIT, FWP_BYTE_ARRAY16, FWP_BYTE_ARRAY16_TYPE, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE,
+    FWP_CONDITION_VALUE0, FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_MATCH_RANGE, FWP_RANGE0,
+    FWP_RANGE_TYPE, FWP_UINT16, FWP_UINT32, FWP_UINT64, FWP_UINT8, FWP_VALUE0, FWP_VALUE0_0,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
 use windows_sys::Win32::Security::{
@@ -69,6 +72,9 @@ pub struct FilterSpec {
     pub weight: u64,
     pub persistent: bool,
     pub app_path: Option<String>,
+    pub ip_address: Option<IpAddr>,
+    pub protocol: Option<u8>,
+    pub port_range: Option<(u16, u16)>,
 }
 
 impl FilterSpec {
@@ -88,6 +94,9 @@ impl FilterSpec {
             weight,
             persistent: false,
             app_path: None,
+            ip_address: None,
+            protocol: None,
+            port_range: None,
         }
     }
 
@@ -103,6 +112,17 @@ impl FilterSpec {
 
     pub fn with_persistent(mut self, persistent: bool) -> Self {
         self.persistent = persistent;
+        self
+    }
+
+    pub fn with_ip_address(mut self, ip_address: IpAddr) -> Self {
+        self.ip_address = Some(ip_address);
+        self
+    }
+
+    pub fn with_scope(mut self, protocol: Option<u8>, port_range: Option<(u16, u16)>) -> Self {
+        self.protocol = protocol;
+        self.port_range = port_range;
         self
     }
 }
@@ -358,6 +378,30 @@ impl WfpEngine {
                 return Err(WfpError::InvalidFilter("程序路径不能为空".to_string()));
             }
         }
+        if spec.app_path.is_some() && spec.ip_address.is_some() {
+            return Err(WfpError::InvalidFilter(
+                "过滤器不能同时指定程序路径与 IP 地址".to_string(),
+            ));
+        }
+        if let Some(ip) = spec.ip_address {
+            let expected_v4 = ip.is_ipv4() && guid_eq(&spec.layer_key, &OUTBOUND_LAYERS[0]);
+            let expected_v6 = ip.is_ipv6() && guid_eq(&spec.layer_key, &OUTBOUND_LAYERS[1]);
+            if !expected_v4 && !expected_v6 {
+                return Err(WfpError::InvalidFilter(
+                    "IP 地址与出站层协议族不匹配".to_string(),
+                ));
+            }
+        }
+        if let Some((from, to)) = spec.port_range {
+            if from == 0 || to == 0 || from > to {
+                return Err(WfpError::InvalidFilter("端口范围不合法".to_string()));
+            }
+            if spec.protocol.is_none() {
+                return Err(WfpError::InvalidFilter(
+                    "指定端口范围时必须指定协议".to_string(),
+                ));
+            }
+        }
         self.ensure_persistent_allowed(spec.persistent)
     }
 
@@ -392,6 +436,90 @@ impl WfpEngine {
         } else {
             None
         };
+
+        let mut byte_arrays: Vec<FWP_BYTE_ARRAY16> = Vec::new();
+        let mut range_values: Vec<FWP_RANGE0> = Vec::new();
+
+        if let Some(ip) = spec.ip_address {
+            match ip {
+                IpAddr::V4(v4) => {
+                    let addr = Ipv4Addr::from(v4.octets());
+                    conditions.push(FWPM_FILTER_CONDITION0 {
+                        fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                        matchType: FWP_MATCH_EQUAL,
+                        conditionValue: FWP_CONDITION_VALUE0 {
+                            r#type: FWP_UINT32,
+                            Anonymous: FWP_CONDITION_VALUE0_0 {
+                                uint32: u32::from_ne_bytes(addr.octets()),
+                            },
+                        },
+                    });
+                }
+                IpAddr::V6(v6) => {
+                    let addr = Ipv6Addr::from(v6.octets());
+                    byte_arrays.push(FWP_BYTE_ARRAY16 {
+                        byteArray16: addr.octets(),
+                    });
+                    let last = byte_arrays.last_mut().unwrap();
+                    conditions.push(FWPM_FILTER_CONDITION0 {
+                        fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                        matchType: FWP_MATCH_EQUAL,
+                        conditionValue: FWP_CONDITION_VALUE0 {
+                            r#type: FWP_BYTE_ARRAY16_TYPE,
+                            Anonymous: FWP_CONDITION_VALUE0_0 {
+                                byteArray16: last as *mut FWP_BYTE_ARRAY16,
+                            },
+                        },
+                    });
+                }
+            }
+        }
+
+        if let Some(protocol) = spec.protocol {
+            conditions.push(FWPM_FILTER_CONDITION0 {
+                fieldKey: FWPM_CONDITION_IP_PROTOCOL,
+                matchType: FWP_MATCH_EQUAL,
+                conditionValue: FWP_CONDITION_VALUE0 {
+                    r#type: FWP_UINT8,
+                    Anonymous: FWP_CONDITION_VALUE0_0 { uint8: protocol },
+                },
+            });
+        }
+
+        if let Some((from, to)) = spec.port_range {
+            if from == to {
+                conditions.push(FWPM_FILTER_CONDITION0 {
+                    fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
+                    matchType: FWP_MATCH_EQUAL,
+                    conditionValue: FWP_CONDITION_VALUE0 {
+                        r#type: FWP_UINT16,
+                        Anonymous: FWP_CONDITION_VALUE0_0 { uint16: from },
+                    },
+                });
+            } else {
+                range_values.push(FWP_RANGE0 {
+                    valueLow: FWP_VALUE0 {
+                        r#type: FWP_UINT16,
+                        Anonymous: FWP_VALUE0_0 { uint16: from },
+                    },
+                    valueHigh: FWP_VALUE0 {
+                        r#type: FWP_UINT16,
+                        Anonymous: FWP_VALUE0_0 { uint16: to },
+                    },
+                });
+                let last = range_values.last_mut().unwrap();
+                conditions.push(FWPM_FILTER_CONDITION0 {
+                    fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
+                    matchType: FWP_MATCH_RANGE,
+                    conditionValue: FWP_CONDITION_VALUE0 {
+                        r#type: FWP_RANGE_TYPE,
+                        Anonymous: FWP_CONDITION_VALUE0_0 {
+                            rangeValue: last as *mut FWP_RANGE0,
+                        },
+                    },
+                });
+            }
+        }
 
         let action = FWPM_ACTION0 {
             r#type: spec.action.to_wfp_type(),
@@ -583,6 +711,70 @@ impl WfpEngine {
         Ok(removed)
     }
 
+    /// 在一个事务里先删指定 key，再按顺序写入新过滤器（严格模式重建用）。
+    pub fn replace_filters(
+        &self,
+        delete_keys: &[GUID],
+        specs: &[FilterSpec],
+    ) -> WfpResult<Vec<u64>> {
+        for spec in specs {
+            self.validate_spec(spec)?;
+        }
+        self.run_in_transaction(|engine| {
+            for key in delete_keys {
+                let _ = engine.delete_filter_by_key(key)?;
+            }
+            let mut ids = Vec::with_capacity(specs.len());
+            for spec in specs {
+                ids.push(engine.add_filter_raw(spec)?);
+            }
+            Ok(ids)
+        })
+    }
+
+    /// 添加一条封禁 IP 的出站过滤器（IPv4 走 V4 层，IPv6 走 V6 层）。
+    pub fn add_ip_block(
+        &self,
+        feature: &str,
+        address: IpAddr,
+        persistent: bool,
+        detail: &str,
+    ) -> WfpResult<u64> {
+        let layer = if address.is_ipv4() {
+            OUTBOUND_LAYERS[0]
+        } else {
+            OUTBOUND_LAYERS[1]
+        };
+        let addr = address.to_string();
+        let payload = if detail.trim().is_empty() {
+            addr.clone()
+        } else {
+            format!("{detail}|{addr}")
+        };
+        let key = ip_filter_key(feature, &addr, &layer);
+        let spec = FilterSpec::new(
+            key,
+            display_name(feature),
+            layer,
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+        )
+        .with_description(filter_description(feature, &payload))
+        .with_ip_address(address)
+        .with_persistent(persistent);
+        self.add_filter(&spec)
+    }
+
+    pub fn delete_ip_filter(&self, feature: &str, address: IpAddr) -> WfpResult<bool> {
+        let layer = if address.is_ipv4() {
+            OUTBOUND_LAYERS[0]
+        } else {
+            OUTBOUND_LAYERS[1]
+        };
+        let key = ip_filter_key(feature, &address.to_string(), &layer);
+        self.delete_filter_by_key(&key)
+    }
+
     /// 添加程序级出站过滤器（V4 + V6 成对，事务保证原子性）。
     /// 返回 `[v4_filter_id, v6_filter_id]`。
     pub fn add_program_filter(
@@ -600,6 +792,41 @@ impl WfpEngine {
             self.ensure_persistent_allowed(true)?;
         }
 
+        self.run_in_transaction(|engine| {
+            let mut ids = [0u64; 2];
+            for (index, spec) in specs.iter().enumerate() {
+                let _ = engine.delete_filter_by_key(&spec.key)?;
+                ids[index] = engine.add_filter_raw(spec)?;
+            }
+            Ok(ids)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_program_filter_scoped(
+        &self,
+        feature: &str,
+        program_path: &str,
+        action: FilterAction,
+        weight: u64,
+        persistent: bool,
+        detail: &str,
+        protocol: Option<u8>,
+        port_range: Option<(u16, u16)>,
+    ) -> WfpResult<[u64; 2]> {
+        let specs = program_filter_specs_scoped(
+            feature,
+            program_path,
+            action,
+            weight,
+            persistent,
+            detail,
+            protocol,
+            port_range,
+        )?;
+        if persistent {
+            self.ensure_persistent_allowed(true)?;
+        }
         self.run_in_transaction(|engine| {
             let mut ids = [0u64; 2];
             for (index, spec) in specs.iter().enumerate() {
@@ -684,6 +911,36 @@ impl WfpEngine {
     }
 }
 
+/// 程序规则过滤器的确定性 key：`feature|规范化路径|层 GUID`。
+pub fn program_filter_key(feature: &str, full_path: &str, layer: &GUID) -> GUID {
+    build_filter_key(&format!("{feature}|{full_path}|{}", format_guid(layer)))
+}
+
+/// IP 规则的确定性 key：`feature|地址|层 GUID`。
+pub fn ip_filter_key(feature: &str, address: &str, layer: &GUID) -> GUID {
+    build_filter_key(&format!("{feature}|{address}|{}", format_guid(layer)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn program_filter_specs_scoped(
+    feature: &str,
+    program_path: &str,
+    action: FilterAction,
+    weight: u64,
+    persistent: bool,
+    detail: &str,
+    protocol: Option<u8>,
+    port_range: Option<(u16, u16)>,
+) -> WfpResult<Vec<FilterSpec>> {
+    let mut specs =
+        program_filter_specs(feature, program_path, action, weight, persistent, detail)?;
+    for spec in &mut specs {
+        spec.protocol = protocol;
+        spec.port_range = port_range;
+    }
+    Ok(specs)
+}
+
 fn program_filter_specs(
     feature: &str,
     program_path: &str,
@@ -708,8 +965,7 @@ fn program_filter_specs(
     let specs = OUTBOUND_LAYERS
         .iter()
         .map(|layer| {
-            let seed = format!("{feature}|{}|{}", full_path, format_guid(layer));
-            let key = build_filter_key(&seed);
+            let key = program_filter_key(feature, &full_path, layer);
             FilterSpec::new(key, name.clone(), *layer, action, weight)
                 .with_description(description.clone())
                 .with_app_path(full_path.clone())
