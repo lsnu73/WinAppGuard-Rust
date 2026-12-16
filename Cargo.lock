@@ -1261,6 +1261,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
+name = "npcap"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2086,9 +2093,11 @@ dependencies = [
  "contracts",
  "corelib",
  "history",
+ "npcap",
  "rules",
  "serde",
  "serde_json",
+ "traffic",
  "wfp",
  "windows-sys 0.61.2",
 ]
@@ -2220,6 +2229,16 @@ name = "tracing-core"
 version = "0.1.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
+
+[[package]]
+name = "traffic"
+version = "0.1.0"
+dependencies = [
+ "contracts",
+ "corelib",
+ "npcap",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "tray-icon"

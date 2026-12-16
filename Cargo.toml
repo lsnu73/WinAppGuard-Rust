@@ -7,6 +7,8 @@ members = [
     "crates/rules",
     "crates/history",
     "crates/configguard",
+    "crates/npcap",
+    "crates/traffic",
     "crates/svc",
     "crates/ui",
 ]
@@ -39,6 +41,8 @@ wfp = { path = "crates/wfp" }
 rules = { path = "crates/rules" }
 history = { path = "crates/history" }
 configguard = { path = "crates/configguard" }
+npcap = { path = "crates/npcap" }
+traffic = { path = "crates/traffic" }
 
 [profile.release]
 lto = "thin"
