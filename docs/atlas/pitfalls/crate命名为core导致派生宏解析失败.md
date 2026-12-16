@@ -28,7 +28,7 @@ Rust 自带 sysroot crate `core`。把 workspace 内的包命名为 `core` 后�
 
 ## 复发防护
 
-CI 工作流 `.github/workflows/ci.yml` 执行 `cargo test --workspace`，会编译并运行 doctest，重命名回 `core` 会复现 E0433；`crates/corelib`、`crates/rules` 等使用 `thiserror` 派生宏的 crate 单测在每次 CI 中继续覆盖。
+CI 工作流 `.github/workflows/ci.yml` 执行 `cargo test --workspace`，会编译并运行 doctest，重命名回 `core` 会复现 E0433；`crates/corelib`、`crates/rules`、`crates/history`、`crates/configguard` 等 workspace crate 的单测/文档测试在每次 CI 中继续覆盖派生宏使用。
 
 ## 修订缘由
 
