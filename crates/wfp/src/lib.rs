@@ -1,0 +1,19 @@
+//! WFP 引擎封装：子层、过滤器、确定性 key、程序校验与 DACL 巡检。
+
+pub mod dacl;
+pub mod engine;
+pub mod error;
+pub mod guid;
+pub mod naming;
+pub mod protection;
+
+pub use engine::{FilterAction, FilterInfo, FilterSpec, SublayerInfo, WfpEngine, OUTBOUND_LAYERS};
+pub use error::{describe_error_code, WfpError, WfpResult};
+pub use guid::{
+    build_filter_key, format_guid, format_guid_braced, guid_eq, guid_is_zero, SUBLAYER_KEY,
+    SUBLAYER_WEIGHT, WEIGHT_ALLOW, WEIGHT_BLOCK, WEIGHT_BLOCK_ALL,
+};
+pub use naming::{
+    description_prefix, display_name, feature_of, filter_description, is_our_description,
+};
+pub use protection::validate_program_path;

@@ -1,0 +1,960 @@
+use crate::dacl::{free_wfp_security_descriptor, protective_security_descriptor, SDDL_REVISION_1};
+use crate::error::{map_error, WfpError, WfpResult};
+use crate::guid::{
+    build_filter_key, format_guid, guid_eq, SUBLAYER_KEY, SUBLAYER_WEIGHT, WEIGHT_BLOCK,
+};
+use crate::naming::{display_name, filter_description};
+use crate::protection::validate_program_path;
+use std::ffi::c_void;
+use std::ptr::{null, null_mut};
+use windows_sys::core::{GUID, PCWSTR, PWSTR};
+use windows_sys::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
+use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
+    FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterCreateEnumHandle0,
+    FwpmFilterDeleteById0, FwpmFilterDeleteByKey0, FwpmFilterDestroyEnumHandle0, FwpmFilterEnum0,
+    FwpmFilterGetByKey0, FwpmFilterGetSecurityInfoByKey0, FwpmFreeMemory0,
+    FwpmGetAppIdFromFileName0, FwpmSubLayerAdd0, FwpmSubLayerDeleteByKey0, FwpmSubLayerGetByKey0,
+    FwpmSubLayerGetSecurityInfoByKey0, FwpmTransactionAbort0, FwpmTransactionBegin0,
+    FwpmTransactionCommit0, FWPM_ACTION0, FWPM_CONDITION_ALE_APP_ID, FWPM_DISPLAY_DATA0,
+    FWPM_FILTER0, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT,
+    FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_SESSION0,
+    FWPM_SESSION_FLAG_DYNAMIC, FWPM_SUBLAYER0, FWPM_SUBLAYER_FLAG_PERSISTENT, FWP_ACTION_BLOCK,
+    FWP_ACTION_PERMIT, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE, FWP_CONDITION_VALUE0,
+    FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_UINT32, FWP_UINT64, FWP_VALUE0, FWP_VALUE0_0,
+};
+use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
+use windows_sys::Win32::Security::{
+    ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+};
+
+const RPC_C_AUTHN_WINNT: u32 = 10;
+const SUBLAYER_DISPLAY_NAME: &str = "WinAppGuard";
+const SUBLAYER_DESCRIPTION: &str = "WinAppGuard 防火墙子层";
+
+/// 出站授权层：V4 与 V6 必须成对写入。
+pub const OUTBOUND_LAYERS: [GUID; 2] = [
+    FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+    FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterAction {
+    Block,
+    Permit,
+}
+
+impl FilterAction {
+    pub fn to_wfp_type(self) -> u32 {
+        match self {
+            FilterAction::Block => FWP_ACTION_BLOCK,
+            FilterAction::Permit => FWP_ACTION_PERMIT,
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            FilterAction::Block => "Block",
+            FilterAction::Permit => "Allow",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct FilterSpec {
+    pub key: GUID,
+    pub name: String,
+    pub description: Option<String>,
+    pub layer_key: GUID,
+    pub action: FilterAction,
+    pub weight: u64,
+    pub persistent: bool,
+    pub app_path: Option<String>,
+}
+
+impl FilterSpec {
+    pub fn new(
+        key: GUID,
+        name: impl Into<String>,
+        layer_key: GUID,
+        action: FilterAction,
+        weight: u64,
+    ) -> Self {
+        Self {
+            key,
+            name: name.into(),
+            description: None,
+            layer_key,
+            action,
+            weight,
+            persistent: false,
+            app_path: None,
+        }
+    }
+
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn with_app_path(mut self, app_path: impl Into<String>) -> Self {
+        self.app_path = Some(app_path.into());
+        self
+    }
+
+    pub fn with_persistent(mut self, persistent: bool) -> Self {
+        self.persistent = persistent;
+        self
+    }
+}
+
+#[derive(Clone)]
+pub struct SublayerInfo {
+    pub key: GUID,
+    pub weight: u16,
+    pub persistent: bool,
+}
+
+#[derive(Clone)]
+pub struct FilterInfo {
+    pub key: GUID,
+    pub filter_id: u64,
+    pub name: String,
+    pub description: String,
+    pub layer_key: GUID,
+    pub action_type: u32,
+    pub weight: u64,
+    pub persistent: bool,
+}
+
+pub struct WfpEngine {
+    handle: HANDLE,
+    dynamic: bool,
+}
+
+// 句柄在线程间移动是安全的：引擎自身不做内部并发，调用方通过互斥保护。
+unsafe impl Send for WfpEngine {}
+
+struct AppIdGuard(*mut FWP_BYTE_BLOB);
+
+impl Drop for AppIdGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            let mut raw = self.0 as *mut c_void;
+            // SAFETY: AppID 由 FwpmGetAppIdFromFileName0 分配，必须用 FwpmFreeMemory0 释放。
+            unsafe {
+                FwpmFreeMemory0(&mut raw);
+            }
+        }
+    }
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+unsafe fn free_wfp_memory(ptr: *mut c_void) {
+    if !ptr.is_null() {
+        let mut raw = ptr;
+        FwpmFreeMemory0(&mut raw);
+    }
+}
+
+unsafe fn pcwstr_to_string(ptr: PCWSTR) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while *ptr.add(len) != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+}
+
+fn convert_sd_to_sddl(sd: PSECURITY_DESCRIPTOR) -> Option<String> {
+    if sd.is_null() {
+        return None;
+    }
+    let mut text: PWSTR = null_mut();
+    let mut len: u32 = 0;
+    // SAFETY: sd 是有效的安全描述符；输出字符串由 LocalFree 释放。
+    let ok = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut text,
+            &mut len,
+        )
+    };
+    if ok == 0 || text.is_null() {
+        return None;
+    }
+    let result = unsafe { pcwstr_to_string(text) };
+    // SAFETY: text 由 ConvertSecurityDescriptorToStringSecurityDescriptorW 通过 LocalAlloc 分配。
+    unsafe {
+        LocalFree(text as HLOCAL);
+    }
+    Some(result)
+}
+
+impl WfpEngine {
+    /// 打开 WFP 引擎会话。`dynamic = true` 时进程退出/会话关闭会自动清除会话内对象。
+    pub fn open(dynamic: bool) -> WfpResult<Self> {
+        let mut session = FWPM_SESSION0::default();
+        if dynamic {
+            session.flags = FWPM_SESSION_FLAG_DYNAMIC;
+        }
+        let mut handle: HANDLE = null_mut();
+        // SAFETY: 本地引擎，无认证身份；session 在调用期间有效。
+        let rc =
+            unsafe { FwpmEngineOpen0(null(), RPC_C_AUTHN_WINNT, null(), &session, &mut handle) };
+        if rc != 0 {
+            return Err(map_error("FwpmEngineOpen0", rc));
+        }
+        Ok(Self { handle, dynamic })
+    }
+
+    pub fn is_dynamic(&self) -> bool {
+        self.dynamic
+    }
+
+    /// 读取本程序子层的真实状态；不存在时返回 NotFound。
+    pub fn read_sublayer(&self) -> WfpResult<SublayerInfo> {
+        let mut ptr: *mut FWPM_SUBLAYER0 = null_mut();
+        let key = SUBLAYER_KEY;
+        // SAFETY: handle 有效；ptr 由 WFP 分配，读取后释放。
+        let rc = unsafe { FwpmSubLayerGetByKey0(self.handle, &key, &mut ptr) };
+        if rc != 0 {
+            return Err(map_error("FwpmSubLayerGetByKey0", rc));
+        }
+        if ptr.is_null() {
+            return Err(map_error("FwpmSubLayerGetByKey0", 0x8032_0007));
+        }
+        let info = unsafe {
+            let sub = &*ptr;
+            SublayerInfo {
+                key: sub.subLayerKey,
+                weight: sub.weight,
+                persistent: (sub.flags & FWPM_SUBLAYER_FLAG_PERSISTENT) != 0,
+            }
+        };
+        // SAFETY: ptr 来自 FwpmSubLayerGetByKey0。
+        unsafe {
+            free_wfp_memory(ptr as *mut c_void);
+        }
+        Ok(info)
+    }
+
+    /// 确保本程序子层存在；已存在时返回其真实持久化状态，不修改已有权重。
+    pub fn ensure_sublayer(&self, persistent: bool) -> WfpResult<SublayerInfo> {
+        if let Ok(info) = self.read_sublayer() {
+            return Ok(info);
+        }
+        if self.dynamic && persistent {
+            return Err(WfpError::DynamicSessionPersistentObject("sublayer"));
+        }
+
+        let name_wide = to_wide(SUBLAYER_DISPLAY_NAME);
+        let desc_wide = to_wide(SUBLAYER_DESCRIPTION);
+        let sublayer = FWPM_SUBLAYER0 {
+            subLayerKey: SUBLAYER_KEY,
+            displayData: FWPM_DISPLAY_DATA0 {
+                name: name_wide.as_ptr() as PWSTR,
+                description: desc_wide.as_ptr() as PWSTR,
+            },
+            flags: if persistent {
+                FWPM_SUBLAYER_FLAG_PERSISTENT
+            } else {
+                0
+            },
+            weight: SUBLAYER_WEIGHT,
+            ..Default::default()
+        };
+
+        let sd = protective_security_descriptor();
+        let sd_ptr = sd.as_ref().map(|s| s.as_ptr()).unwrap_or(null_mut());
+        // SAFETY: sublayer 及字符串缓冲区/安全描述符在调用期间有效。
+        let mut rc = unsafe { FwpmSubLayerAdd0(self.handle, &sublayer, sd_ptr) };
+        if rc != 0 && !sd_ptr.is_null() && rc != 0x8032_0009 {
+            rc = unsafe { FwpmSubLayerAdd0(self.handle, &sublayer, null_mut()) };
+        }
+        if rc == 0 || rc == 0x8032_0009 {
+            return self.read_sublayer();
+        }
+        Err(map_error("FwpmSubLayerAdd0", rc))
+    }
+
+    /// 删除本程序子层（不存在视为成功）。子层下仍有过滤器时会返回 InUse 类错误。
+    pub fn delete_sublayer(&self) -> WfpResult<()> {
+        let key = SUBLAYER_KEY;
+        // SAFETY: handle/key 有效。
+        let rc = unsafe { FwpmSubLayerDeleteByKey0(self.handle, &key) };
+        if rc == 0 || rc == 0x8032_0007 {
+            Ok(())
+        } else {
+            Err(map_error("FwpmSubLayerDeleteByKey0", rc))
+        }
+    }
+
+    fn ensure_persistent_allowed(&self, persistent: bool) -> WfpResult<()> {
+        if !persistent {
+            return Ok(());
+        }
+        if self.dynamic {
+            return Err(WfpError::DynamicSessionPersistentObject("filter"));
+        }
+        let sub = self
+            .read_sublayer()
+            .map_err(|_| WfpError::InvalidFilter("持久化过滤器要求先创建持久化子层".to_string()))?;
+        if !sub.persistent {
+            return Err(WfpError::InvalidFilter(
+                "持久化过滤器不能挂在非持久化子层上".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn run_in_transaction<T>(&self, op: impl FnOnce(&Self) -> WfpResult<T>) -> WfpResult<T> {
+        // SAFETY: handle 有效。
+        let rc = unsafe { FwpmTransactionBegin0(self.handle, 0) };
+        if rc != 0 {
+            return Err(map_error("FwpmTransactionBegin0", rc));
+        }
+        match op(self) {
+            Ok(value) => {
+                let rc = unsafe { FwpmTransactionCommit0(self.handle) };
+                if rc != 0 {
+                    unsafe {
+                        FwpmTransactionAbort0(self.handle);
+                    }
+                    return Err(map_error("FwpmTransactionCommit0", rc));
+                }
+                Ok(value)
+            }
+            Err(err) => {
+                unsafe {
+                    FwpmTransactionAbort0(self.handle);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// 添加一条过滤器（幂等：同一 key 的旧过滤器会先被删除；整个过程在一个事务内）。
+    pub fn add_filter(&self, spec: &FilterSpec) -> WfpResult<u64> {
+        self.validate_spec(spec)?;
+        self.run_in_transaction(|engine| {
+            let _ = engine.delete_filter_by_key(&spec.key)?;
+            engine.add_filter_raw(spec)
+        })
+    }
+
+    fn validate_spec(&self, spec: &FilterSpec) -> WfpResult<()> {
+        if spec.name.trim().is_empty() {
+            return Err(WfpError::InvalidFilter("显示名称不能为空".to_string()));
+        }
+        if let Some(path) = &spec.app_path {
+            if path.trim().is_empty() {
+                return Err(WfpError::InvalidFilter("程序路径不能为空".to_string()));
+            }
+        }
+        self.ensure_persistent_allowed(spec.persistent)
+    }
+
+    fn add_filter_raw(&self, spec: &FilterSpec) -> WfpResult<u64> {
+        let name_wide = to_wide(&spec.name);
+        let desc_wide = spec.description.as_ref().map(|d| to_wide(d));
+        let app_wide = spec.app_path.as_ref().map(|p| to_wide(p));
+
+        let mut weight_value: u64 = spec.weight;
+        let mut conditions: Vec<FWPM_FILTER_CONDITION0> = Vec::new();
+        let app_id_guard = if let Some(ref wide) = app_wide {
+            let mut app_id: *mut FWP_BYTE_BLOB = null_mut();
+            // SAFETY: wide 以 NUL 结尾；app_id 由 WFP 分配并由 AppIdGuard 释放。
+            let rc = unsafe { FwpmGetAppIdFromFileName0(wide.as_ptr(), &mut app_id) };
+            if rc != 0 || app_id.is_null() {
+                return Err(map_error(
+                    "FwpmGetAppIdFromFileName0",
+                    if rc == 0 { 0x8032_0002 } else { rc },
+                ));
+            }
+            let guard = AppIdGuard(app_id);
+            let cond = FWPM_FILTER_CONDITION0 {
+                fieldKey: FWPM_CONDITION_ALE_APP_ID,
+                matchType: FWP_MATCH_EQUAL,
+                conditionValue: FWP_CONDITION_VALUE0 {
+                    r#type: FWP_BYTE_BLOB_TYPE,
+                    Anonymous: FWP_CONDITION_VALUE0_0 { byteBlob: guard.0 },
+                },
+            };
+            conditions.push(cond);
+            Some(guard)
+        } else {
+            None
+        };
+
+        let action = FWPM_ACTION0 {
+            r#type: spec.action.to_wfp_type(),
+            ..Default::default()
+        };
+
+        let filter = FWPM_FILTER0 {
+            filterKey: spec.key,
+            displayData: FWPM_DISPLAY_DATA0 {
+                name: name_wide.as_ptr() as PWSTR,
+                description: desc_wide
+                    .as_ref()
+                    .map(|w| w.as_ptr() as PWSTR)
+                    .unwrap_or(null_mut()),
+            },
+            flags: if spec.persistent {
+                FWPM_FILTER_FLAG_PERSISTENT
+            } else {
+                0
+            },
+            layerKey: spec.layer_key,
+            subLayerKey: SUBLAYER_KEY,
+            weight: FWP_VALUE0 {
+                r#type: FWP_UINT64,
+                Anonymous: FWP_VALUE0_0 {
+                    uint64: &mut weight_value as *mut u64,
+                },
+            },
+            numFilterConditions: conditions.len() as u32,
+            filterCondition: if conditions.is_empty() {
+                null_mut()
+            } else {
+                conditions.as_mut_ptr()
+            },
+            action,
+            ..Default::default()
+        };
+
+        let sd = protective_security_descriptor();
+        let sd_ptr = sd.as_ref().map(|s| s.as_ptr()).unwrap_or(null_mut());
+        let mut filter_id: u64 = 0;
+        // SAFETY: 所有指针在调用期间有效。
+        let mut rc = unsafe { FwpmFilterAdd0(self.handle, &filter, sd_ptr, &mut filter_id) };
+        if rc != 0 && !sd_ptr.is_null() {
+            // 安全描述符被拒绝时退回系统默认 SD，保证功能可用。
+            rc = unsafe { FwpmFilterAdd0(self.handle, &filter, null_mut(), &mut filter_id) };
+        }
+        drop(app_id_guard);
+        if rc != 0 {
+            return Err(map_error("FwpmFilterAdd0", rc));
+        }
+        Ok(filter_id)
+    }
+
+    /// 按 key 删除过滤器；不存在返回 `Ok(false)`。
+    pub fn delete_filter_by_key(&self, key: &GUID) -> WfpResult<bool> {
+        // SAFETY: handle/key 有效。
+        let rc = unsafe { FwpmFilterDeleteByKey0(self.handle, key) };
+        if rc == 0 {
+            Ok(true)
+        } else if rc == 0x8032_0003 || rc == 0x8032_0008 {
+            Ok(false)
+        } else {
+            Err(map_error("FwpmFilterDeleteByKey0", rc))
+        }
+    }
+
+    /// 按 filterId 删除过滤器；不存在返回 `Ok(false)`。
+    pub fn delete_filter_by_id(&self, id: u64) -> WfpResult<bool> {
+        // SAFETY: handle 有效。
+        let rc = unsafe { FwpmFilterDeleteById0(self.handle, id) };
+        if rc == 0 {
+            Ok(true)
+        } else if rc == 0x8032_0003 || rc == 0x8032_0008 {
+            Ok(false)
+        } else {
+            Err(map_error("FwpmFilterDeleteById0", rc))
+        }
+    }
+
+    pub fn filter_exists(&self, key: &GUID) -> WfpResult<bool> {
+        let mut ptr: *mut FWPM_FILTER0 = null_mut();
+        // SAFETY: handle/key 有效；ptr 若分配则由 WFP 管理。
+        let rc = unsafe { FwpmFilterGetByKey0(self.handle, key, &mut ptr) };
+        if !ptr.is_null() {
+            unsafe {
+                free_wfp_memory(ptr as *mut c_void);
+            }
+        }
+        if rc == 0 {
+            Ok(true)
+        } else if rc == 0x8032_0003 || rc == 0x8032_0008 {
+            Ok(false)
+        } else {
+            Err(map_error("FwpmFilterGetByKey0", rc))
+        }
+    }
+
+    /// 枚举本程序子层下的全部过滤器。
+    pub fn list_our_filters(&self) -> WfpResult<Vec<FilterInfo>> {
+        let mut enum_handle: HANDLE = null_mut();
+        // SAFETY: NULL 模板枚举全部过滤器。
+        let rc = unsafe { FwpmFilterCreateEnumHandle0(self.handle, null(), &mut enum_handle) };
+        if rc != 0 {
+            return Err(map_error("FwpmFilterCreateEnumHandle0", rc));
+        }
+
+        let mut filters = Vec::new();
+        let result = loop {
+            let mut entries: *mut *mut FWPM_FILTER0 = null_mut();
+            let mut returned: u32 = 0;
+            // SAFETY: enum_handle 有效；entries 由 WFP 分配，处理后释放。
+            let rc = unsafe {
+                FwpmFilterEnum0(self.handle, enum_handle, 64, &mut entries, &mut returned)
+            };
+            if !entries.is_null() {
+                if rc == 0 {
+                    let slice = unsafe { std::slice::from_raw_parts(entries, returned as usize) };
+                    for &ptr in slice {
+                        if ptr.is_null() {
+                            continue;
+                        }
+                        let filter = unsafe { &*ptr };
+                        if !guid_eq(&filter.subLayerKey, &SUBLAYER_KEY) {
+                            continue;
+                        }
+                        let (name, description) = unsafe {
+                            (
+                                pcwstr_to_string(filter.displayData.name),
+                                pcwstr_to_string(filter.displayData.description),
+                            )
+                        };
+                        filters.push(FilterInfo {
+                            key: filter.filterKey,
+                            filter_id: filter.filterId,
+                            name,
+                            description,
+                            layer_key: filter.layerKey,
+                            action_type: filter.action.r#type,
+                            weight: fwp_weight(&filter.effectiveWeight),
+                            persistent: (filter.flags & FWPM_FILTER_FLAG_PERSISTENT) != 0,
+                        });
+                    }
+                }
+                unsafe {
+                    free_wfp_memory(entries as *mut c_void);
+                }
+            }
+            if rc != 0 {
+                break Err(map_error("FwpmFilterEnum0", rc));
+            }
+            if returned == 0 {
+                break Ok(());
+            }
+        };
+
+        // SAFETY: enum_handle 来自 FwpmFilterCreateEnumHandle0。
+        unsafe {
+            FwpmFilterDestroyEnumHandle0(self.handle, enum_handle);
+        }
+        result.map(|()| filters)
+    }
+
+    pub fn filters_with_prefix(&self, prefix: &str) -> WfpResult<Vec<FilterInfo>> {
+        let mut filters = self.list_our_filters()?;
+        filters.retain(|f| f.description.starts_with(prefix));
+        Ok(filters)
+    }
+
+    /// 删除本程序子层下描述字段以 `prefix` 开头的过滤器，返回实际删除条数。
+    pub fn remove_filters_with_prefix(&self, prefix: &str) -> WfpResult<usize> {
+        let mut removed = 0usize;
+        for filter in self.list_our_filters()? {
+            if filter.description.starts_with(prefix) && self.delete_filter_by_key(&filter.key)? {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// 删除本程序子层下的全部过滤器，返回实际删除条数。
+    pub fn delete_all_our_filters(&self) -> WfpResult<usize> {
+        let mut removed = 0usize;
+        for filter in self.list_our_filters()? {
+            if self.delete_filter_by_key(&filter.key)? {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// 添加程序级出站过滤器（V4 + V6 成对，事务保证原子性）。
+    /// 返回 `[v4_filter_id, v6_filter_id]`。
+    pub fn add_program_filter(
+        &self,
+        feature: &str,
+        program_path: &str,
+        action: FilterAction,
+        weight: u64,
+        persistent: bool,
+        detail: &str,
+    ) -> WfpResult<[u64; 2]> {
+        let specs =
+            program_filter_specs(feature, program_path, action, weight, persistent, detail)?;
+        if persistent {
+            self.ensure_persistent_allowed(true)?;
+        }
+
+        self.run_in_transaction(|engine| {
+            let mut ids = [0u64; 2];
+            for (index, spec) in specs.iter().enumerate() {
+                let _ = engine.delete_filter_by_key(&spec.key)?;
+                ids[index] = engine.add_filter_raw(spec)?;
+            }
+            Ok(ids)
+        })
+    }
+
+    /// 临时/普通程序阻断便捷入口：V4+V6、权重 `WEIGHT_BLOCK`。
+    pub fn add_program_block(
+        &self,
+        feature: &str,
+        program_path: &str,
+        persistent: bool,
+        detail: &str,
+    ) -> WfpResult<[u64; 2]> {
+        self.add_program_filter(
+            feature,
+            program_path,
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+            persistent,
+            detail,
+        )
+    }
+
+    /// 读取本程序子层的 SDDL（巡检/排障）。
+    pub fn read_sublayer_sddl(&self) -> WfpResult<String> {
+        self.read_security_sddl(true, &SUBLAYER_KEY)
+    }
+
+    /// 读取指定过滤器的 SDDL（巡检/排障）。
+    pub fn read_filter_sddl(&self, key: &GUID) -> WfpResult<String> {
+        self.read_security_sddl(false, key)
+    }
+
+    fn read_security_sddl(&self, sublayer: bool, key: &GUID) -> WfpResult<String> {
+        let mut owner: PSID = null_mut();
+        let mut group: PSID = null_mut();
+        let mut dacl: *mut ACL = null_mut();
+        let mut sacl: *mut ACL = null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        // SAFETY: handle/key 有效，输出指针由 WFP 分配。
+        let rc = unsafe {
+            if sublayer {
+                FwpmSubLayerGetSecurityInfoByKey0(
+                    self.handle,
+                    key,
+                    info,
+                    &mut owner,
+                    &mut group,
+                    &mut dacl,
+                    &mut sacl,
+                    &mut sd,
+                )
+            } else {
+                FwpmFilterGetSecurityInfoByKey0(
+                    self.handle,
+                    key,
+                    info,
+                    &mut owner,
+                    &mut group,
+                    &mut dacl,
+                    &mut sacl,
+                    &mut sd,
+                )
+            }
+        };
+        if rc != 0 {
+            return Err(map_error("FwpmGetSecurityInfoByKey0", rc));
+        }
+        let sddl = convert_sd_to_sddl(sd);
+        free_wfp_security_descriptor(sd);
+        sddl.ok_or_else(|| WfpError::Api {
+            op: "ConvertSecurityDescriptorToStringSecurityDescriptorW",
+            code: 0,
+            message: "无法将安全描述符转换为 SDDL".to_string(),
+        })
+    }
+}
+
+fn program_filter_specs(
+    feature: &str,
+    program_path: &str,
+    action: FilterAction,
+    weight: u64,
+    persistent: bool,
+    detail: &str,
+) -> WfpResult<Vec<FilterSpec>> {
+    if feature.trim().is_empty() {
+        return Err(WfpError::InvalidFilter("特性名不能为空".to_string()));
+    }
+    let full_path = validate_program_path(program_path, action == FilterAction::Block)?;
+
+    let name = display_name(feature);
+    let payload = if detail.trim().is_empty() {
+        full_path.clone()
+    } else {
+        format!("{detail}|{full_path}")
+    };
+    let description = filter_description(feature, &payload);
+
+    let specs = OUTBOUND_LAYERS
+        .iter()
+        .map(|layer| {
+            let seed = format!("{feature}|{}|{}", full_path, format_guid(layer));
+            let key = build_filter_key(&seed);
+            FilterSpec::new(key, name.clone(), *layer, action, weight)
+                .with_description(description.clone())
+                .with_app_path(full_path.clone())
+                .with_persistent(persistent)
+        })
+        .collect();
+    Ok(specs)
+}
+
+fn fwp_weight(value: &FWP_VALUE0) -> u64 {
+    // SAFETY: 仅在 type 指示有效时读取对应 union 字段。
+    unsafe {
+        match value.r#type {
+            FWP_UINT64 => {
+                if value.Anonymous.uint64.is_null() {
+                    0
+                } else {
+                    *value.Anonymous.uint64
+                }
+            }
+            FWP_UINT32 => value.Anonymous.uint32 as u64,
+            _ => 0,
+        }
+    }
+}
+
+impl Drop for WfpEngine {
+    fn drop(&mut self) {
+        // SAFETY: handle 来自 FwpmEngineOpen0，仅此处关闭。
+        unsafe {
+            FwpmEngineClose0(self.handle);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::guid::WEIGHT_ALLOW;
+
+    #[test]
+    fn filter_spec_builder_sets_fields() {
+        let key = build_filter_key("spec");
+        let spec = FilterSpec::new(
+            key,
+            "AppGuard_Test",
+            FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+        )
+        .with_description("AppGuard|1|Test|x")
+        .with_app_path(r"C:\Tools\a.exe")
+        .with_persistent(true);
+        assert_eq!(spec.name, "AppGuard_Test");
+        assert_eq!(spec.action.to_wfp_type(), FWP_ACTION_BLOCK);
+        assert_eq!(spec.action.token(), "Block");
+        assert_eq!(FilterAction::Permit.token(), "Allow");
+        assert_eq!(FilterAction::Permit.to_wfp_type(), FWP_ACTION_PERMIT);
+        assert!(spec.persistent);
+        assert_eq!(spec.description.as_deref(), Some("AppGuard|1|Test|x"));
+        assert_eq!(spec.app_path.as_deref(), Some(r"C:\Tools\a.exe"));
+    }
+
+    #[test]
+    fn open_and_sublayer_fail_cleanly_without_admin() {
+        // 非管理员环境下：打开引擎可能成功，但写入/枚举操作应返回 AccessDenied 而不是 panic。
+        match WfpEngine::open(false) {
+            Err(err) => {
+                assert!(err.is_access_denied(), "unexpected error: {err}");
+            }
+            Ok(engine) => match engine.ensure_sublayer(false) {
+                Ok(info) => {
+                    assert!(guid_eq(&info.key, &SUBLAYER_KEY));
+                    assert_eq!(info.weight, SUBLAYER_WEIGHT);
+                    match engine.list_our_filters() {
+                        Ok(_) => {}
+                        Err(err) => assert!(
+                            err.is_access_denied(),
+                            "unexpected list filters error: {err}"
+                        ),
+                    }
+                }
+                Err(err) => {
+                    assert!(
+                        err.is_access_denied(),
+                        "unexpected ensure sublayer error: {err}"
+                    );
+                }
+            },
+        }
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wag-wfp-spec-{tag}-{}-{}",
+            std::process::id(),
+            crate::guid::format_guid(&build_filter_key(tag))
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn program_filter_specs_pair_v4_v6_and_encode_description() {
+        let dir = temp_dir("pair");
+        let exe = dir.join("Tool.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let raw = exe.to_str().unwrap().to_string();
+        let full_path = validate_program_path(&raw, true).unwrap();
+
+        let specs = program_filter_specs(
+            "Block",
+            &raw,
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+            true,
+            "detail",
+        )
+        .unwrap();
+        assert_eq!(specs.len(), 2);
+        assert!(guid_eq(&specs[0].layer_key, &OUTBOUND_LAYERS[0]));
+        assert!(guid_eq(&specs[1].layer_key, &OUTBOUND_LAYERS[1]));
+        assert!(!guid_eq(&specs[0].key, &specs[1].key));
+        for spec in &specs {
+            assert_eq!(spec.name, "AppGuard_Block");
+            assert_eq!(
+                spec.description.as_deref(),
+                Some(format!("AppGuard|1|Block|detail|{full_path}").as_str())
+            );
+            assert_eq!(spec.app_path.as_deref(), Some(full_path.as_str()));
+            assert_eq!(spec.action, FilterAction::Block);
+            assert_eq!(spec.weight, WEIGHT_BLOCK);
+            assert!(spec.persistent);
+        }
+
+        // 相同输入生成确定性 key；空 detail 时 payload 只有路径
+        let again = program_filter_specs(
+            "Block",
+            &raw,
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+            true,
+            "detail",
+        )
+        .unwrap();
+        assert!(guid_eq(&specs[0].key, &again[0].key));
+        let plain = program_filter_specs(
+            "Allow",
+            &raw,
+            FilterAction::Permit,
+            WEIGHT_ALLOW,
+            false,
+            "  ",
+        )
+        .unwrap();
+        assert_eq!(plain.len(), 2);
+        assert_eq!(
+            plain[0].description.as_deref(),
+            Some(format!("AppGuard|1|Allow|{full_path}").as_str())
+        );
+        assert!(!plain[0].persistent);
+        assert_eq!(plain[0].action, FilterAction::Permit);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn program_filter_specs_reject_invalid_inputs() {
+        let dir = temp_dir("invalid");
+        let exe = dir.join("Tool.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let raw = exe.to_str().unwrap().to_string();
+
+        assert!(matches!(
+            program_filter_specs("  ", &raw, FilterAction::Block, WEIGHT_BLOCK, false, ""),
+            Err(WfpError::InvalidFilter(_))
+        ));
+        assert!(matches!(
+            program_filter_specs(
+                "Block",
+                dir.join("missing.exe").to_str().unwrap(),
+                FilterAction::Block,
+                WEIGHT_BLOCK,
+                false,
+                ""
+            ),
+            Err(WfpError::InvalidProgramPath(_))
+        ));
+
+        let lsass = dir.join("lsass.exe");
+        std::fs::write(&lsass, b"MZ").unwrap();
+        let lsass_raw = lsass.to_str().unwrap();
+        assert!(matches!(
+            program_filter_specs(
+                "Block",
+                lsass_raw,
+                FilterAction::Block,
+                WEIGHT_BLOCK,
+                false,
+                ""
+            ),
+            Err(WfpError::ProtectedProcess(_))
+        ));
+        // 允许规则仍可为受保护进程生成规格
+        assert!(program_filter_specs(
+            "Allow",
+            lsass_raw,
+            FilterAction::Permit,
+            WEIGHT_ALLOW,
+            false,
+            ""
+        )
+        .is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dynamic_session_rejects_persistent_filter_before_writing() {
+        let engine = match WfpEngine::open(true) {
+            Ok(engine) => engine,
+            Err(err) if err.is_access_denied() => return,
+            Err(err) => panic!("unexpected open error: {err}"),
+        };
+        let blank = FilterSpec::new(
+            build_filter_key("blank-name"),
+            "   ",
+            FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+        );
+        assert!(matches!(
+            engine.add_filter(&blank),
+            Err(WfpError::InvalidFilter(_))
+        ));
+
+        let persistent = FilterSpec::new(
+            build_filter_key("dynamic-persistent"),
+            "Valid_Name",
+            FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+        )
+        .with_persistent(true);
+        assert!(matches!(
+            engine.add_filter(&persistent),
+            Err(WfpError::DynamicSessionPersistentObject("filter"))
+        ));
+    }
+}
