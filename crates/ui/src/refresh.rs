@@ -6,6 +6,9 @@ pub enum RefreshTask {
     ServiceStatus,
     Connections,
     Rules,
+    Audit,
+    Dns,
+    ConfigIntegrity,
 }
 
 impl RefreshTask {
@@ -14,6 +17,9 @@ impl RefreshTask {
             RefreshTask::ServiceStatus => 1500,
             RefreshTask::Connections => 1000,
             RefreshTask::Rules => 2000,
+            RefreshTask::Audit => 1500,
+            RefreshTask::Dns => 2000,
+            RefreshTask::ConfigIntegrity => 3000,
         }
     }
 }
@@ -155,5 +161,35 @@ mod tests {
         assert!(!scheduler.should_start(RefreshTask::ServiceStatus, 5000));
         scheduler.set_auto_refresh(true);
         assert!(scheduler.should_start(RefreshTask::ServiceStatus, 1600));
+    }
+
+    #[test]
+    fn p2_tasks_have_expected_intervals_and_throttle() {
+        assert_eq!(RefreshTask::ServiceStatus.interval_ms(), 1500);
+        assert_eq!(RefreshTask::Connections.interval_ms(), 1000);
+        assert_eq!(RefreshTask::Rules.interval_ms(), 2000);
+        assert_eq!(RefreshTask::Audit.interval_ms(), 1500);
+        assert_eq!(RefreshTask::Dns.interval_ms(), 2000);
+        assert_eq!(RefreshTask::ConfigIntegrity.interval_ms(), 3000);
+
+        let p2 = [
+            RefreshTask::Audit,
+            RefreshTask::Dns,
+            RefreshTask::ConfigIntegrity,
+        ];
+        let mut scheduler = UiRefreshScheduler::new(true);
+        for task in p2 {
+            assert!(scheduler.try_start(task, 0));
+        }
+        for task in p2 {
+            assert!(scheduler.is_in_flight(task));
+            scheduler.mark_finished(task);
+        }
+        for task in p2 {
+            assert!(!scheduler.try_start(task, task.interval_ms() - 1));
+        }
+        for task in p2 {
+            assert!(scheduler.try_start(task, task.interval_ms()));
+        }
     }
 }

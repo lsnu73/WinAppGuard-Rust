@@ -60,3 +60,11 @@
 | `crates/ui/src/autostart.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | HKCU Run 开机自启 |
 | `crates/ui/src/tray.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | 系统托盘图标与菜单 |
 | `crates/wfp/src/strict.rs` | [WFP过滤封装](features/WFP过滤封装/README.md) | 规则管理与严格模式 | 严格模式动态 WFP 会话 |
+| `crates/contracts/src/records.rs` | [控制面协议](features/控制面协议/README.md) | 审计与DNS记录、本机配置完整性 | 审计/DNS/配置完整性 IPC DTO |
+| `crates/history/src/lib.rs` | [审计与DNS记录](features/审计与DNS记录/README.md) | — | SQLite 审计/DNS 历史仓储 |
+| `crates/configguard/src/lib.rs` | [本机配置完整性](features/本机配置完整性/README.md) | — | 只读配置采集与基线分析 |
+| `crates/corelib/src/dnscache.rs` | [审计与DNS记录](features/审计与DNS记录/README.md) | — | DNS 客户端缓存读取与域名推测来源 |
+| `crates/corelib/src/dns_etw.rs` | [审计与DNS记录](features/审计与DNS记录/README.md) | — | DNS Client ETW 实时会话与多订阅者 |
+| `crates/svc/src/records.rs` | [审计与DNS记录](features/审计与DNS记录/README.md) | 服务运行时 | 审计三源、DNS 服务与设置存储 |
+| `crates/svc/src/config_integrity.rs` | [本机配置完整性](features/本机配置完整性/README.md) | 服务运行时 | 配置完整性状态/事件服务 |
+| `crates/wfp/src/block_events.rs` | [WFP过滤封装](features/WFP过滤封装/README.md) | 审计与DNS记录 | WFP CLASSIFY_DROP 事件订阅 |

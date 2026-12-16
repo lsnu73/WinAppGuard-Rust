@@ -60,7 +60,7 @@ cargo run -p ui -- --check      # 无窗口检查路径、字体、服务连通�
 
 影响：`--selftest` 只写系统临时目录并自动删除；`--check` 读取服务管道与 TCP 表但不建窗口。控制台模式 `./target/debug/svc.exe --console` 会占用默认管道并写服务数据目录，Ctrl+C 退出。
 
-预期：非管理员身份下 `wfp` 模块可能显示 `failed` 或 `running`，`storage`、`rules` 与 `control-plane` 必须为 `running`；`ui --check` 输出 `UI CHECK OK`。
+预期：非管理员身份下 `wfp` 模块可能显示 `failed` 或 `running`，`storage`、`rules`、`audit`、`dns`、`config-integrity` 与 `control-plane` 必须为 `running`；`ui --check` 输出 `UI CHECK OK`。
 
 #### 发布环境
 
@@ -77,11 +77,11 @@ cargo run -p ui -- --check      # 无窗口检查路径、字体、服务连通�
 
 ### 测试
 
-覆盖协议/核心库/规则领域单元测试、服务运行时与真实命名管道集成测试、CLI 测试、UI 模型测试，以及默认忽略的 4 个管理员 WFP 集成测试（持久程序规则、动态会话、IP 规则、严格模式会话）。
+覆盖协议/核心库/规则领域/历史数据库/配置完整性单元测试、服务运行时与真实命名管道集成测试、CLI 测试、UI 模型测试，以及默认忽略的 5 个管理员 WFP 集成测试（持久程序规则、动态会话、IP 规则、严格模式会话、拦截事件订阅）。
 
 ```bash
 cargo test --workspace  # 运行全部可在普通权限下自动执行的测试
-cargo test -p wfp --test admin_wfp -- --ignored --nocapture  # 管理员 PowerShell：真实 WFP 持久/动态/IP/严格模式测试
+cargo test -p wfp --test admin_wfp -- --ignored --nocapture  # 管理员 PowerShell：真实 WFP 持久/动态/IP/严格模式/事件订阅测试
 ```
 
 影响：普通测试只在临时目录创建测试文件并清理，会短暂创建测试命名管道；管理员 WFP 测试会创建唯一前缀过滤器并在测试结束清理，仍建议只在验收机执行。
@@ -137,7 +137,7 @@ cargo clean  # 删除 target/ 构建缓存
 ## 调试
 
 - 断点：在 `crates/svc/src/control_plane.rs`、`crates/svc/src/rules.rs`、`crates/svc/src/runtime.rs`、`crates/wfp/src/engine.rs`、`crates/wfp/src/strict.rs`、`crates/corelib/src/tcp.rs` 等入口下断点，以调试器启动 `target/debug/svc.exe --console` 或 `target/debug/ui.exe`；服务自检可用 `--selftest` 避开 SCM。
-- 日志位置：`%ProgramData%\WinAppGuard\logs\service-YYYYMMDD.log`；测试与自检日志位于各自临时目录。
+- 日志位置：`%ProgramData%\WinAppGuard\logs\service-YYYYMMDD.log`；历史库 `%ProgramData%\WinAppGuard\winappguard.db`；配置完整性状态与事件在 `%ProgramData%\WinAppGuard\config\`；测试与自检日志位于各自临时目录。
 - 日志级别开关：空 —— 当前 `FileLog` 固定写 `INFO`/`WARN`/`ERROR`，没有环境变量级开关。
 
 ## 环境问题排查
@@ -151,6 +151,8 @@ cargo clean  # 删除 target/ 构建缓存
 | `cargo test` 报 `cannot find write in core` 等派生宏错误 | 某个 crate 被命名为 `core`，遮蔽 Rust sysroot `core` | 保持 crate 名 `corelib`，参见坑点文档 |
 | 规则页点击添加/删除后弹出 UAC 或提示找不到提权助手 | 写命令需要管理员权限，界面会拉起同目录 `svc.exe --elevated-ipc` 代发请求 | 确认 `svc.exe` 与 `ui.exe` 在同一目录、服务在线，并在 UAC 对话框允许；取消会返回失败 |
 | 关闭界面后窗口消失但进程仍在托盘 | 关闭按钮默认收进托盘，真正退出走托盘菜单「退出」 | 托盘右键选择「退出」；规则仍由服务继续执行 |
+| DNS 页 `collecting=false` 或 `StartTraceW 失败` | 非管理员/系统禁用 ETW 时 DNS Client 实时会话启动失败 | 以管理员或 LocalSystem 运行服务；审计连接轮询与其它功能仍继续工作，查看服务日志确认错误原因 |
+| 历史库损坏被改名为 `winappguard.db.corrupt-*` | `HistoryDb::open` 检测到非 SQLite 文件并保留原文件重建 | 可人工检查 `.corrupt-*` 后删除；不要覆盖正在运行服务的数据库文件 |
 
 ## 已知环境坑
 

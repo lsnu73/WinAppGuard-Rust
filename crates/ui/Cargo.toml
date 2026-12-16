@@ -12,6 +12,7 @@ egui_extras.workspace = true
 tray-icon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+chrono.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

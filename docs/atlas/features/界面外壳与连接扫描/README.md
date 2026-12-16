@@ -18,6 +18,7 @@
 - 刷新线程：`spawn_status_request` 在 `ui-status` 线程调用 `PipeClient::new().status(800ms)`；`spawn_rules_request` 在 `ui-rules` 线程发送 `rules.list` 解析 `RulesView`；`spawn_connections_scan` 把 `ProcessPathCache` 与签名缓存移入 `ui-conn-scan` 线程调用 `scan_tcp_connections_with_cache`，对唯一进程路径调用 `corelib::verify_authenticode` 并计时回传；后台结果到达后由 `mark_finished` 结束在途状态。
 - 连接页：`connections_page` 渲染连接总数、搜索、隐藏回环/监听/已结束、按程序汇总、排序与行操作；`crates/ui/src/p1.rs:filtered_connections` 完成筛选与排序，`summarize_connections` 按程序路径或 PID 聚合；表格显示规则状态（`rule_state_for`）、签名状态（`verify_authenticode` 结果）和阻止/解除/加白按钮，操作经 `elevation::send_command` 进入提权写路径。
 - 规则页：`blocklist_page` 与 `whitelist_page` 通过 `rule_add_form` 添加程序/IP/文件夹规则，选择分组与 4 种到期方式，支持分组筛选、设置分组、删除本组、两次确认清空、本地文件导入导出；白名单页还提供严格模式开关、刷新与 30 分钟/2 小时临时锁网按钮。
+- 记录与防护页：`logs_page` 查询 `query.audit`，支持审计启用/域名推测/保留期设置、类型筛选、搜索、分页与带确认清空；`dns_page` 查询 `query.dns`，支持 DNS 保留期、搜索、分页与清空；`protection_page` 查询 `query.config-integrity`，展示基线状态、配置项与变化事件，并提供重新采基线与带确认清空事件；三页的写操作均经 `PendingAction`/提权路径。
 - 设置页：`settings_page` 提供语言与主题单选，变更时调用 `theme::apply` 并 `save_settings` 以 schema 1 写入设置文件；同时展示数据目录路径与关于信息。
 - 连接扫描：`crates/corelib/src/tcp.rs:scan_tcp_connections_with_cache` 分别查询 IPv4/IPv6 `GetExtendedTcpTable`，`port_from_raw` 按网络字节序取低 16 位端口，`ProcessPathCache::resolve` 用 `OpenProcess` + `QueryFullProcessImageNameW` 解析进程路径，解析失败不写入缓存；结果按进程名、PID、地址排序。
 - 自检入口：`ui.exe --check` → `crates/ui/src/main.rs:run_check` 打印数据目录与字体路径，探测默认服务管道 500ms，扫描 TCP 连接，全部成功时输出 `UI CHECK OK` 并返回 0，扫描失败返回 1。
@@ -48,7 +49,7 @@
 
 ## 5. 对外接口
 
-- UI：egui 桌面窗口，连接页、黑名单页、严格白名单页与设置页可用，防护/流量/记录/DNS/IDS 仍为占位；托盘菜单提供显示主界面与退出。
+- UI：egui 桌面窗口，连接页、黑名单页、严格白名单页、记录页、DNS 页、防护配置完整性页与设置页可用；流量与 IDS 仍为占位；托盘菜单提供显示主界面与退出。
 - CLI：`ui.exe --check` 无窗口自检、`--autostart` 登录自启收进托盘、`--version`、`--help`；无参数启动图形界面。
 - IPC：通过 `contracts::PipeClient` 调用控制面 `status`、`rules.list`、`rules.export` 与 `write.*` 命令，协议见 [控制面协议](../控制面协议/README.md) 与 [规则管理与严格模式](../规则管理与严格模式/README.md)。
 
@@ -60,7 +61,7 @@
 
 ## 7. 已知限制与注意事项
 
-- P1 完成后防护、流量、记录、DNS、IDS 页面仍为占位文案；托盘图标构建失败时界面仍可正常使用但没有托盘入口。
+- 流量与 IDS 页面仍为占位文案；托盘图标构建失败时界面仍可正常使用但没有托盘入口。
 - 连接页是本机主动扫描，不与服务共享连接快照；签名校验按唯一进程路径缓存，首次扫描可能因 WinVerifyTrust 略微变慢。
 - GUI 没有像素级自动化测试，当前由模型单测、调度器单测与 `ui.exe --check` 覆盖；完整交互需手动验证。
 - 字体路径固定为 Windows 系统目录，非中文系统可能找不到候选字体，界面回退默认字体。
@@ -69,12 +70,14 @@
 ## 8. 业务规则
 
 - [INV-007](../../invariants.md) —— 界面设置文件沿用原子写与损坏备份策略，不静默覆盖损坏文件。
-- [INV-008](../../invariants.md) —— 写规则与严格模式命令必须经提权路径，未提权请求被服务拒绝。
+- [INV-008](../../invariants.md) —— 写规则、严格模式、审计、DNS 与配置完整性命令必须经提权路径，未提权请求被服务拒绝。
+- [INV-011](../../invariants.md) —— 界面查询审计/DNS 必须走 IPC，不直接打开 SQLite。
 
 ## 9. 设计理由
 
 - [连接页本地扫描与统一刷新调度](../../decisions/连接页本地扫描与统一刷新调度.md) —— 连接数据留在界面本地扫描，刷新统一由调度器按任务节流与去重。
 - [提权写命令通过 UAC 助手复用同一管道协议](../../decisions/提权写命令通过UAC助手复用同一管道协议.md) —— 界面写操作经 UAC 助手复用控制面协议。
+- [历史数据库统一服务端写入](../../decisions/历史数据库统一服务端写入.md) —— 记录页与 DNS 页不直接访问数据库文件。
 
 ## 10. 已知坑点
 

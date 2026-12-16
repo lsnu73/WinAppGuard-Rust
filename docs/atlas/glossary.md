@@ -23,3 +23,8 @@
 | 临时锁网 | 「定时严格模式」「lockdown」 | `crates/svc/src/rules.rs:RuleManager::lockdown` | 复用严格模式会话并按到期时间自动撤销的定时断网 | 手动严格模式 |
 | 提权助手 | 「UAC helper」「elevated-ipc」 | `crates/svc/src/elevated_ipc.rs:run_elevated_ipc` | 界面经 UAC 拉起的 `svc.exe --elevated-ipc` 进程，代发单个写请求 | 服务本体 |
 | 连接页汇总 | 「按程序汇总」 | `crates/ui/src/p1.rs:summarize_connections` | 按程序路径或 PID 聚合连接数与远端端点的视图模型 | 原始连接行列表 |
+
+| 历史数据库 | 「记录库」「winappguard.db」 | `crates/history/src/lib.rs:HistoryDb` | 服务端唯一读写的 SQLite 库，存审计与 DNS 历史 | 界面本地设置 |
+| 域名推测 | 「域名猜测」「DNS缓存推测」 | `crates/svc/src/records.rs:DomainIndex` | 用系统 DNS 缓存按 IP 与 TTL 推测连接域名的索引 | DNS ETW 查询记录 |
+| DNS ETW | 「DNS采集会话」「DnsEtwMonitor」 | `crates/corelib/src/dns_etw.rs:DnsEtwMonitor` | 订阅 Microsoft-Windows-DNS-Client 完成事件的实时会话与多订阅者机制 | 审计 DNS 缓存读取 |
+| 本机配置完整性 | 「配置基线」「配置篡改监控」 | `crates/configguard/src/lib.rs:ConfigAnalyzer` | 只读采集 hosts/代理/DNS/策略并与基线比较告警的监控 | 自动配置回滚 |
