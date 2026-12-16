@@ -2,6 +2,7 @@ mod app;
 mod autostart;
 mod elevation;
 mod i18n;
+mod new_programs;
 mod p1;
 mod refresh;
 mod theme;

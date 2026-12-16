@@ -23,7 +23,7 @@
 - 不修改原 C# 项目 `C:\Users\wang\Coding\github\winappguard`，Rust 工程独立演进。
 - 不使用内核驱动或网络过滤驱动，所有拦截依赖 WFP 用户态 API。
 - 受保护进程只禁止被阻止，不禁止被放行。
-- P3 已实现 SQLite 记录层、审计与 DNS、本机配置完整性和 Npcap 流量统计；之后不实现 Suricata、受保护模式密钥生命周期和安装器。
+- P3–P6 已实现 SQLite 记录层、审计与 DNS、本机配置完整性、Npcap 流量统计、新程序联网提醒、反扫描与局域网安全；之后不实现 Suricata、受保护模式密钥生命周期和安装器。
 
 ## 核心术语
 
@@ -31,6 +31,7 @@
 - **子层**：WFP 中本程序固定 GUID 的过滤器分组，所有本程序过滤器挂在其下。
 - **模块宿主**：服务内按 order 启停、失败隔离并有限重启模块的运行时。
 - **单实例**：基于 `Local\` 命名互斥体的进程互斥约束。
+- **安全视图 / 反扫描 / 局域网安全**：分别对应控制面安全类 DTO、SYN 扫描阈值检测服务与二层/邻居/名称解析检测服务。
 
 完整词条与代码锚点见 [glossary.md](glossary.md)。
 
@@ -59,6 +60,9 @@
 | 改审计、DNS 记录、保留期或历史数据库 | [features/审计与DNS记录/README.md](features/审计与DNS记录/README.md) |
 | 改本机配置完整性、hosts/代理/DNS 基线告警 | [features/本机配置完整性/README.md](features/本机配置完整性/README.md) |
 | 改流量统计、Npcap 抓包、速率曲线或流量归属 | [features/流量统计/README.md](features/流量统计/README.md) |
+| 改新程序首次联网记录、提醒队列或临时阻止 | [features/新程序联网提醒/README.md](features/新程序联网提醒/README.md) |
+| 改反扫描检测、入站临时封禁或 SYN 阈值 | [features/反扫描/README.md](features/反扫描/README.md) |
+| 改 ARP/DHCP、IPv6、DNS 安全、名称解析或局域网设备表 | [features/局域网安全/README.md](features/局域网安全/README.md) |
 | 查系统资源占用与卸载残留 | [system-resources.md](system-resources.md) |
 | 查必须遵守的硬约束 | [invariants.md](invariants.md) |
 | 改模块前判断会牵连谁 | [map.md](map.md) |

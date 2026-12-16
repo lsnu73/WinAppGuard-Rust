@@ -1,6 +1,9 @@
 use crate::autostart;
 use crate::elevation;
 use crate::i18n::{Lang, Text};
+use crate::new_programs::{
+    connection_paths, filtered_new_programs, NewProgramRecord, NewProgramStore, ToastThrottle,
+};
 use crate::p1::{
     expiry_display, filtered_connections, rule_state_for, summarize_connections, ConnectionFilter,
     RuleState, SortColumn,
@@ -10,17 +13,23 @@ use crate::theme;
 use crate::tray::{TrayAction, TrayHandle};
 use chrono::{Local, TimeZone};
 use contracts::commands::{
-    AUDIT_CLEAR, AUDIT_CONFIGURE, CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, CLEAR_TRAFFIC,
-    CONFIGURE_TRAFFIC, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_TRAFFIC,
-    REBASELINE_CONFIG_INTEGRITY, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM,
+    AUDIT_CLEAR, AUDIT_CONFIGURE, BLOCK_IPV6, BLOCK_LAN_DHCP, CLEAR_ANTISCAN,
+    CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, CLEAR_DNS_SECURITY, CLEAR_IPV6_SECURITY, CLEAR_LAN,
+    CLEAR_NAME_RESOLUTION, CLEAR_TRAFFIC, CONFIGURE_ANTISCAN, CONFIGURE_LAN, CONFIGURE_TRAFFIC,
+    GUARD_NEW_PROGRAM_BLOCK, GUARD_NEW_PROGRAM_RELEASE, QUERY_ANTISCAN, QUERY_AUDIT,
+    QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_DNS_SECURITY, QUERY_IPV6_SECURITY, QUERY_LAN,
+    QUERY_NAME_RESOLUTION, QUERY_TRAFFIC, REBASELINE_CONFIG_INTEGRITY, RELEASE_ANTISCAN_BLOCK,
+    RESET_IPV6_BASELINE, RESET_LAN_BASELINE, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM,
     RULES_CLEAR_ALL, RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE,
     RULES_DELETE_FOR_GROUP, RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT, RULES_LIST,
-    RULES_SET_GROUP, STRICT_DISABLE, STRICT_ENABLE, STRICT_LOCKDOWN, STRICT_REFRESH,
+    RULES_SET_GROUP, SCAN_LAN, STOP_LAN_SCAN, STRICT_DISABLE, STRICT_ENABLE, STRICT_LOCKDOWN,
+    STRICT_REFRESH, TRUST_IPV6, TRUST_LAN, UNTRUST_LAN,
 };
 use contracts::{
-    AuditQueryResult, ConfigIntegrityView, DnsQueryResult, ModuleState, PipeClient, RuleDto,
-    RuleExportResult, RulesView, ServiceRequest, StatusPayload, TrafficProgramDto,
-    TrafficSeriesDto, TrafficView, PROTOCOL_VERSION,
+    AntiScanBlockDto, AntiScanView, AuditQueryResult, ConfigIntegrityView, DnsQueryResult,
+    LanBlockDto, LanEventDto, LanView, ModuleState, PipeClient, RuleDto, RuleExportResult,
+    RulesView, SecurityView, ServiceRequest, StatusPayload, TrafficProgramDto, TrafficSeriesDto,
+    TrafficView, PROTOCOL_VERSION,
 };
 use corelib::{
     verify_authenticode, AppPaths, JsonStateFile, ProcessPathCache, SignatureStatus, TcpConnection,
@@ -29,7 +38,7 @@ use eframe::egui;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -41,6 +50,11 @@ const AUDIT_PAGE_SIZE: u32 = 100;
 const DNS_PAGE_SIZE: u32 = 500;
 const RETENTION_VALUES: [i64; 5] = [0, 1, 3, 7, 30];
 const AUDIT_KINDS: [&str; 3] = ["", "connect", "blocked"];
+const ANTISCAN_TTL_OPTIONS: [u32; 4] = [5, 10, 30, 60];
+const ANTISCAN_SENSITIVITIES: [&str; 2] = ["standard", "conservative"];
+const LAN_RETENTION_DAYS: [u32; 4] = [1, 3, 7, 30];
+const LAN_BLOCK_CATEGORIES: [&str; 5] = ["dhcp", "arp", "ipv6", "dns", "name"];
+const NEW_PROGRAM_SAVE_INTERVAL_MS: u64 = 30_000;
 const TRAFFIC_IN_COLOR: egui::Color32 = egui::Color32::from_rgb(0x3b, 0x82, 0xf6);
 const TRAFFIC_OUT_COLOR: egui::Color32 = egui::Color32::from_rgb(0xd9, 0x7a, 0x1f);
 const TRAFFIC_WARN_COLOR: egui::Color32 = egui::Color32::from_rgb(0xd9, 0x3c, 0x3c);
@@ -52,6 +66,7 @@ enum UiPage {
     Connections,
     Traffic,
     Protection,
+    NewPrograms,
     Blocklist,
     StrictWhitelist,
     Logs,
@@ -61,10 +76,11 @@ enum UiPage {
 }
 
 impl UiPage {
-    const ALL: [UiPage; 9] = [
+    const ALL: [UiPage; 10] = [
         UiPage::Connections,
         UiPage::Traffic,
         UiPage::Protection,
+        UiPage::NewPrograms,
         UiPage::Blocklist,
         UiPage::StrictWhitelist,
         UiPage::Logs,
@@ -74,17 +90,72 @@ impl UiPage {
     ];
 
     fn title(self, lang: Lang) -> &'static str {
-        lang.text(match self {
-            UiPage::Connections => Text::NavConnections,
-            UiPage::Traffic => Text::NavTraffic,
-            UiPage::Protection => Text::NavProtection,
-            UiPage::Blocklist => Text::NavBlocklist,
-            UiPage::StrictWhitelist => Text::NavStrictWhitelist,
-            UiPage::Logs => Text::NavLogs,
-            UiPage::Dns => Text::NavDns,
-            UiPage::Ids => Text::NavIds,
-            UiPage::Settings => Text::NavSettings,
-        })
+        match self {
+            UiPage::NewPrograms => lang.pick("新程序联网提醒", "New Program Alerts"),
+            other => lang.text(match other {
+                UiPage::Connections => Text::NavConnections,
+                UiPage::Traffic => Text::NavTraffic,
+                UiPage::Protection => Text::NavProtection,
+                UiPage::Blocklist => Text::NavBlocklist,
+                UiPage::StrictWhitelist => Text::NavStrictWhitelist,
+                UiPage::Logs => Text::NavLogs,
+                UiPage::Dns => Text::NavDns,
+                UiPage::Ids => Text::NavIds,
+                UiPage::Settings => Text::NavSettings,
+                UiPage::NewPrograms => unreachable!(),
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum ProtectionTab {
+    #[default]
+    ConfigIntegrity,
+    AntiScan,
+    Lan,
+}
+
+impl ProtectionTab {
+    const ALL: [ProtectionTab; 3] = [
+        ProtectionTab::ConfigIntegrity,
+        ProtectionTab::AntiScan,
+        ProtectionTab::Lan,
+    ];
+
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            ProtectionTab::ConfigIntegrity => lang.pick("本机配置完整性", "Config integrity"),
+            ProtectionTab::AntiScan => lang.pick("反扫描", "Anti-scan"),
+            ProtectionTab::Lan => lang.pick("局域网与安全", "LAN & security"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum LanSubTab {
+    #[default]
+    Devices,
+    Ipv6,
+    DnsSecurity,
+    NameResolution,
+}
+
+impl LanSubTab {
+    const ALL: [LanSubTab; 4] = [
+        LanSubTab::Devices,
+        LanSubTab::Ipv6,
+        LanSubTab::DnsSecurity,
+        LanSubTab::NameResolution,
+    ];
+
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            LanSubTab::Devices => lang.pick("设备发现（ARP/DHCP）", "Devices (ARP/DHCP)"),
+            LanSubTab::Ipv6 => lang.pick("IPv6 安全", "IPv6 security"),
+            LanSubTab::DnsSecurity => lang.pick("DNS 安全", "DNS security"),
+            LanSubTab::NameResolution => lang.pick("名称解析", "Name resolution"),
+        }
     }
 }
 
@@ -93,6 +164,8 @@ impl UiPage {
 struct UiSettings {
     language: String,
     dark: bool,
+    new_program_mode_enabled: bool,
+    new_program_auto_block: bool,
 }
 
 impl Default for UiSettings {
@@ -100,6 +173,8 @@ impl Default for UiSettings {
         Self {
             language: Lang::Zh.code().to_string(),
             dark: true,
+            new_program_mode_enabled: false,
+            new_program_auto_block: false,
         }
     }
 }
@@ -141,9 +216,35 @@ struct TrafficMsg {
     result: Result<TrafficView, String>,
 }
 
+struct AntiScanMsg {
+    result: Result<AntiScanView, String>,
+}
+
+struct LanMsg {
+    result: Result<LanView, String>,
+}
+
+struct Ipv6SecurityMsg {
+    result: Result<SecurityView, String>,
+}
+
+struct DnsSecurityMsg {
+    result: Result<SecurityView, String>,
+}
+
+struct NameResolutionMsg {
+    result: Result<SecurityView, String>,
+}
+
 struct OpMsg {
     success: bool,
     message: String,
+}
+
+#[derive(Debug, Clone)]
+struct NewProgramAlert {
+    process_name: String,
+    path: String,
 }
 
 struct PendingAction {
@@ -254,6 +355,16 @@ pub struct WagApp {
     config_rx: Receiver<ConfigMsg>,
     traffic_tx: Sender<TrafficMsg>,
     traffic_rx: Receiver<TrafficMsg>,
+    antiscan_tx: Sender<AntiScanMsg>,
+    antiscan_rx: Receiver<AntiScanMsg>,
+    lan_tx: Sender<LanMsg>,
+    lan_rx: Receiver<LanMsg>,
+    ipv6_tx: Sender<Ipv6SecurityMsg>,
+    ipv6_rx: Receiver<Ipv6SecurityMsg>,
+    dns_sec_tx: Sender<DnsSecurityMsg>,
+    dns_sec_rx: Receiver<DnsSecurityMsg>,
+    name_res_tx: Sender<NameResolutionMsg>,
+    name_res_rx: Receiver<NameResolutionMsg>,
     audit_view: Option<AuditQueryResult>,
     audit_error: Option<String>,
     audit_kind: String,
@@ -280,6 +391,47 @@ pub struct WagApp {
     traffic_search: String,
     traffic_confirm_clear: bool,
     traffic_show_adapters: bool,
+    protection_tab: ProtectionTab,
+    lan_sub_tab: LanSubTab,
+    antiscan_view: Option<AntiScanView>,
+    antiscan_error: Option<String>,
+    antiscan_enabled_input: bool,
+    antiscan_sensitivity_input: String,
+    antiscan_auto_block_input: bool,
+    antiscan_ttl_input: u32,
+    antiscan_allow_list_input: String,
+    antiscan_input_synced: bool,
+    lan_view: Option<LanView>,
+    lan_error: Option<String>,
+    lan_enabled_input: bool,
+    lan_auto_block_dhcp_input: bool,
+    lan_retention_days_input: u32,
+    lan_input_synced: bool,
+    lan_trust_input: String,
+    lan_block_ip_input: String,
+    lan_block_category_input: String,
+    lan_block_minutes_input: u32,
+    ipv6_view: Option<SecurityView>,
+    ipv6_error: Option<String>,
+    ipv6_trust_input: String,
+    ipv6_block_ip_input: String,
+    ipv6_block_minutes_input: u32,
+    dns_security_view: Option<SecurityView>,
+    dns_security_error: Option<String>,
+    name_res_view: Option<SecurityView>,
+    name_res_error: Option<String>,
+    new_program_store: NewProgramStore,
+    new_program_mode_enabled: bool,
+    new_program_auto_block: bool,
+    new_program_search: String,
+    new_program_only_new: bool,
+    new_program_confirm_clear: bool,
+    new_program_temp_blocked: HashSet<String>,
+    new_program_toast: Option<NewProgramAlert>,
+    toast_queue: VecDeque<NewProgramAlert>,
+    toast_throttle: ToastThrottle,
+    pending_auto_blocks: VecDeque<String>,
+    last_new_program_save_ms: u64,
     nt_confirm_clear: Option<&'static str>,
     op_in_flight: bool,
     op_status: Option<(bool, String)>,
@@ -304,6 +456,10 @@ impl WagApp {
             .unwrap_or_default();
         let lang = Lang::from_code(&loaded.language);
         let dark = loaded.dark;
+        let new_program_mode_enabled = loaded.new_program_mode_enabled;
+        let new_program_auto_block = loaded.new_program_auto_block;
+        let new_program_store =
+            NewProgramStore::load(paths.local_data_dir().join("first-seen-programs.json"));
 
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, dark);
@@ -316,6 +472,11 @@ impl WagApp {
         let (dns_tx, dns_rx) = mpsc::channel();
         let (config_tx, config_rx) = mpsc::channel();
         let (traffic_tx, traffic_rx) = mpsc::channel();
+        let (antiscan_tx, antiscan_rx) = mpsc::channel();
+        let (lan_tx, lan_rx) = mpsc::channel();
+        let (ipv6_tx, ipv6_rx) = mpsc::channel();
+        let (dns_sec_tx, dns_sec_rx) = mpsc::channel();
+        let (name_res_tx, name_res_rx) = mpsc::channel();
 
         Self {
             paths,
@@ -365,6 +526,16 @@ impl WagApp {
             config_rx,
             traffic_tx,
             traffic_rx,
+            antiscan_tx,
+            antiscan_rx,
+            lan_tx,
+            lan_rx,
+            ipv6_tx,
+            ipv6_rx,
+            dns_sec_tx,
+            dns_sec_rx,
+            name_res_tx,
+            name_res_rx,
             audit_view: None,
             audit_error: None,
             audit_kind: String::new(),
@@ -391,6 +562,47 @@ impl WagApp {
             traffic_search: String::new(),
             traffic_confirm_clear: false,
             traffic_show_adapters: false,
+            protection_tab: ProtectionTab::ConfigIntegrity,
+            lan_sub_tab: LanSubTab::Devices,
+            antiscan_view: None,
+            antiscan_error: None,
+            antiscan_enabled_input: false,
+            antiscan_sensitivity_input: "standard".to_string(),
+            antiscan_auto_block_input: false,
+            antiscan_ttl_input: 10,
+            antiscan_allow_list_input: String::new(),
+            antiscan_input_synced: false,
+            lan_view: None,
+            lan_error: None,
+            lan_enabled_input: false,
+            lan_auto_block_dhcp_input: false,
+            lan_retention_days_input: 7,
+            lan_input_synced: false,
+            lan_trust_input: String::new(),
+            lan_block_ip_input: String::new(),
+            lan_block_category_input: "dhcp".to_string(),
+            lan_block_minutes_input: 10,
+            ipv6_view: None,
+            ipv6_error: None,
+            ipv6_trust_input: String::new(),
+            ipv6_block_ip_input: String::new(),
+            ipv6_block_minutes_input: 10,
+            dns_security_view: None,
+            dns_security_error: None,
+            name_res_view: None,
+            name_res_error: None,
+            new_program_store,
+            new_program_mode_enabled,
+            new_program_auto_block,
+            new_program_search: String::new(),
+            new_program_only_new: false,
+            new_program_confirm_clear: false,
+            new_program_temp_blocked: HashSet::new(),
+            new_program_toast: None,
+            toast_queue: VecDeque::new(),
+            toast_throttle: ToastThrottle::new(),
+            pending_auto_blocks: VecDeque::new(),
+            last_new_program_save_ms: 0,
             nt_confirm_clear: None,
             op_in_flight: false,
             op_status: None,
@@ -414,6 +626,8 @@ impl WagApp {
         let value = UiSettings {
             language: self.lang.code().to_string(),
             dark: self.dark,
+            new_program_mode_enabled: self.new_program_mode_enabled,
+            new_program_auto_block: self.new_program_auto_block,
         };
         let _ = self.settings_store.save(&value);
     }
@@ -426,6 +640,7 @@ impl WagApp {
                 Err(err) => ServiceState::Offline(err),
             };
         }
+        let mut connections_updated = false;
         while let Ok(msg) = self.conn_rx.try_recv() {
             self.scheduler.mark_finished(RefreshTask::Connections);
             self.path_cache = msg.cache;
@@ -435,9 +650,13 @@ impl WagApp {
                 Ok(connections) => {
                     self.connections = connections;
                     self.connections_error = None;
+                    connections_updated = true;
                 }
                 Err(err) => self.connections_error = Some(err),
             }
+        }
+        if connections_updated {
+            self.observe_new_programs();
         }
         while let Ok(msg) = self.rules_rx.try_recv() {
             self.scheduler.mark_finished(RefreshTask::Rules);
@@ -500,6 +719,75 @@ impl WagApp {
                 Err(err) => self.traffic_error = Some(err),
             }
         }
+        while let Ok(msg) = self.antiscan_rx.try_recv() {
+            self.scheduler.mark_finished(RefreshTask::AntiScan);
+            match msg.result {
+                Ok(view) => {
+                    if !self.antiscan_input_synced {
+                        self.antiscan_enabled_input = view.settings.enabled;
+                        self.antiscan_sensitivity_input =
+                            if view.settings.sensitivity == "conservative" {
+                                "conservative".to_string()
+                            } else {
+                                "standard".to_string()
+                            };
+                        self.antiscan_auto_block_input = view.settings.auto_block;
+                        self.antiscan_ttl_input = view.settings.block_ttl_minutes;
+                        self.antiscan_allow_list_input = view.settings.allow_list.join("\n");
+                        self.antiscan_input_synced = true;
+                    }
+                    self.antiscan_view = Some(view);
+                    self.antiscan_error = None;
+                }
+                Err(err) => self.antiscan_error = Some(err),
+            }
+        }
+        while let Ok(msg) = self.lan_rx.try_recv() {
+            self.scheduler.mark_finished(RefreshTask::Lan);
+            match msg.result {
+                Ok(view) => {
+                    if !self.lan_input_synced {
+                        self.lan_enabled_input = view.settings.enabled;
+                        self.lan_auto_block_dhcp_input = view.settings.auto_block_dhcp;
+                        self.lan_retention_days_input = view.settings.retention_days;
+                        self.lan_input_synced = true;
+                    }
+                    self.lan_view = Some(view);
+                    self.lan_error = None;
+                }
+                Err(err) => self.lan_error = Some(err),
+            }
+        }
+        while let Ok(msg) = self.ipv6_rx.try_recv() {
+            self.scheduler.mark_finished(RefreshTask::Lan);
+            match msg.result {
+                Ok(view) => {
+                    self.ipv6_view = Some(view);
+                    self.ipv6_error = None;
+                }
+                Err(err) => self.ipv6_error = Some(err),
+            }
+        }
+        while let Ok(msg) = self.dns_sec_rx.try_recv() {
+            self.scheduler.mark_finished(RefreshTask::Lan);
+            match msg.result {
+                Ok(view) => {
+                    self.dns_security_view = Some(view);
+                    self.dns_security_error = None;
+                }
+                Err(err) => self.dns_security_error = Some(err),
+            }
+        }
+        while let Ok(msg) = self.name_res_rx.try_recv() {
+            self.scheduler.mark_finished(RefreshTask::Lan);
+            match msg.result {
+                Ok(view) => {
+                    self.name_res_view = Some(view);
+                    self.name_res_error = None;
+                }
+                Err(err) => self.name_res_error = Some(err),
+            }
+        }
         let mut op_finished = false;
         while let Ok(msg) = self.op_rx.try_recv() {
             self.op_in_flight = false;
@@ -514,7 +802,7 @@ impl WagApp {
             if self.scheduler.force_start(RefreshTask::Rules, now) {
                 self.spawn_rules_request();
             }
-            if self.page == UiPage::Connections
+            if self.connections_refresh_needed()
                 && self.scheduler.force_start(RefreshTask::Connections, now)
             {
                 self.spawn_connections_scan();
@@ -525,17 +813,131 @@ impl WagApp {
             if self.page == UiPage::Dns && self.scheduler.force_start(RefreshTask::Dns, now) {
                 self.spawn_dns_query();
             }
-            if self.page == UiPage::Protection
-                && self
-                    .scheduler
-                    .force_start(RefreshTask::ConfigIntegrity, now)
-            {
-                self.spawn_config_query();
-            }
+            self.refresh_protection_visible(now, false);
             if self.page == UiPage::Traffic && self.scheduler.force_start(RefreshTask::Traffic, now)
             {
                 self.spawn_traffic_query();
             }
+        }
+    }
+
+    fn connections_refresh_needed(&self) -> bool {
+        self.page == UiPage::Connections
+            || self.page == UiPage::NewPrograms
+            || self.new_program_mode_enabled
+    }
+
+    /// 启动当前可见防护子页对应的查询；`force == false` 时走自动刷新节流。
+    fn refresh_protection_visible(&mut self, now_ms: u64, force: bool) {
+        if self.page != UiPage::Protection {
+            return;
+        }
+        let start = |scheduler: &mut UiRefreshScheduler, task: RefreshTask| {
+            if force {
+                scheduler.force_start(task, now_ms)
+            } else {
+                scheduler.try_start(task, now_ms)
+            }
+        };
+        match self.protection_tab {
+            ProtectionTab::ConfigIntegrity => {
+                if start(&mut self.scheduler, RefreshTask::ConfigIntegrity) {
+                    self.spawn_config_query();
+                }
+            }
+            ProtectionTab::AntiScan => {
+                if start(&mut self.scheduler, RefreshTask::AntiScan) {
+                    self.spawn_antiscan_query();
+                }
+            }
+            ProtectionTab::Lan => {
+                if start(&mut self.scheduler, RefreshTask::Lan) {
+                    self.spawn_lan_tab_query();
+                }
+            }
+        }
+    }
+
+    fn force_refresh_protection(&mut self, now_ms: u64) {
+        self.refresh_protection_visible(now_ms, true);
+    }
+
+    fn observe_new_programs(&mut self) {
+        if !self.new_program_mode_enabled {
+            return;
+        }
+        let now_unix = corelib::clock::now_unix_ms();
+        let new_paths = self
+            .new_program_store
+            .observe_connections(&self.connections, now_unix);
+        if !new_paths.is_empty() {
+            let now_app = self.now_ms();
+            self.last_new_program_save_ms = now_app;
+            let due = self.new_program_store.collect_due_notifications(now_unix);
+            for path in due {
+                match self.new_program_store.record(&path) {
+                    Some(record) => self.toast_queue.push_back(NewProgramAlert {
+                        process_name: record.process_name.clone(),
+                        path: record.path.clone(),
+                    }),
+                    None => self.toast_queue.push_back(NewProgramAlert {
+                        process_name: String::new(),
+                        path,
+                    }),
+                }
+            }
+            let _ = self.new_program_store.save();
+            if self.new_program_auto_block {
+                for path in new_paths {
+                    self.pending_auto_blocks.push_back(path);
+                }
+            }
+        } else if self.new_program_store.has_unsaved_changes() {
+            let now_app = self.now_ms();
+            if now_app.saturating_sub(self.last_new_program_save_ms) >= NEW_PROGRAM_SAVE_INTERVAL_MS
+            {
+                self.last_new_program_save_ms = now_app;
+                let _ = self.new_program_store.save();
+            }
+        }
+    }
+
+    fn pump_auto_blocks(&mut self) {
+        if !self.new_program_auto_block {
+            self.pending_auto_blocks.clear();
+            return;
+        }
+        if self.op_in_flight {
+            return;
+        }
+        if let Some(path) = self.pending_auto_blocks.pop_front() {
+            let label = format!(
+                "{} {path}",
+                self.lang
+                    .pick("自动阻止新程序联网", "Auto-block new program")
+            );
+            self.flush_actions(vec![PendingAction {
+                command: GUARD_NEW_PROGRAM_BLOCK,
+                params: json!({ "value": path }),
+                label,
+            }]);
+        }
+    }
+
+    fn pump_toasts(&mut self) {
+        if self.toast_queue.is_empty() {
+            return;
+        }
+        let now_unix = corelib::clock::now_unix_ms();
+        if !self.toast_throttle.can_emit(now_unix) {
+            return;
+        }
+        if let Some(alert) = self.toast_queue.pop_front() {
+            self.toast_throttle.mark_emitted(now_unix);
+            if let Some(tray) = &self.tray {
+                tray.set_tooltip(lang_tray_tooltip(self.lang, true));
+            }
+            self.new_program_toast = Some(alert);
         }
     }
 
@@ -546,7 +948,7 @@ impl WagApp {
         if self.scheduler.try_start(RefreshTask::Rules, now_ms) {
             self.spawn_rules_request();
         }
-        if self.page == UiPage::Connections
+        if self.connections_refresh_needed()
             && self.scheduler.try_start(RefreshTask::Connections, now_ms)
         {
             self.spawn_connections_scan();
@@ -557,13 +959,7 @@ impl WagApp {
         if self.page == UiPage::Dns && self.scheduler.try_start(RefreshTask::Dns, now_ms) {
             self.spawn_dns_query();
         }
-        if self.page == UiPage::Protection
-            && self
-                .scheduler
-                .try_start(RefreshTask::ConfigIntegrity, now_ms)
-        {
-            self.spawn_config_query();
-        }
+        self.refresh_protection_visible(now_ms, false);
         if self.page == UiPage::Traffic && self.scheduler.try_start(RefreshTask::Traffic, now_ms) {
             self.spawn_traffic_query();
         }
@@ -579,7 +975,7 @@ impl WagApp {
         if self.scheduler.force_start(RefreshTask::Rules, now_ms) {
             self.spawn_rules_request();
         }
-        if self.page == UiPage::Connections
+        if self.connections_refresh_needed()
             && self.scheduler.force_start(RefreshTask::Connections, now_ms)
         {
             self.spawn_connections_scan();
@@ -590,13 +986,7 @@ impl WagApp {
         if self.page == UiPage::Dns && self.scheduler.force_start(RefreshTask::Dns, now_ms) {
             self.spawn_dns_query();
         }
-        if self.page == UiPage::Protection
-            && self
-                .scheduler
-                .force_start(RefreshTask::ConfigIntegrity, now_ms)
-        {
-            self.spawn_config_query();
-        }
+        self.refresh_protection_visible(now_ms, true);
         if self.page == UiPage::Traffic && self.scheduler.force_start(RefreshTask::Traffic, now_ms)
         {
             self.spawn_traffic_query();
@@ -748,6 +1138,95 @@ impl WagApp {
             self.scheduler.mark_finished(RefreshTask::Traffic);
             self.traffic_view = None;
             self.traffic_error = Some("无法创建流量查询线程".to_string());
+        }
+    }
+
+    fn spawn_antiscan_query(&mut self) {
+        let tx = self.antiscan_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ui-antiscan".to_string())
+            .spawn(move || {
+                let result = fetch_query::<AntiScanView>(QUERY_ANTISCAN, Value::Null);
+                let _ = tx.send(AntiScanMsg { result });
+            })
+            .is_ok();
+        if !spawned {
+            self.scheduler.mark_finished(RefreshTask::AntiScan);
+            self.antiscan_view = None;
+            self.antiscan_error = Some("无法创建反扫描查询线程".to_string());
+        }
+    }
+
+    fn spawn_lan_tab_query(&mut self) {
+        match self.lan_sub_tab {
+            LanSubTab::Devices => self.spawn_lan_query(),
+            LanSubTab::Ipv6 => self.spawn_ipv6_query(),
+            LanSubTab::DnsSecurity => self.spawn_dns_security_query(),
+            LanSubTab::NameResolution => self.spawn_name_resolution_query(),
+        }
+    }
+
+    fn spawn_lan_query(&mut self) {
+        let tx = self.lan_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ui-lan".to_string())
+            .spawn(move || {
+                let result = fetch_query::<LanView>(QUERY_LAN, Value::Null);
+                let _ = tx.send(LanMsg { result });
+            })
+            .is_ok();
+        if !spawned {
+            self.scheduler.mark_finished(RefreshTask::Lan);
+            self.lan_view = None;
+            self.lan_error = Some("无法创建局域网查询线程".to_string());
+        }
+    }
+
+    fn spawn_ipv6_query(&mut self) {
+        let tx = self.ipv6_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ui-ipv6".to_string())
+            .spawn(move || {
+                let result = fetch_query::<SecurityView>(QUERY_IPV6_SECURITY, Value::Null);
+                let _ = tx.send(Ipv6SecurityMsg { result });
+            })
+            .is_ok();
+        if !spawned {
+            self.scheduler.mark_finished(RefreshTask::Lan);
+            self.ipv6_view = None;
+            self.ipv6_error = Some("无法创建 IPv6 安全查询线程".to_string());
+        }
+    }
+
+    fn spawn_dns_security_query(&mut self) {
+        let tx = self.dns_sec_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ui-dns-sec".to_string())
+            .spawn(move || {
+                let result = fetch_query::<SecurityView>(QUERY_DNS_SECURITY, Value::Null);
+                let _ = tx.send(DnsSecurityMsg { result });
+            })
+            .is_ok();
+        if !spawned {
+            self.scheduler.mark_finished(RefreshTask::Lan);
+            self.dns_security_view = None;
+            self.dns_security_error = Some("无法创建 DNS 安全查询线程".to_string());
+        }
+    }
+
+    fn spawn_name_resolution_query(&mut self) {
+        let tx = self.name_res_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ui-name-res".to_string())
+            .spawn(move || {
+                let result = fetch_query::<SecurityView>(QUERY_NAME_RESOLUTION, Value::Null);
+                let _ = tx.send(NameResolutionMsg { result });
+            })
+            .is_ok();
+        if !spawned {
+            self.scheduler.mark_finished(RefreshTask::Lan);
+            self.name_res_view = None;
+            self.name_res_error = Some("无法创建名称解析查询线程".to_string());
         }
     }
 
@@ -1003,6 +1482,32 @@ impl WagApp {
                 self.op_status = None;
             }
         }
+        if let Some(alert) = self.new_program_toast.clone() {
+            let mut dismiss = false;
+            ui.horizontal(|ui| {
+                let name = if alert.process_name.trim().is_empty() {
+                    display_file_name(&alert.path).unwrap_or(alert.path.as_str())
+                } else {
+                    alert.process_name.as_str()
+                };
+                let text = format!(
+                    "{}: {} ({})",
+                    self.lang.pick("新程序联网提醒", "New program alert"),
+                    name,
+                    alert.path
+                );
+                ui.colored_label(TRAFFIC_CAUTION_COLOR, text);
+                if ui.small_button("x").clicked() {
+                    dismiss = true;
+                }
+            });
+            if dismiss {
+                self.new_program_toast = None;
+                if let Some(tray) = &self.tray {
+                    tray.set_tooltip(lang_tray_tooltip(self.lang, false));
+                }
+            }
+        }
         ui.add_space(4.0);
     }
 
@@ -1016,6 +1521,16 @@ impl WagApp {
             {
                 self.page = page;
                 self.nt_confirm_clear = None;
+                self.new_program_confirm_clear = false;
+                if page == UiPage::NewPrograms
+                    && self.new_program_mode_enabled
+                    && self.connections.is_empty()
+                {
+                    let now = self.now_ms();
+                    if self.scheduler.force_start(RefreshTask::Connections, now) {
+                        self.spawn_connections_scan();
+                    }
+                }
             }
         }
         ui.add_space(16.0);
@@ -1026,6 +1541,7 @@ impl WagApp {
     fn central_panel(&mut self, ui: &mut egui::Ui) {
         match self.page {
             UiPage::Connections => self.connections_page(ui),
+            UiPage::NewPrograms => self.new_programs_page(ui),
             UiPage::Blocklist => self.blocklist_page(ui),
             UiPage::StrictWhitelist => self.whitelist_page(ui),
             UiPage::Logs => self.logs_page(ui),
@@ -1033,7 +1549,7 @@ impl WagApp {
             UiPage::Traffic => self.traffic_page(ui),
             UiPage::Protection => self.protection_page(ui),
             UiPage::Settings => self.settings_page(ui),
-            other => self.placeholder_page(ui, other),
+            UiPage::Ids => self.placeholder_page(ui, UiPage::Ids),
         }
     }
 
@@ -1953,15 +2469,384 @@ impl WagApp {
         self.flush_actions(pending);
     }
 
+    fn new_programs_page(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let records: Vec<NewProgramRecord> = self.new_program_store.records().to_vec();
+        let new_count = records.iter().filter(|record| record.is_new()).count();
+        let rules = self.rules.clone();
+        let now_for_refresh = self.now_ms();
+
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(lang.pick("新程序联网提醒", "New Program Alerts"));
+            ui.separator();
+            ui.label(format!(
+                "{} {}",
+                lang.pick("记录数", "Records"),
+                records.len()
+            ));
+            ui.separator();
+            let pending_text = format!(
+                "{} {new_count}",
+                lang.pick("待处理新程序", "Pending new programs")
+            );
+            if new_count > 0 {
+                ui.colored_label(TRAFFIC_CAUTION_COLOR, pending_text);
+            } else {
+                ui.label(pending_text);
+            }
+            if self.scheduler.is_in_flight(RefreshTask::Connections) {
+                ui.separator();
+                ui.label(lang.pick("连接扫描中…", "Scanning connections…"));
+            }
+        });
+        if let Some(err) = self.new_program_store.error() {
+            ui.colored_label(
+                TRAFFIC_WARN_COLOR,
+                format!(
+                    "{}: {err}",
+                    lang.pick("提醒记录读写错误", "Alert store error")
+                ),
+            );
+        }
+        ui.add_space(4.0);
+
+        let mut mode = self.new_program_mode_enabled;
+        let mut auto_block = self.new_program_auto_block;
+        let mut mode_changed = false;
+        let mut auto_changed = false;
+        ui.horizontal(|ui| {
+            mode_changed = ui
+                .checkbox(
+                    &mut mode,
+                    lang.pick("启用新程序联网提醒", "Enable new program alerts"),
+                )
+                .changed();
+            auto_changed = ui
+                .checkbox(
+                    &mut auto_block,
+                    lang.pick("自动阻止新程序", "Auto-block new programs"),
+                )
+                .changed();
+        });
+        if mode_changed {
+            self.new_program_mode_enabled = mode;
+            self.save_settings();
+            if mode {
+                let paths = connection_paths(&self.connections);
+                let count = self.new_program_store.enable_baseline(&paths);
+                let _ = self.new_program_store.save();
+                self.op_status = Some((
+                    true,
+                    format!(
+                        "{}: {count} ({})",
+                        lang.pick(
+                            "已启用提醒并基线化当前联网程序",
+                            "Alerts enabled; baselined current programs"
+                        ),
+                        lang.pick("这些程序不会触发提醒", "these will not alert")
+                    ),
+                ));
+                if self.connections.is_empty()
+                    && self
+                        .scheduler
+                        .force_start(RefreshTask::Connections, now_for_refresh)
+                {
+                    self.spawn_connections_scan();
+                }
+            } else {
+                self.pending_auto_blocks.clear();
+            }
+        }
+        if auto_changed {
+            self.new_program_auto_block = auto_block;
+            self.save_settings();
+            if !auto_block {
+                self.pending_auto_blocks.clear();
+            }
+        }
+        ui.colored_label(
+            TRAFFIC_WARN_COLOR,
+            lang.pick(
+                "自动阻止默认关闭。开启后，新发现联网的程序会立即经提权通道发送临时封禁命令（guard.new-program.block），可能弹出 UAC 授权窗口；受保护的系统进程或非管理员身份会被服务拒绝。",
+                "Auto-block is off by default. When enabled, newly seen programs are immediately blocked through the elevated command path (guard.new-program.block), which may show a UAC prompt; protected system processes or non-admin callers are rejected by the service.",
+            ),
+        );
+        ui.label(lang.pick(
+            "仅在本机保存程序路径、进程名与首次/最近联网时间，不记录 IP、域名、端口或命令行。",
+            "Only program paths, process names and first/last seen times are stored locally; no IPs, domains, ports or command lines are recorded.",
+        ));
+        ui.add_space(4.0);
+
+        let mut manual_refresh = false;
+        let mut mark_all_known = false;
+        ui.horizontal(|ui| {
+            ui.label(lang.text(Text::Search));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_program_search)
+                    .hint_text(lang.pick("按程序名或路径过滤", "Filter by process or path"))
+                    .desired_width(240.0),
+            );
+            ui.checkbox(
+                &mut self.new_program_only_new,
+                lang.pick("只看新程序", "Only new"),
+            );
+            ui.separator();
+            if ui.button(lang.pick("全部已读", "Mark all known")).clicked() {
+                mark_all_known = true;
+            }
+            if ui
+                .button(lang.pick("清空记录…", "Clear records…"))
+                .clicked()
+            {
+                self.new_program_confirm_clear = true;
+            }
+            if ui.button(lang.text(Text::Refresh)).clicked() {
+                manual_refresh = true;
+            }
+        });
+        if mark_all_known {
+            let changed = self.new_program_store.mark_all_known();
+            if changed > 0 {
+                let _ = self.new_program_store.save();
+            }
+            self.op_status = Some((
+                true,
+                format!("{}: {changed}", lang.pick("全部已读", "Mark all known")),
+            ));
+        }
+        if manual_refresh {
+            let now = self.now_ms();
+            if self.scheduler.force_start(RefreshTask::Connections, now) {
+                self.spawn_connections_scan();
+            }
+        }
+        if self.new_program_confirm_clear {
+            let mut confirmed = false;
+            let mut cancelled = false;
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    lang.pick(
+                        "确认清空全部新程序联网记录？",
+                        "Clear all new program records?",
+                    ),
+                );
+                if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
+                    confirmed = true;
+                }
+                if ui.button(lang.pick("取消", "Cancel")).clicked() {
+                    cancelled = true;
+                }
+            });
+            if confirmed {
+                self.new_program_store.clear();
+                let _ = self.new_program_store.save();
+                self.new_program_confirm_clear = false;
+            }
+            if cancelled {
+                self.new_program_confirm_clear = false;
+            }
+        }
+        ui.add_space(6.0);
+
+        let filtered: Vec<NewProgramRecord> = filtered_new_programs(
+            &records,
+            &self.new_program_search,
+            self.new_program_only_new,
+        )
+        .into_iter()
+        .cloned()
+        .collect();
+        let mut filtered = filtered;
+        filtered.sort_by(|a, b| {
+            b.is_new()
+                .cmp(&a.is_new())
+                .then(b.last_seen_unix_ms.cmp(&a.last_seen_unix_ms))
+                .then(a.path.cmp(&b.path))
+        });
+
+        if records.is_empty() {
+            ui.label(lang.pick("暂无新程序记录。", "No new program records yet."));
+        } else if filtered.is_empty() {
+            ui.label(lang.pick(
+                "没有匹配当前过滤条件的程序。",
+                "No programs match the current filter.",
+            ));
+        } else {
+            let mut temp_blocked = std::mem::take(&mut self.new_program_temp_blocked);
+            let mut mark_known_paths: Vec<String> = Vec::new();
+            let mut delete_paths: Vec<String> = Vec::new();
+            egui_extras::TableBuilder::new(ui)
+                .striped(true)
+                .resizable(true)
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .column(egui_extras::Column::initial(130.0).clip(true))
+                .column(egui_extras::Column::initial(220.0).clip(true))
+                .column(egui_extras::Column::initial(145.0).clip(true))
+                .column(egui_extras::Column::initial(145.0).clip(true))
+                .column(egui_extras::Column::exact(60.0))
+                .column(egui_extras::Column::exact(90.0))
+                .column(egui_extras::Column::remainder().clip(true))
+                .header(24.0, |mut header| {
+                    for key in [
+                        lang.pick("程序名", "Process"),
+                        lang.pick("路径", "Path"),
+                        lang.pick("首次联网时间", "First seen"),
+                        lang.pick("最近联网时间", "Last seen"),
+                        lang.pick("状态", "Status"),
+                        lang.pick("来源", "Source"),
+                        lang.pick("操作", "Actions"),
+                    ] {
+                        header.col(|ui| {
+                            ui.strong(key);
+                        });
+                    }
+                })
+                .body(|body| {
+                    body.rows(22.0, filtered.len(), |mut row| {
+                        let record = &filtered[row.index()];
+                        row.col(|ui| {
+                            let name = if record.process_name.trim().is_empty() {
+                                display_file_name(&record.path).unwrap_or("-").to_string()
+                            } else {
+                                record.process_name.clone()
+                            };
+                            ui.label(name).on_hover_text(record.path.as_str());
+                        });
+                        row.col(|ui| {
+                            ui.label(record.path.as_str())
+                                .on_hover_text(record.path.as_str());
+                        });
+                        row.col(|ui| {
+                            ui.monospace(format_local_time(record.first_seen_unix_ms));
+                        });
+                        row.col(|ui| {
+                            ui.monospace(format_local_time(record.last_seen_unix_ms));
+                        });
+                        row.col(|ui| {
+                            if record.is_new() {
+                                ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("新", "New"));
+                            } else {
+                                ui.label(lang.pick("已知", "Known"));
+                            }
+                        });
+                        row.col(|ui| {
+                            if record.baseline {
+                                ui.label(lang.pick("启用时基线", "Baseline"));
+                            } else {
+                                ui.label(lang.pick("首次发现", "First seen"));
+                            }
+                        });
+                        row.col(|ui| {
+                            ui.horizontal(|ui| {
+                                let blocked = temp_blocked.contains(&record.path);
+                                let block_label = if blocked {
+                                    lang.pick("释放阻止", "Unblock")
+                                } else {
+                                    lang.pick("阻止", "Block")
+                                };
+                                if ui.small_button(block_label).clicked() {
+                                    let command = if blocked {
+                                        GUARD_NEW_PROGRAM_RELEASE
+                                    } else {
+                                        GUARD_NEW_PROGRAM_BLOCK
+                                    };
+                                    pending.push(PendingAction {
+                                        command,
+                                        params: json!({ "value": record.path }),
+                                        label: format!("{block_label} {}", record.path),
+                                    });
+                                    if blocked {
+                                        temp_blocked.remove(&record.path);
+                                    } else {
+                                        temp_blocked.insert(record.path.clone());
+                                    }
+                                }
+                                let rule_state = rule_state_for(&record.path, &rules);
+                                let allow_label = if rule_state == RuleState::Allowed {
+                                    lang.pick("移出白名单", "Unwhitelist")
+                                } else {
+                                    lang.pick("加入白名单", "Whitelist")
+                                };
+                                if ui.small_button(allow_label).clicked() {
+                                    let command = if rule_state == RuleState::Allowed {
+                                        RULES_DELETE_FOR_PROGRAM
+                                    } else {
+                                        RULES_ADD_PROGRAM
+                                    };
+                                    pending.push(PendingAction {
+                                        command,
+                                        params: json!({ "value": record.path, "action": "allow" }),
+                                        label: format!("{allow_label} {}", record.path),
+                                    });
+                                }
+                                if record.is_new()
+                                    && ui
+                                        .small_button(lang.pick("标记已知", "Mark known"))
+                                        .clicked()
+                                {
+                                    mark_known_paths.push(record.path.clone());
+                                }
+                                if ui.small_button(lang.pick("删除", "Delete")).clicked() {
+                                    delete_paths.push(record.path.clone());
+                                }
+                            });
+                        });
+                    });
+                });
+            self.new_program_temp_blocked = temp_blocked;
+            let mut changed = false;
+            for path in mark_known_paths {
+                changed |= self.new_program_store.mark_known(&path);
+            }
+            for path in delete_paths {
+                changed |= self.new_program_store.delete(&path);
+            }
+            if changed {
+                let _ = self.new_program_store.save();
+            }
+        }
+        self.flush_actions(pending);
+    }
+
     fn protection_page(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let mut switch_tab: Option<ProtectionTab> = None;
+        ui.horizontal(|ui| {
+            ui.heading(lang.text(Text::NavProtection));
+            ui.separator();
+            for tab in ProtectionTab::ALL {
+                if ui
+                    .selectable_label(self.protection_tab == tab, tab.label(lang))
+                    .clicked()
+                    && self.protection_tab != tab
+                {
+                    switch_tab = Some(tab);
+                }
+            }
+        });
+        if let Some(tab) = switch_tab {
+            self.protection_tab = tab;
+            self.nt_confirm_clear = None;
+            let now = self.now_ms();
+            self.force_refresh_protection(now);
+        }
+        ui.add_space(4.0);
+        match self.protection_tab {
+            ProtectionTab::ConfigIntegrity => self.config_integrity_section(ui),
+            ProtectionTab::AntiScan => self.antiscan_section(ui),
+            ProtectionTab::Lan => self.lan_section(ui),
+        }
+    }
+
+    fn config_integrity_section(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.config_view.clone();
         let local_error = self.config_error.clone();
 
         ui.horizontal(|ui| {
-            ui.heading(lang.text(Text::NavProtection));
-            ui.separator();
             ui.label(lang.pick("本机配置完整性", "Local config integrity"));
             if let Some(view) = &view {
                 let status = &view.status;
@@ -2198,6 +3083,1168 @@ impl WagApp {
                         });
                     });
                 });
+        }
+        self.flush_actions(pending);
+    }
+
+    fn antiscan_section(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let view = self.antiscan_view.clone();
+        let local_error = self.antiscan_error.clone();
+        let mut manual_refresh = false;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(lang.pick("反扫描（P5）", "Anti-scan (P5)"));
+            ui.separator();
+            if self.scheduler.is_in_flight(RefreshTask::AntiScan) {
+                ui.label(lang.pick("刷新中…", "Refreshing…"));
+            } else {
+                ui.label(lang.pick("自动刷新（1.5 秒）", "Auto refresh (1.5s)"));
+            }
+            if ui.button(lang.text(Text::Refresh)).clicked() {
+                manual_refresh = true;
+            }
+        });
+        if manual_refresh {
+            let now = self.now_ms();
+            self.request_manual_refresh(now);
+        }
+        if let Some(err) = &local_error {
+            ui.colored_label(
+                TRAFFIC_WARN_COLOR,
+                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
+            );
+        }
+        if let Some(view) = &view {
+            let status = &view.status;
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(lang.pick("状态", "Status"));
+                ui.separator();
+                if status.enabled {
+                    ui.colored_label(TRAFFIC_OK_COLOR, lang.pick("已启用", "Enabled"));
+                } else {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("未启用", "Disabled"));
+                }
+                ui.separator();
+                if status.collecting {
+                    ui.colored_label(TRAFFIC_OK_COLOR, lang.pick("采集中", "Collecting"));
+                } else {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("未采集", "Not collecting"));
+                }
+                ui.separator();
+                if status.npcap_available {
+                    ui.label(lang.pick("Npcap 可用", "Npcap available"));
+                } else {
+                    ui.colored_label(
+                        TRAFFIC_WARN_COLOR,
+                        lang.pick("Npcap 不可用", "Npcap unavailable"),
+                    );
+                }
+                ui.separator();
+                ui.label(format!(
+                    "{} {}",
+                    lang.pick("封禁数", "Blocked"),
+                    status.blocked_count
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{} {}",
+                    lang.pick("事件数", "Events"),
+                    status.event_count
+                ));
+            });
+            if let Some(err) = status
+                .last_error
+                .as_deref()
+                .map(str::trim)
+                .filter(|err| !err.is_empty())
+            {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
+                );
+            }
+        } else if local_error.is_none() {
+            ui.label(lang.pick("正在查询反扫描状态…", "Loading anti-scan status…"));
+        }
+        ui.add_space(4.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(
+                &mut self.antiscan_enabled_input,
+                lang.pick("启用反扫描", "Enable anti-scan"),
+            );
+            ui.separator();
+            ui.label(lang.pick("敏感度", "Sensitivity"));
+            let current = if self.antiscan_sensitivity_input == "conservative" {
+                "conservative"
+            } else {
+                "standard"
+            };
+            egui::ComboBox::from_id_salt("antiscan_sensitivity")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for option in ANTISCAN_SENSITIVITIES {
+                        ui.selectable_value(
+                            &mut self.antiscan_sensitivity_input,
+                            option.to_string(),
+                            option,
+                        );
+                    }
+                });
+            ui.separator();
+            ui.checkbox(
+                &mut self.antiscan_auto_block_input,
+                lang.pick("自动封禁扫描源", "Auto-block scanners"),
+            );
+            ui.separator();
+            ui.label(lang.pick("封禁时长", "Block TTL"));
+            let ttl_unit = lang.pick("分钟", "min");
+            egui::ComboBox::from_id_salt("antiscan_ttl")
+                .selected_text(format!("{} {ttl_unit}", self.antiscan_ttl_input))
+                .show_ui(ui, |ui| {
+                    for option in ANTISCAN_TTL_OPTIONS {
+                        ui.selectable_value(
+                            &mut self.antiscan_ttl_input,
+                            option,
+                            format!("{option} {ttl_unit}"),
+                        );
+                    }
+                });
+        });
+        ui.label(lang.pick(
+            "允许名单（每行或逗号分隔一个 IP）",
+            "Allow list (one IP per line or comma-separated)",
+        ));
+        ui.add(
+            egui::TextEdit::multiline(&mut self.antiscan_allow_list_input)
+                .desired_rows(2)
+                .desired_width(420.0),
+        );
+        let mut apply_antiscan = false;
+        ui.horizontal(|ui| {
+            if ui.button(lang.pick("应用设置", "Apply settings")).clicked() {
+                apply_antiscan = true;
+            }
+            if let Some(view) = &view {
+                ui.separator();
+                ui.label(format!(
+                    "{} {}",
+                    lang.pick("允许名单条数", "Allow list entries"),
+                    view.settings.allow_list.len()
+                ));
+            }
+        });
+        if apply_antiscan {
+            let allow_list = parse_allow_list(&self.antiscan_allow_list_input);
+            let sensitivity = if self.antiscan_sensitivity_input == "conservative" {
+                "conservative"
+            } else {
+                "standard"
+            };
+            pending.push(PendingAction {
+                command: CONFIGURE_ANTISCAN,
+                params: json!({
+                    "enabled": self.antiscan_enabled_input,
+                    "sensitivity": sensitivity,
+                    "autoBlock": self.antiscan_auto_block_input,
+                    "blockTtlMinutes": self.antiscan_ttl_input,
+                    "allowList": allow_list,
+                }),
+                label: lang
+                    .pick("应用反扫描设置", "Apply anti-scan settings")
+                    .to_string(),
+            });
+        }
+        ui.add_space(6.0);
+
+        ui.strong(lang.pick("扫描事件", "Scan events"));
+        if let Some(view) = &view {
+            if view.events.is_empty() {
+                ui.label(lang.pick("暂无扫描事件。", "No scan events yet."));
+            } else {
+                let events = view.events.clone();
+                egui_extras::TableBuilder::new(ui)
+                    .striped(true)
+                    .resizable(true)
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(egui_extras::Column::initial(150.0).clip(true))
+                    .column(egui_extras::Column::initial(130.0).clip(true))
+                    .column(egui_extras::Column::exact(70.0))
+                    .column(egui_extras::Column::initial(70.0).clip(true))
+                    .column(egui_extras::Column::initial(80.0).clip(true))
+                    .column(egui_extras::Column::remainder().clip(true))
+                    .header(24.0, |mut header| {
+                        for key in [
+                            lang.pick("时间", "Time"),
+                            lang.pick("来源 IP", "Source IP"),
+                            lang.pick("级别", "Severity"),
+                            lang.pick("端口数", "Ports"),
+                            lang.pick("本机 IP 数", "Local IPs"),
+                            lang.pick("摘要", "Summary"),
+                        ] {
+                            header.col(|ui| {
+                                ui.strong(key);
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(22.0, events.len(), |mut row| {
+                            let event = &events[row.index()];
+                            row.col(|ui| {
+                                ui.monospace(format_local_time(event.time_unix_ms));
+                            });
+                            row.col(|ui| {
+                                ui.monospace(&event.source_ip)
+                                    .on_hover_text(&event.source_ip);
+                            });
+                            row.col(|ui| {
+                                ui.label(&event.severity);
+                            });
+                            row.col(|ui| {
+                                ui.monospace(event.unique_ports.to_string());
+                            });
+                            row.col(|ui| {
+                                ui.monospace(event.unique_local_ips.to_string());
+                            });
+                            row.col(|ui| {
+                                ui.label(&event.summary).on_hover_text(&event.summary);
+                            });
+                        });
+                    });
+            }
+        }
+
+        ui.add_space(6.0);
+        let mut clear_antiscan_clicked = false;
+        ui.horizontal(|ui| {
+            ui.strong(lang.pick("当前封禁", "Active blocks"));
+            ui.separator();
+            if ui
+                .button(lang.pick("解除全部封禁", "Release all blocks"))
+                .clicked()
+            {
+                pending.push(PendingAction {
+                    command: RELEASE_ANTISCAN_BLOCK,
+                    params: json!({ "value": "" }),
+                    label: lang
+                        .pick("解除全部反扫描封禁", "Release all anti-scan blocks")
+                        .to_string(),
+                });
+            }
+            if ui.button(lang.pick("清空事件…", "Clear events…")).clicked() {
+                clear_antiscan_clicked = true;
+            }
+        });
+        if clear_antiscan_clicked {
+            self.nt_confirm_clear = Some("antiscan");
+        }
+        if self.nt_confirm_clear == Some("antiscan") {
+            let mut confirmed = false;
+            let mut cancelled = false;
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    lang.pick("确认清空全部反扫描事件？", "Clear all anti-scan events?"),
+                );
+                if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
+                    confirmed = true;
+                }
+                if ui.button(lang.pick("取消", "Cancel")).clicked() {
+                    cancelled = true;
+                }
+            });
+            if confirmed {
+                pending.push(PendingAction {
+                    command: CLEAR_ANTISCAN,
+                    params: Value::Null,
+                    label: lang
+                        .pick("清空反扫描事件", "Clear anti-scan events")
+                        .to_string(),
+                });
+                self.nt_confirm_clear = None;
+            }
+            if cancelled {
+                self.nt_confirm_clear = None;
+            }
+        }
+        if let Some(view) = &view {
+            if view.blocks.is_empty() {
+                ui.label(lang.pick("当前没有封禁来源。", "No blocked sources."));
+            } else {
+                let blocks: Vec<AntiScanBlockDto> = view.blocks.clone();
+                egui_extras::TableBuilder::new(ui)
+                    .striped(true)
+                    .resizable(true)
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(egui_extras::Column::initial(130.0).clip(true))
+                    .column(egui_extras::Column::initial(150.0).clip(true))
+                    .column(egui_extras::Column::initial(150.0).clip(true))
+                    .column(egui_extras::Column::remainder().clip(true))
+                    .column(egui_extras::Column::exact(80.0))
+                    .header(24.0, |mut header| {
+                        for key in [
+                            lang.pick("来源 IP", "Source IP"),
+                            lang.pick("创建时间", "Created"),
+                            lang.pick("到期时间", "Expires"),
+                            lang.pick("摘要", "Summary"),
+                            lang.pick("操作", "Actions"),
+                        ] {
+                            header.col(|ui| {
+                                ui.strong(key);
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(22.0, blocks.len(), |mut row| {
+                            let block = &blocks[row.index()];
+                            row.col(|ui| {
+                                ui.monospace(&block.source_ip)
+                                    .on_hover_text(&block.source_ip);
+                            });
+                            row.col(|ui| {
+                                ui.monospace(format_local_time(block.created_unix_ms));
+                            });
+                            row.col(|ui| {
+                                ui.monospace(format_local_time(block.expires_unix_ms));
+                            });
+                            row.col(|ui| {
+                                ui.label(&block.summary).on_hover_text(&block.summary);
+                            });
+                            row.col(|ui| {
+                                if ui.small_button(lang.pick("解除", "Release")).clicked() {
+                                    pending.push(PendingAction {
+                                        command: RELEASE_ANTISCAN_BLOCK,
+                                        params: json!({ "value": block.source_ip.clone() }),
+                                        label: format!(
+                                            "{} {}",
+                                            lang.pick("解除封禁", "Release block"),
+                                            block.source_ip
+                                        ),
+                                    });
+                                }
+                            });
+                        });
+                    });
+            }
+        }
+        self.flush_actions(pending);
+    }
+
+    fn lan_section(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let mut switch_sub: Option<LanSubTab> = None;
+        ui.horizontal_wrapped(|ui| {
+            for sub in LanSubTab::ALL {
+                if ui
+                    .selectable_label(self.lan_sub_tab == sub, sub.label(lang))
+                    .clicked()
+                    && self.lan_sub_tab != sub
+                {
+                    switch_sub = Some(sub);
+                }
+            }
+        });
+        if let Some(sub) = switch_sub {
+            self.lan_sub_tab = sub;
+            self.nt_confirm_clear = None;
+            let now = self.now_ms();
+            if self.scheduler.force_start(RefreshTask::Lan, now) {
+                self.spawn_lan_tab_query();
+            }
+        }
+        ui.add_space(4.0);
+        match self.lan_sub_tab {
+            LanSubTab::Devices => self.lan_devices_section(ui),
+            LanSubTab::Ipv6 => self.ipv6_security_section(ui),
+            LanSubTab::DnsSecurity => self.dns_security_section(ui),
+            LanSubTab::NameResolution => self.name_resolution_section(ui),
+        }
+    }
+
+    fn lan_devices_section(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let view = self.lan_view.clone();
+        let local_error = self.lan_error.clone();
+        let mut manual_refresh = false;
+        let scanning = view.as_ref().map(|v| v.scanning).unwrap_or(false);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(lang.pick(
+                "局域网设备发现（ARP/DHCP）",
+                "LAN device discovery (ARP/DHCP)",
+            ));
+            ui.separator();
+            if self.scheduler.is_in_flight(RefreshTask::Lan) {
+                ui.label(lang.pick("刷新中…", "Refreshing…"));
+            } else {
+                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+            }
+            if ui.button(lang.text(Text::Refresh)).clicked() {
+                manual_refresh = true;
+            }
+        });
+        if manual_refresh {
+            let now = self.now_ms();
+            self.request_manual_refresh(now);
+        }
+        if let Some(err) = &local_error {
+            ui.colored_label(
+                TRAFFIC_WARN_COLOR,
+                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
+            );
+        }
+        if let Some(view) = &view {
+            let status = &view.status;
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(lang.pick("状态", "Status"));
+                ui.separator();
+                if status.enabled {
+                    ui.colored_label(TRAFFIC_OK_COLOR, lang.pick("已启用", "Enabled"));
+                } else {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("未启用", "Disabled"));
+                }
+                ui.separator();
+                if status.collecting {
+                    ui.colored_label(TRAFFIC_OK_COLOR, lang.pick("采集中", "Collecting"));
+                } else {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("未采集", "Not collecting"));
+                }
+                if status.npcap_available {
+                    ui.separator();
+                    ui.label(lang.pick("Npcap 可用", "Npcap available"));
+                } else {
+                    ui.separator();
+                    ui.colored_label(
+                        TRAFFIC_WARN_COLOR,
+                        lang.pick("Npcap 不可用", "Npcap unavailable"),
+                    );
+                }
+                ui.separator();
+                ui.label(format!(
+                    "{} {}",
+                    lang.pick("设备数", "Devices"),
+                    status.device_count
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{} {}",
+                    lang.pick("事件数", "Events"),
+                    status.event_count
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{} {}",
+                    lang.pick("信任数", "Trusted"),
+                    status.trusted_count
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{} {}",
+                    lang.pick("封禁数", "Blocked"),
+                    status.blocked_count
+                ));
+                if view.scanning {
+                    ui.separator();
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("主动扫描中…", "Scanning…"));
+                }
+            });
+            if let Some(err) = status
+                .last_error
+                .as_deref()
+                .map(str::trim)
+                .filter(|err| !err.is_empty())
+            {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
+                );
+            }
+        } else if local_error.is_none() {
+            ui.label(lang.pick("正在查询局域网状态…", "Loading LAN status…"));
+        }
+        ui.add_space(4.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(
+                &mut self.lan_enabled_input,
+                lang.pick("启用局域网防护", "Enable LAN protection"),
+            );
+            ui.separator();
+            ui.checkbox(
+                &mut self.lan_auto_block_dhcp_input,
+                lang.pick("自动封禁非法 DHCP", "Auto-block rogue DHCP"),
+            );
+            ui.separator();
+            ui.label(lang.pick("保留天数", "Retention"));
+            let unit = lang.pick("天", "days");
+            egui::ComboBox::from_id_salt("lan_retention")
+                .selected_text(format!("{} {unit}", self.lan_retention_days_input))
+                .show_ui(ui, |ui| {
+                    for days in LAN_RETENTION_DAYS {
+                        ui.selectable_value(
+                            &mut self.lan_retention_days_input,
+                            days,
+                            format!("{days} {unit}"),
+                        );
+                    }
+                });
+        });
+        let mut apply_lan = false;
+        ui.horizontal(|ui| {
+            if ui.button(lang.pick("应用设置", "Apply settings")).clicked() {
+                apply_lan = true;
+            }
+        });
+        if apply_lan {
+            pending.push(PendingAction {
+                command: CONFIGURE_LAN,
+                params: json!({
+                    "enabled": self.lan_enabled_input,
+                    "autoBlockDhcp": self.lan_auto_block_dhcp_input,
+                    "retentionDays": self.lan_retention_days_input,
+                }),
+                label: lang
+                    .pick("应用局域网设置", "Apply LAN settings")
+                    .to_string(),
+            });
+        }
+
+        let mut start_scan = false;
+        let mut stop_scan = false;
+        let mut reset_baseline = false;
+        let mut clear_events = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    !scanning,
+                    egui::Button::new(lang.pick("主动扫描", "Scan now")),
+                )
+                .clicked()
+            {
+                start_scan = true;
+            }
+            if ui
+                .add_enabled(
+                    scanning,
+                    egui::Button::new(lang.pick("停止扫描", "Stop scan")),
+                )
+                .clicked()
+            {
+                stop_scan = true;
+            }
+            if ui
+                .button(lang.pick("重置基线…", "Reset baseline…"))
+                .clicked()
+            {
+                reset_baseline = true;
+            }
+            if ui.button(lang.pick("清空事件…", "Clear events…")).clicked() {
+                clear_events = true;
+            }
+        });
+        if start_scan {
+            pending.push(PendingAction {
+                command: SCAN_LAN,
+                params: Value::Null,
+                label: lang.pick("主动扫描局域网", "Scan LAN").to_string(),
+            });
+        }
+        if stop_scan {
+            pending.push(PendingAction {
+                command: STOP_LAN_SCAN,
+                params: Value::Null,
+                label: lang.pick("停止局域网扫描", "Stop LAN scan").to_string(),
+            });
+        }
+        if reset_baseline {
+            self.nt_confirm_clear = Some("lan_baseline");
+        }
+        if clear_events {
+            self.nt_confirm_clear = Some("lan_clear");
+        }
+        if self.nt_confirm_clear == Some("lan_baseline") {
+            let mut confirmed = false;
+            let mut cancelled = false;
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    lang.pick("确认重置局域网设备基线？", "Reset LAN device baseline?"),
+                );
+                if ui.button(lang.pick("确认重置", "Confirm reset")).clicked() {
+                    confirmed = true;
+                }
+                if ui.button(lang.pick("取消", "Cancel")).clicked() {
+                    cancelled = true;
+                }
+            });
+            if confirmed {
+                pending.push(PendingAction {
+                    command: RESET_LAN_BASELINE,
+                    params: Value::Null,
+                    label: lang
+                        .pick("重置局域网基线", "Reset LAN baseline")
+                        .to_string(),
+                });
+                self.nt_confirm_clear = None;
+            }
+            if cancelled {
+                self.nt_confirm_clear = None;
+            }
+        }
+        if self.nt_confirm_clear == Some("lan_clear") {
+            let mut confirmed = false;
+            let mut cancelled = false;
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    lang.pick("确认清空全部局域网事件？", "Clear all LAN events?"),
+                );
+                if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
+                    confirmed = true;
+                }
+                if ui.button(lang.pick("取消", "Cancel")).clicked() {
+                    cancelled = true;
+                }
+            });
+            if confirmed {
+                pending.push(PendingAction {
+                    command: CLEAR_LAN,
+                    params: Value::Null,
+                    label: lang.pick("清空局域网事件", "Clear LAN events").to_string(),
+                });
+                self.nt_confirm_clear = None;
+            }
+            if cancelled {
+                self.nt_confirm_clear = None;
+            }
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.pick("信任设备（MAC/IP）", "Trust device (MAC/IP)"));
+            ui.add(egui::TextEdit::singleline(&mut self.lan_trust_input).desired_width(160.0));
+            let value = self.lan_trust_input.trim().to_string();
+            if ui.button(lang.pick("添加信任", "Trust")).clicked() && !value.is_empty() {
+                pending.push(PendingAction {
+                    command: TRUST_LAN,
+                    params: json!({ "value": value.clone() }),
+                    label: format!("{} {value}", lang.pick("信任设备", "Trust device")),
+                });
+            }
+            if ui.button(lang.pick("移除信任", "Untrust")).clicked() && !value.is_empty() {
+                pending.push(PendingAction {
+                    command: UNTRUST_LAN,
+                    params: json!({ "value": value.clone() }),
+                    label: format!("{} {value}", lang.pick("移除信任", "Untrust device")),
+                });
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.pick("临时封禁来源 IP", "Temporary block source IP"));
+            ui.add(egui::TextEdit::singleline(&mut self.lan_block_ip_input).desired_width(150.0));
+            ui.label(lang.pick("类别", "Category"));
+            let current_category = self.lan_block_category_input.clone();
+            egui::ComboBox::from_id_salt("lan_block_category")
+                .selected_text(current_category)
+                .show_ui(ui, |ui| {
+                    for category in LAN_BLOCK_CATEGORIES {
+                        ui.selectable_value(
+                            &mut self.lan_block_category_input,
+                            category.to_string(),
+                            category,
+                        );
+                    }
+                });
+            ui.label(lang.pick("分钟", "Minutes"));
+            ui.add(egui::DragValue::new(&mut self.lan_block_minutes_input).range(1..=1440));
+            let ip = self.lan_block_ip_input.trim().to_string();
+            if ui.button(lang.pick("封禁", "Block")).clicked() && !ip.is_empty() {
+                pending.push(PendingAction {
+                    command: BLOCK_LAN_DHCP,
+                    params: json!({
+                        "sourceIp": ip.clone(),
+                        "category": self.lan_block_category_input.clone(),
+                        "minutes": self.lan_block_minutes_input,
+                    }),
+                    label: format!("{} {ip}", lang.pick("临时封禁", "Block IP")),
+                });
+            }
+        });
+        ui.add_space(6.0);
+
+        ui.strong(lang.pick("设备列表", "Devices"));
+        if let Some(view) = &view {
+            if !view.trusted.is_empty() {
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("已信任", "Trusted"),
+                    view.trusted.join(", ")
+                ));
+            }
+            if view.devices.is_empty() {
+                ui.label(lang.pick("暂无设备记录。", "No devices yet."));
+            } else {
+                let devices = view.devices.clone();
+                let trusted = view.trusted.clone();
+                egui_extras::TableBuilder::new(ui)
+                    .striped(true)
+                    .resizable(true)
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(egui_extras::Column::initial(130.0).clip(true))
+                    .column(egui_extras::Column::initial(120.0).clip(true))
+                    .column(egui_extras::Column::initial(130.0).clip(true))
+                    .column(egui_extras::Column::initial(130.0).clip(true))
+                    .column(egui_extras::Column::initial(145.0).clip(true))
+                    .column(egui_extras::Column::initial(145.0).clip(true))
+                    .column(egui_extras::Column::exact(70.0))
+                    .header(24.0, |mut header| {
+                        for key in [
+                            "MAC",
+                            lang.pick("IP", "IP"),
+                            lang.pick("主机名", "Hostname"),
+                            lang.pick("厂商", "Vendor"),
+                            lang.pick("首次发现", "First seen"),
+                            lang.pick("最近发现", "Last seen"),
+                            lang.pick("信任", "Trusted"),
+                        ] {
+                            header.col(|ui| {
+                                ui.strong(key);
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(22.0, devices.len(), |mut row| {
+                            let device = &devices[row.index()];
+                            let is_trusted = trusted.iter().any(|entry| {
+                                let entry = entry.trim();
+                                !entry.is_empty()
+                                    && (entry.eq_ignore_ascii_case(device.mac.trim())
+                                        || (!device.ip.trim().is_empty()
+                                            && entry.eq_ignore_ascii_case(device.ip.trim())))
+                            });
+                            row.col(|ui| {
+                                ui.monospace(&device.mac).on_hover_text(&device.mac);
+                            });
+                            row.col(|ui| {
+                                let ip = if device.ip.is_empty() {
+                                    "-"
+                                } else {
+                                    device.ip.as_str()
+                                };
+                                ui.monospace(ip).on_hover_text(ip);
+                            });
+                            row.col(|ui| {
+                                let host = if device.hostname.is_empty() {
+                                    "-"
+                                } else {
+                                    device.hostname.as_str()
+                                };
+                                ui.label(host).on_hover_text(host);
+                            });
+                            row.col(|ui| {
+                                ui.label(&device.vendor).on_hover_text(&device.vendor);
+                            });
+                            row.col(|ui| {
+                                ui.monospace(format_local_time(device.first_seen_unix_ms));
+                            });
+                            row.col(|ui| {
+                                ui.monospace(format_local_time(device.last_seen_unix_ms));
+                            });
+                            row.col(|ui| {
+                                if is_trusted {
+                                    ui.colored_label(
+                                        TRAFFIC_OK_COLOR,
+                                        lang.pick("已信任", "Trusted"),
+                                    );
+                                } else {
+                                    ui.label("-");
+                                }
+                            });
+                        });
+                    });
+            }
+        }
+
+        ui.add_space(6.0);
+        ui.strong(lang.pick("事件", "Events"));
+        if let Some(view) = &view {
+            if view.events.is_empty() {
+                ui.label(lang.pick("暂无局域网事件。", "No LAN events yet."));
+            } else {
+                let events = view.events.clone();
+                let category = self.lan_block_category_input.clone();
+                let minutes = self.lan_block_minutes_input;
+                lan_events_table(
+                    ui,
+                    lang,
+                    &events,
+                    Some((BLOCK_LAN_DHCP, category.as_str(), minutes)),
+                    &mut pending,
+                );
+            }
+        }
+        self.flush_actions(pending);
+    }
+
+    fn ipv6_security_section(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let view = self.ipv6_view.clone();
+        let local_error = self.ipv6_error.clone();
+        let mut manual_refresh = false;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(lang.pick("IPv6 安全（P6）", "IPv6 security (P6)"));
+            ui.separator();
+            if self.scheduler.is_in_flight(RefreshTask::Lan) {
+                ui.label(lang.pick("刷新中…", "Refreshing…"));
+            } else {
+                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+            }
+            if ui.button(lang.text(Text::Refresh)).clicked() {
+                manual_refresh = true;
+            }
+        });
+        if manual_refresh {
+            let now = self.now_ms();
+            self.request_manual_refresh(now);
+        }
+        if let Some(err) = &local_error {
+            ui.colored_label(
+                TRAFFIC_WARN_COLOR,
+                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
+            );
+        }
+        if let Some(view) = &view {
+            render_security_status(ui, lang, &view.status);
+        } else if local_error.is_none() {
+            ui.label(lang.pick("正在查询 IPv6 安全状态…", "Loading IPv6 security status…"));
+        }
+        ui.add_space(4.0);
+
+        let mut reset_baseline = false;
+        let mut clear_events = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(lang.pick("重置基线", "Reset baseline")).clicked() {
+                reset_baseline = true;
+            }
+            if ui.button(lang.pick("清空事件…", "Clear events…")).clicked() {
+                clear_events = true;
+            }
+        });
+        if reset_baseline {
+            pending.push(PendingAction {
+                command: RESET_IPV6_BASELINE,
+                params: Value::Null,
+                label: lang
+                    .pick("重置 IPv6 基线", "Reset IPv6 baseline")
+                    .to_string(),
+            });
+        }
+        if clear_events {
+            self.nt_confirm_clear = Some("ipv6_clear");
+        }
+        if self.nt_confirm_clear == Some("ipv6_clear") {
+            let mut confirmed = false;
+            let mut cancelled = false;
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    lang.pick(
+                        "确认清空全部 IPv6 安全事件？",
+                        "Clear all IPv6 security events?",
+                    ),
+                );
+                if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
+                    confirmed = true;
+                }
+                if ui.button(lang.pick("取消", "Cancel")).clicked() {
+                    cancelled = true;
+                }
+            });
+            if confirmed {
+                pending.push(PendingAction {
+                    command: CLEAR_IPV6_SECURITY,
+                    params: Value::Null,
+                    label: lang
+                        .pick("清空 IPv6 安全事件", "Clear IPv6 security events")
+                        .to_string(),
+                });
+                self.nt_confirm_clear = None;
+            }
+            if cancelled {
+                self.nt_confirm_clear = None;
+            }
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.pick("信任 IPv6 地址", "Trust IPv6 address"));
+            ui.add(egui::TextEdit::singleline(&mut self.ipv6_trust_input).desired_width(220.0));
+            let value = self.ipv6_trust_input.trim().to_string();
+            if ui.button(lang.pick("添加信任", "Trust")).clicked() && !value.is_empty() {
+                pending.push(PendingAction {
+                    command: TRUST_IPV6,
+                    params: json!({ "value": value.clone() }),
+                    label: format!("{} {value}", lang.pick("信任 IPv6", "Trust IPv6")),
+                });
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.pick("封禁 IPv6 来源", "Block IPv6 source"));
+            ui.add(egui::TextEdit::singleline(&mut self.ipv6_block_ip_input).desired_width(220.0));
+            ui.label(lang.pick("分钟", "Minutes"));
+            ui.add(egui::DragValue::new(&mut self.ipv6_block_minutes_input).range(1..=1440));
+            let ip = self.ipv6_block_ip_input.trim().to_string();
+            if ui.button(lang.pick("封禁", "Block")).clicked() && !ip.is_empty() {
+                pending.push(PendingAction {
+                    command: BLOCK_IPV6,
+                    params: json!({
+                        "sourceIp": ip.clone(),
+                        "category": "ipv6",
+                        "minutes": self.ipv6_block_minutes_input,
+                    }),
+                    label: format!("{} {ip}", lang.pick("封禁 IPv6", "Block IPv6")),
+                });
+            }
+        });
+        ui.add_space(6.0);
+
+        if let Some(view) = &view {
+            if !view.trusted.is_empty() {
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("已信任", "Trusted"),
+                    view.trusted.join(", ")
+                ));
+            }
+            ui.strong(lang.pick("IPv6 事件", "IPv6 events"));
+            let ipv6_events: Vec<LanEventDto> = view
+                .events
+                .iter()
+                .filter(|event| event.category.eq_ignore_ascii_case("ipv6"))
+                .cloned()
+                .collect();
+            if ipv6_events.is_empty() {
+                ui.label(lang.pick("暂无 IPv6 事件。", "No IPv6 events yet."));
+            } else {
+                lan_events_table(ui, lang, &ipv6_events, None, &mut pending);
+            }
+            ui.add_space(6.0);
+            ui.strong(lang.pick("IPv6 封禁", "IPv6 blocks"));
+            if view.blocks.is_empty() {
+                ui.label(lang.pick("当前没有 IPv6 封禁。", "No IPv6 blocks."));
+            } else {
+                lan_blocks_table(ui, lang, &view.blocks);
+            }
+        }
+        self.flush_actions(pending);
+    }
+
+    fn dns_security_section(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let view = self.dns_security_view.clone();
+        let local_error = self.dns_security_error.clone();
+        let mut manual_refresh = false;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(lang.pick("DNS 安全（P6）", "DNS security (P6)"));
+            ui.separator();
+            if self.scheduler.is_in_flight(RefreshTask::Lan) {
+                ui.label(lang.pick("刷新中…", "Refreshing…"));
+            } else {
+                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+            }
+            if ui.button(lang.text(Text::Refresh)).clicked() {
+                manual_refresh = true;
+            }
+        });
+        if manual_refresh {
+            let now = self.now_ms();
+            self.request_manual_refresh(now);
+        }
+        if let Some(err) = &local_error {
+            ui.colored_label(
+                TRAFFIC_WARN_COLOR,
+                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
+            );
+        }
+        if let Some(view) = &view {
+            render_security_status(ui, lang, &view.status);
+        } else if local_error.is_none() {
+            ui.label(lang.pick("正在查询 DNS 安全状态…", "Loading DNS security status…"));
+        }
+        ui.add_space(4.0);
+
+        let mut clear_events = false;
+        ui.horizontal(|ui| {
+            if ui.button(lang.pick("清空事件…", "Clear events…")).clicked() {
+                clear_events = true;
+            }
+        });
+        if clear_events {
+            self.nt_confirm_clear = Some("dns_security");
+        }
+        if self.nt_confirm_clear == Some("dns_security") {
+            let mut confirmed = false;
+            let mut cancelled = false;
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    lang.pick(
+                        "确认清空全部 DNS 安全事件？",
+                        "Clear all DNS security events?",
+                    ),
+                );
+                if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
+                    confirmed = true;
+                }
+                if ui.button(lang.pick("取消", "Cancel")).clicked() {
+                    cancelled = true;
+                }
+            });
+            if confirmed {
+                pending.push(PendingAction {
+                    command: CLEAR_DNS_SECURITY,
+                    params: Value::Null,
+                    label: lang
+                        .pick("清空 DNS 安全事件", "Clear DNS security events")
+                        .to_string(),
+                });
+                self.nt_confirm_clear = None;
+            }
+            if cancelled {
+                self.nt_confirm_clear = None;
+            }
+        }
+        ui.add_space(6.0);
+
+        if let Some(view) = &view {
+            ui.strong(lang.pick("已信任 / 学习到的域名", "Trusted / learned domains"));
+            if view.trusted.is_empty() {
+                ui.label(lang.pick("暂无信任或学习记录。", "No trusted or learned entries yet."));
+            } else {
+                ui.label(view.trusted.join(", "));
+            }
+            ui.add_space(6.0);
+            ui.strong(lang.pick("DNS 安全事件", "DNS security events"));
+            if view.events.is_empty() {
+                ui.label(lang.pick("暂无 DNS 安全事件。", "No DNS security events yet."));
+            } else {
+                lan_events_table(ui, lang, &view.events, None, &mut pending);
+            }
+            if !view.blocks.is_empty() {
+                ui.add_space(6.0);
+                ui.strong(lang.pick("DNS 封禁", "DNS blocks"));
+                lan_blocks_table(ui, lang, &view.blocks);
+            }
+        }
+        self.flush_actions(pending);
+    }
+
+    fn name_resolution_section(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let view = self.name_res_view.clone();
+        let local_error = self.name_res_error.clone();
+        let mut manual_refresh = false;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(lang.pick("名称解析安全（P6）", "Name resolution security (P6)"));
+            ui.separator();
+            if self.scheduler.is_in_flight(RefreshTask::Lan) {
+                ui.label(lang.pick("刷新中…", "Refreshing…"));
+            } else {
+                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+            }
+            if ui.button(lang.text(Text::Refresh)).clicked() {
+                manual_refresh = true;
+            }
+        });
+        if manual_refresh {
+            let now = self.now_ms();
+            self.request_manual_refresh(now);
+        }
+        if let Some(err) = &local_error {
+            ui.colored_label(
+                TRAFFIC_WARN_COLOR,
+                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
+            );
+        }
+        if let Some(view) = &view {
+            render_security_status(ui, lang, &view.status);
+        } else if local_error.is_none() {
+            ui.label(lang.pick(
+                "正在查询名称解析安全状态…",
+                "Loading name resolution security status…",
+            ));
+        }
+        ui.add_space(4.0);
+
+        let mut clear_events = false;
+        ui.horizontal(|ui| {
+            if ui.button(lang.pick("清空事件…", "Clear events…")).clicked() {
+                clear_events = true;
+            }
+        });
+        if clear_events {
+            self.nt_confirm_clear = Some("name_resolution");
+        }
+        if self.nt_confirm_clear == Some("name_resolution") {
+            let mut confirmed = false;
+            let mut cancelled = false;
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    lang.pick(
+                        "确认清空全部名称解析安全事件？",
+                        "Clear all name resolution security events?",
+                    ),
+                );
+                if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
+                    confirmed = true;
+                }
+                if ui.button(lang.pick("取消", "Cancel")).clicked() {
+                    cancelled = true;
+                }
+            });
+            if confirmed {
+                pending.push(PendingAction {
+                    command: CLEAR_NAME_RESOLUTION,
+                    params: Value::Null,
+                    label: lang
+                        .pick("清空名称解析安全事件", "Clear name resolution events")
+                        .to_string(),
+                });
+                self.nt_confirm_clear = None;
+            }
+            if cancelled {
+                self.nt_confirm_clear = None;
+            }
+        }
+        ui.add_space(6.0);
+
+        if let Some(view) = &view {
+            ui.strong(lang.pick("已信任 / 学习到的名称", "Trusted / learned names"));
+            if view.trusted.is_empty() {
+                ui.label(lang.pick("暂无信任或学习记录。", "No trusted or learned entries yet."));
+            } else {
+                ui.label(view.trusted.join(", "));
+            }
+            ui.add_space(6.0);
+            ui.strong(lang.pick("名称解析事件", "Name resolution events"));
+            if view.events.is_empty() {
+                ui.label(lang.pick("暂无名称解析安全事件。", "No name resolution events yet."));
+            } else {
+                lan_events_table(ui, lang, &view.events, None, &mut pending);
+            }
+            if !view.blocks.is_empty() {
+                ui.add_space(6.0);
+                ui.strong(lang.pick("名称解析封禁", "Name resolution blocks"));
+                lan_blocks_table(ui, lang, &view.blocks);
+            }
         }
         self.flush_actions(pending);
     }
@@ -3277,6 +5324,8 @@ impl eframe::App for WagApp {
         }
         let now_ms = self.now_ms();
         self.poll_background();
+        self.pump_auto_blocks();
+        self.pump_toasts();
         self.maybe_start_refresh(now_ms);
         ui.ctx().request_repaint_after(Duration::from_millis(200));
 
@@ -3287,6 +5336,231 @@ impl eframe::App for WagApp {
             .show(ui, |ui| self.nav_panel(ui));
         egui::CentralPanel::default().show(ui, |ui| self.central_panel(ui));
     }
+}
+
+fn parse_allow_list(input: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in input.split(['\n', '\r', ',', ';', '，', '；']) {
+        let item = token.trim();
+        if item.is_empty() {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(item))
+        {
+            out.push(item.to_string());
+        }
+    }
+    out
+}
+
+fn lang_tray_tooltip(lang: Lang, alert: bool) -> &'static str {
+    if alert {
+        lang.pick(
+            "WinAppGuard - 新程序联网提醒",
+            "WinAppGuard - New program alert",
+        )
+    } else {
+        "WinAppGuard"
+    }
+}
+
+fn render_security_status(ui: &mut egui::Ui, lang: Lang, status: &contracts::LanStatusDto) {
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(lang.pick("状态", "Status"));
+        ui.separator();
+        if status.enabled {
+            ui.colored_label(TRAFFIC_OK_COLOR, lang.pick("已启用", "Enabled"));
+        } else {
+            ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("未启用", "Disabled"));
+        }
+        ui.separator();
+        if status.collecting {
+            ui.colored_label(TRAFFIC_OK_COLOR, lang.pick("采集中", "Collecting"));
+        } else {
+            ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("未采集", "Not collecting"));
+        }
+        ui.separator();
+        if status.npcap_available {
+            ui.label(lang.pick("Npcap 可用", "Npcap available"));
+        } else {
+            ui.colored_label(
+                TRAFFIC_WARN_COLOR,
+                lang.pick("Npcap 不可用", "Npcap unavailable"),
+            );
+        }
+        ui.separator();
+        ui.label(format!(
+            "{} {}",
+            lang.pick("事件数", "Events"),
+            status.event_count
+        ));
+        ui.separator();
+        ui.label(format!(
+            "{} {}",
+            lang.pick("信任数", "Trusted"),
+            status.trusted_count
+        ));
+        ui.separator();
+        ui.label(format!(
+            "{} {}",
+            lang.pick("封禁数", "Blocked"),
+            status.blocked_count
+        ));
+    });
+    if let Some(err) = status
+        .last_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|err| !err.is_empty())
+    {
+        ui.colored_label(
+            TRAFFIC_WARN_COLOR,
+            format!("{}: {err}", lang.pick("最近错误", "Last error")),
+        );
+    }
+}
+
+fn lan_events_table(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    events: &[LanEventDto],
+    block: Option<(&'static str, &str, u32)>,
+    pending: &mut Vec<PendingAction>,
+) {
+    let show_action = block.is_some();
+    let mut builder = egui_extras::TableBuilder::new(ui)
+        .striped(true)
+        .resizable(true)
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .column(egui_extras::Column::initial(150.0).clip(true))
+        .column(egui_extras::Column::initial(64.0).clip(true))
+        .column(egui_extras::Column::initial(64.0).clip(true))
+        .column(egui_extras::Column::initial(150.0).clip(true))
+        .column(egui_extras::Column::remainder().clip(true));
+    if show_action {
+        builder = builder.column(egui_extras::Column::exact(80.0));
+    }
+    builder
+        .header(24.0, |mut header| {
+            for key in [
+                lang.pick("时间", "Time"),
+                lang.pick("类别", "Category"),
+                lang.pick("级别", "Severity"),
+                lang.pick("来源", "Source"),
+                lang.pick("摘要", "Summary"),
+            ] {
+                header.col(|ui| {
+                    ui.strong(key);
+                });
+            }
+            if show_action {
+                header.col(|ui| {
+                    ui.strong(lang.pick("操作", "Actions"));
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(22.0, events.len(), |mut row| {
+                let event = &events[row.index()];
+                row.col(|ui| {
+                    ui.monospace(format_local_time(event.time_unix_ms));
+                });
+                row.col(|ui| {
+                    ui.label(&event.category).on_hover_text(&event.category);
+                });
+                row.col(|ui| {
+                    ui.label(&event.severity);
+                });
+                row.col(|ui| {
+                    let source = if event.source_ip.trim().is_empty() {
+                        if event.source_mac.trim().is_empty() {
+                            "-".to_string()
+                        } else {
+                            event.source_mac.clone()
+                        }
+                    } else if event.source_mac.trim().is_empty() {
+                        event.source_ip.clone()
+                    } else {
+                        format!("{} ({})", event.source_ip, event.source_mac)
+                    };
+                    ui.monospace(source.as_str()).on_hover_text(source.as_str());
+                });
+                row.col(|ui| {
+                    ui.label(&event.summary).on_hover_text(&event.summary);
+                });
+                if let Some((command, fallback_category, minutes)) = block {
+                    row.col(|ui| {
+                        let source_ip = event.source_ip.trim();
+                        if source_ip.is_empty() {
+                            ui.label("-");
+                        } else if ui.small_button(lang.pick("封禁", "Block")).clicked() {
+                            let category = if event.category.trim().is_empty() {
+                                fallback_category.to_string()
+                            } else {
+                                event.category.clone()
+                            };
+                            pending.push(PendingAction {
+                                command,
+                                params: json!({
+                                    "sourceIp": source_ip,
+                                    "category": category,
+                                    "minutes": minutes,
+                                }),
+                                label: format!("{} {source_ip}", lang.pick("临时封禁", "Block IP")),
+                            });
+                        }
+                    });
+                }
+            });
+        });
+}
+
+fn lan_blocks_table(ui: &mut egui::Ui, lang: Lang, blocks: &[LanBlockDto]) {
+    egui_extras::TableBuilder::new(ui)
+        .striped(true)
+        .resizable(true)
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .column(egui_extras::Column::initial(150.0).clip(true))
+        .column(egui_extras::Column::initial(70.0).clip(true))
+        .column(egui_extras::Column::initial(150.0).clip(true))
+        .column(egui_extras::Column::initial(150.0).clip(true))
+        .column(egui_extras::Column::remainder().clip(true))
+        .header(24.0, |mut header| {
+            for key in [
+                lang.pick("来源", "Source"),
+                lang.pick("类别", "Category"),
+                lang.pick("创建时间", "Created"),
+                lang.pick("到期时间", "Expires"),
+                lang.pick("摘要", "Summary"),
+            ] {
+                header.col(|ui| {
+                    ui.strong(key);
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(22.0, blocks.len(), |mut row| {
+                let block = &blocks[row.index()];
+                row.col(|ui| {
+                    ui.monospace(&block.source_ip)
+                        .on_hover_text(&block.source_ip);
+                });
+                row.col(|ui| {
+                    ui.label(&block.category).on_hover_text(&block.category);
+                });
+                row.col(|ui| {
+                    ui.monospace(format_local_time(block.created_unix_ms));
+                });
+                row.col(|ui| {
+                    ui.monospace(format_local_time(block.expires_unix_ms));
+                });
+                row.col(|ui| {
+                    ui.label(&block.summary).on_hover_text(&block.summary);
+                });
+            });
+        });
 }
 
 fn signature_label(status: SignatureStatus, lang: Lang) -> &'static str {
@@ -3651,15 +5925,26 @@ mod tests {
         let defaults: UiSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(defaults.language, "zh");
         assert!(defaults.dark);
+        assert!(!defaults.new_program_mode_enabled);
+        assert!(!defaults.new_program_auto_block);
+
+        let legacy: UiSettings = serde_json::from_str(r#"{"language":"en","dark":false}"#).unwrap();
+        assert_eq!(legacy.language, "en");
+        assert!(!legacy.new_program_mode_enabled);
+        assert!(!legacy.new_program_auto_block);
 
         let custom = UiSettings {
             language: "en".to_string(),
             dark: false,
+            new_program_mode_enabled: true,
+            new_program_auto_block: true,
         };
         let json = serde_json::to_string(&custom).unwrap();
         let parsed: UiSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.language, "en");
         assert!(!parsed.dark);
+        assert!(parsed.new_program_mode_enabled);
+        assert!(parsed.new_program_auto_block);
     }
 
     #[test]
@@ -3674,23 +5959,35 @@ mod tests {
         let value = UiSettings {
             language: "en".to_string(),
             dark: false,
+            new_program_mode_enabled: true,
+            new_program_auto_block: true,
         };
         store.save(&value).unwrap();
         let loaded = store.load().unwrap().expect("settings file");
         assert_eq!(loaded.value.language, value.language);
         assert_eq!(loaded.value.dark, value.dark);
+        assert_eq!(
+            loaded.value.new_program_mode_enabled,
+            value.new_program_mode_enabled
+        );
+        assert_eq!(
+            loaded.value.new_program_auto_block,
+            value.new_program_auto_block
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn pages_have_unique_non_empty_titles_in_both_languages() {
-        assert_eq!(UiPage::ALL.len(), 9);
+        assert_eq!(UiPage::ALL.len(), 10);
         for lang in Lang::ALL {
             let titles: Vec<&str> = UiPage::ALL.iter().map(|p| p.title(lang)).collect();
             assert!(titles.iter().all(|t| !t.is_empty()));
             let unique: HashSet<&str> = titles.iter().copied().collect();
             assert_eq!(unique.len(), titles.len(), "{lang:?} 页签标题应唯一");
         }
+        assert_eq!(UiPage::NewPrograms.title(Lang::Zh), "新程序联网提醒");
+        assert_eq!(UiPage::NewPrograms.title(Lang::En), "New Program Alerts");
     }
 
     #[test]
@@ -4077,5 +6374,141 @@ mod tests {
             0
         );
         assert!(normalize_series(&minimal.series.bytes_in, 0).is_empty());
+    }
+
+    #[test]
+    fn allow_list_parsing_trims_dedups_and_splits_separators() {
+        let parsed = parse_allow_list(" 1.1.1.1 , 2.2.2.2\n1.1.1.1;\n , 3.3.3.3 ");
+        assert_eq!(parsed, vec!["1.1.1.1", "2.2.2.2", "3.3.3.3"]);
+        assert!(parse_allow_list("  ,, ").is_empty());
+        assert!(parse_allow_list("").is_empty());
+    }
+
+    #[test]
+    fn protection_tabs_and_lan_subtabs_have_unique_labels() {
+        assert_eq!(ProtectionTab::default(), ProtectionTab::ConfigIntegrity);
+        assert_eq!(LanSubTab::default(), LanSubTab::Devices);
+        for lang in Lang::ALL {
+            let labels: HashSet<&str> = ProtectionTab::ALL.iter().map(|t| t.label(lang)).collect();
+            assert_eq!(labels.len(), ProtectionTab::ALL.len());
+            let sub_labels: HashSet<&str> = LanSubTab::ALL.iter().map(|t| t.label(lang)).collect();
+            assert_eq!(sub_labels.len(), LanSubTab::ALL.len());
+        }
+    }
+
+    #[test]
+    fn p5_p6_dtos_parse_from_json() {
+        let anti: AntiScanView = serde_json::from_value(json!({
+            "status": {
+                "enabled": true,
+                "collecting": true,
+                "npcapAvailable": true,
+                "blockedCount": 1,
+                "eventCount": 2,
+                "lastError": "boom"
+            },
+            "settings": {
+                "enabled": true,
+                "sensitivity": "conservative",
+                "autoBlock": true,
+                "blockTtlMinutes": 30,
+                "allowList": ["10.0.0.1"]
+            },
+            "events": [{
+                "id": "e1",
+                "timeUnixMs": 1_700_000_000_000i64,
+                "sourceIp": "10.0.0.9",
+                "severity": "high",
+                "uniquePorts": 12,
+                "uniqueLocalIps": 2,
+                "summary": "port scan"
+            }],
+            "blocks": [{
+                "sourceIp": "10.0.0.9",
+                "createdUnixMs": 1_700_000_000_000i64,
+                "expiresUnixMs": 1_700_000_600_000i64,
+                "summary": "auto block"
+            }]
+        }))
+        .unwrap();
+        assert!(anti.status.enabled);
+        assert_eq!(anti.status.blocked_count, 1);
+        assert_eq!(anti.settings.allow_list, vec!["10.0.0.1"]);
+        assert_eq!(anti.events[0].unique_ports, 12);
+        assert_eq!(anti.blocks[0].source_ip, "10.0.0.9");
+        assert_eq!(anti.status.last_error.as_deref(), Some("boom"));
+
+        let lan: LanView = serde_json::from_value(json!({
+            "status": {
+                "enabled": true,
+                "collecting": true,
+                "npcapAvailable": false,
+                "deviceCount": 1,
+                "eventCount": 1,
+                "trustedCount": 1,
+                "blockedCount": 0
+            },
+            "settings": {
+                "enabled": true,
+                "autoBlockDhcp": false,
+                "retentionDays": 7
+            },
+            "devices": [{
+                "mac": "AA:BB:CC:DD:EE:FF",
+                "ip": "192.168.1.20",
+                "hostname": "host",
+                "vendor": "Acme",
+                "firstSeenUnixMs": 1,
+                "lastSeenUnixMs": 2
+            }],
+            "events": [{
+                "id": "l1",
+                "timeUnixMs": 3,
+                "category": "dhcp",
+                "severity": "medium",
+                "sourceIp": "192.168.1.99",
+                "sourceMac": "00:11:22:33:44:55",
+                "summary": "rogue dhcp"
+            }],
+            "trusted": ["AA:BB:CC:DD:EE:FF"],
+            "scanning": true
+        }))
+        .unwrap();
+        assert_eq!(lan.devices.len(), 1);
+        assert_eq!(lan.events[0].category, "dhcp");
+        assert_eq!(lan.trusted, vec!["AA:BB:CC:DD:EE:FF"]);
+        assert!(lan.scanning);
+        assert_eq!(lan.settings.retention_days, 7);
+
+        let security: SecurityView = serde_json::from_value(json!({
+            "status": {
+                "enabled": true,
+                "collecting": false,
+                "npcapAvailable": true,
+                "deviceCount": 0,
+                "eventCount": 1,
+                "trustedCount": 1,
+                "blockedCount": 1
+            },
+            "events": [{
+                "id": "s1",
+                "timeUnixMs": 4,
+                "category": "ipv6",
+                "severity": "info",
+                "summary": "ra"
+            }],
+            "trusted": ["fe80::1"],
+            "blocks": [{
+                "sourceIp": "fe80::2",
+                "category": "ipv6",
+                "createdUnixMs": 5,
+                "expiresUnixMs": 6,
+                "summary": "block"
+            }]
+        }))
+        .unwrap();
+        assert_eq!(security.events[0].category, "ipv6");
+        assert_eq!(security.trusted, vec!["fe80::1"]);
+        assert_eq!(security.blocks[0].category, "ipv6");
     }
 }

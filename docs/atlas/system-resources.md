@@ -29,7 +29,8 @@
 | `%ProgramData%\WinAppGuard\` | 服务数据根目录，含状态与日志子目录 | `StorageModule::start` 调 `ensure_service_dirs`，或 `FileLog::new` 创建日志目录 | 运行日志与后续状态文件需要保留 | 否，当前需手动清理 |
 | `%ProgramData%\WinAppGuard\logs\` | 服务按天日志 `service-YYYYMMDD.log` | `FileLog::new("service", ...)` | 排障需要时保留 | 否，超过 14 天的日志由 `cleanup_old` 清理 |
 | `%LOCALAPPDATA%\WinAppGuard\` | 界面本地数据目录 | `WagApp::new` 调 `ensure_local_dirs` | 设置文件所在目录 | 否，当前需手动清理 |
-| %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言与主题设置，schema 外壳 JSON | 用户在设置页修改语言或主题时保存 | 保留用户偏好 | 否 |
+| %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言、主题与新程序提醒模式/自动阻止设置，schema 外壳 JSON | 用户在设置页或新程序页修改时保存 | 保留用户偏好 | 否 |
+| %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | 新程序首次/最近联网记录、基线/已知与通知标记，schema 1 JSON 外壳（兼容旧式裸数组） | 新程序提醒模式开启后记录或操作时创建 | 保留新程序记录与已知标记 | 否，界面“清空记录”或手动清理 |
 | %LOCALAPPDATA%\WinAppGuard\ui-state.json | 预留的界面状态文件路径 | 当前代码只定义 `AppPaths::ui_state_file`，未写入 | 否（预留） | 尚未创建 |
 | %ProgramData%\WinAppGuard\rules-state.json | 规则、分组与到期时间的权威状态，schema 外壳 JSON | `RuleManager` 首次成功写规则或启动清理时由 `JsonStateFile` 创建 | 是，服务重启据此恢复规则 | 否，当前需手动清理 |
 | %TEMP%\wag-elevated-<pid>-<seq>\ | 提权助手请求与响应 JSON 临时目录 | 界面遇到 `not_elevated` 拉起 UAC 助手时创建 | 否 | 是，助手返回后由界面删除；UAC 失败时尽力删除 |
@@ -38,6 +39,8 @@
 | %ProgramData%\WinAppGuard\config\state.json | 本机配置完整性基线与上次观察值，schema 1 | 配置完整性服务首次启动时创建 | 是，服务重启后恢复基线与差异 | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\config\events.jsonl | 本机配置完整性变化事件 JSONL，最多读取最近 500 条 | 出现配置变化或新增非默认配置时追加 | 保留历史事件需要 | 否，界面“清空事件”或手动清理 |
 | %ProgramData%\WinAppGuard\traffic-settings.json | 流量统计暂停、默认网卡选项、指定设备与统计起点，schema 外壳 JSON | 首次启动流量服务或清空/配置变更时保存 | 是 | 否，当前需手动清理 |
+| %ProgramData%\WinAppGuard\antiscan\state.json | 反扫描设置、事件（上限 1000）与未到期封禁记录，schema 1 JSON 外壳 | 反扫描服务启动/配置/事件/封禁变化或维护线程保存时创建 | 是，重启恢复设置与未到期封禁 | 否，当前需手动清理 |
+| %ProgramData%\WinAppGuard\lan\state.json | 局域网安全设置、信任列表、事件（上限 1000）、封禁记录与设备快照，schema 1 JSON 外壳 | 局域网服务启动/事件/信任/封禁/扫描或维护线程保存时创建 | 是，重启恢复设置、信任、设备与未到期封禁 | 否，当前需手动清理 |
 | `%TEMP%\wag-selftest-<pid>-<timestamp>\` | `svc --selftest` 的临时服务/界面目录与日志 | 执行 `--selftest` 时创建 | 否 | 是，自检结束删除 |
 | `%TEMP%\wag-*` | 测试用的临时目录、命名管道测试资源 | 运行 `cargo test` 时创建 | 否 | 测试用例自行清理；异常中断可能残留 |
 
@@ -45,10 +48,13 @@
 
 | 数据 | 存放位置 | 格式 | 备份 / 迁移方式 | 版本兼容策略 |
 |---|---|---|---|---|
-| 界面设置 | %LOCALAPPDATA%\WinAppGuard\settings.json | `{schema: 1, data: {language, dark}}` 的 JSON 外壳 | 文件可直接复制；损坏时原文件改名为 `.corrupt-<timestamp>` 备份 | 当前 schema 1；旧无外壳 JSON 可读并标记下次重写；高于支持版本拒绝加载且不改文件 |
+| 界面设置 | %LOCALAPPDATA%\WinAppGuard\settings.json | `{schema: 1, data: {language, dark, new_program_mode_enabled, new_program_auto_block}}` 的 JSON 外壳 | 文件可直接复制；损坏时原文件改名为 `.corrupt-<timestamp>` 备份 | 当前 schema 1；旧无外壳 JSON 可读并标记下次重写；新字段 serde 默认 false；高于支持版本拒绝加载且不改文件 |
+| 新程序首次联网记录 | %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | schema 1 JSON 外壳包裹 `Vec<NewProgramRecord>`（路径/进程名/首次与最近时间/known/baseline/notified） | 复制文件可迁移记录；损坏时改名 `.corrupt-*` 备份；兼容旧式裸数组 | 当前 schema 1；上限 2000 条淘汰最旧；界面“清空记录”清空 |
 | 规则状态 | %ProgramData%\WinAppGuard\rules-state.json | `{schema: 1, data: {rules: [...]}}` 的 JSON 外壳，含规则名/类型/值/动作/到期/范围/分组/启用 | 复制状态文件可迁移规则定义，但 WFP 过滤器需重新应用；损坏时保留 `.corrupt-*` 备份 | 当前 schema 1；未实现旧 C# WFP 过滤器自动迁移；高于支持版本拒绝加载 |
 | 审计与 DNS 历史 | %ProgramData%\WinAppGuard\winappguard.db | SQLite schema v1：`audit_events`、`dns_events`、`traffic_programs`、`traffic_adapters`、`meta`；DELETE journal | 直接复制 db 文件可备份；损坏改名为 `.corrupt-*` | 审计/DNS 保留期由 audit-settings.json 控制：天数 1/3/7/30 或 0 表示最近 5000 条；流量累计跨重启保留直到清空；未实现旧 JSONL 迁移 |
 | 流量统计设置 | %ProgramData%\WinAppGuard\traffic-settings.json | schema 1 JSON：paused/defaultRouteOnly/deviceName/startedUnixMs | 直接复制文件 | schema 1；累计值与 5 分钟曲线分开（曲线仅内存） |
+| 反扫描状态 | %ProgramData%\WinAppGuard\antiscan\state.json | schema 1 JSON 外壳：settings/events/blocks | 复制文件可迁移配置、事件与剩余封禁记录（WFP 过滤器需重启重加） | schema 1；事件上限 1000、封禁上限 32；动态 WFP 过滤器不落盘 |
+| 局域网安全状态 | %ProgramData%\WinAppGuard\lan\state.json | schema 1 JSON 外壳：settings/trusted/events/blocks/devices | 复制文件可迁移配置、信任、事件、封禁记录与设备快照 | schema 1；事件上限 1000 并按 retentionDays 裁剪、设备表上限 512；动态 WFP 过滤器不落盘 |
 | 审计与 DNS 设置 | %ProgramData%\WinAppGuard\audit-settings.json | JSON 外壳，字段 enabled/domainLookup/retentionDays/dnsRetentionDays | 直接复制文件 | schema 1；越界保留期回退 7 天 |
 | 本机配置完整性与事件 | %ProgramData%\WinAppGuard\config\state.json 与 config/events.jsonl | 状态 JSON 外壳（baseline/observed）+ 事件 JSONL | 复制 state.json 与 events.jsonl 可迁移基线/事件 | schema 1；事件只保留最近 500 条在界面读取，旧行仍在 JSONL |
 | 服务日志 | `%ProgramData%\WinAppGuard\logs\service-YYYYMMDD.log` | 按天 UTF-8 文本行 `[时间][级别][错误码] 消息` | 直接复制日志文件 | 无版本迁移，按天文件滚动并保留 14 天 |
@@ -62,6 +68,7 @@
 | 服务日志 | `%ProgramData%\WinAppGuard\logs\` | 超过 `retain_days=14` 天的 `service-*.log` 在 `FileLog::new` 时删除 | 无单文件大小上限，按天数增长 |
 | 规则状态备份 | `%ProgramData%\WinAppGuard\rules-state.json.corrupt-<timestamp>` | 加载损坏时改名保留，不自动清理 | 单次备份大小与规则文件相当 |
 | 历史数据库备份 | `%ProgramData%\WinAppGuard\winappguard.db.corrupt-<timestamp>` | 打开损坏库时改名保留，不自动清理 | 单次备份大小与历史数据库相当 |
+| 状态文件备份 | %LOCALAPPDATA%\WinAppGuard\*.corrupt-<timestamp> 与 %ProgramData%\WinAppGuard\antiscan、lan 目录下 *.corrupt-<timestamp> | 加载损坏 JSON 状态时改名保留，不自动清理 | 单次备份与对应状态文件相当 |
 | 配置完整性事件 | `%ProgramData%\WinAppGuard\config\events.jsonl` | 仅由界面清空事件或手动清理；启动读取最近 500 条 | 无单文件上限，按事件条数增长 |
 | 测试与自检临时目录 | `%TEMP%\wag-*` | 自检结束删除；测试 Drop 清理 | 无固定上限；异常退出可能残留 |
 | 界面本地设置 | %LOCALAPPDATA%\WinAppGuard\settings.json | 用户修改时覆盖保存 | 几十字节量级 |
@@ -90,11 +97,12 @@
 
 - 卸载应删：Windows 服务注册项 `WinAppGuardSvc`（执行 `svc.exe --uninstall-service`）；后续安装器应清理 WFP 持久过滤器与子层、数据目录。
 - 按设计保留：当前没有自动保留策略，日志与设置默认保留，建议用户自行备份后删除。
-- 已知残留（登记进 [tech-debt.md](tech-debt.md)）：当前 `--uninstall-service` 不删除 `%ProgramData%\WinAppGuard`（含 rules-state.json、winappguard.db、audit-settings.json、config/、traffic-settings.json）、`%LOCALAPPDATA%\WinAppGuard`、WFP 持久子层与程序/IP 持久过滤器、HKCU Run 自启值；预留的界面状态文件只定义路径未使用。
+- 已知残留（登记进 [tech-debt.md](tech-debt.md)）：当前 `--uninstall-service` 不删除 `%ProgramData%\WinAppGuard`（含 rules-state.json、winappguard.db、audit-settings.json、config/、traffic-settings.json、antiscan/、lan/）、`%LOCALAPPDATA%\WinAppGuard`（含 settings.json、first-seen-programs.json）、WFP 持久子层与程序/IP 持久过滤器、HKCU Run 自启值；预留的界面状态文件只定义路径未使用。动态 WFP 会话过滤器随服务停止/退出自动清除，不留系统对象。
 
 ## 已知限制
 
 - 当前没有安装器与卸载器，仅能通过 `svc.exe --install-service` / `--uninstall-service` 手动注册和移除服务，开机自启通过设置页写入 HKCU Run；Npcap 驱动由用户单独安装，不随本程序写入或卸载。
 - 原 C# 版 `WinAppGuardSvc` 与 Rust 版服务同名，旧服务未卸载时无法安装新服务；旧服务可能拉起 `suricata.exe` 并占用数百 MB 内存。
 - 控制面管道与单实例互斥体名称固定为 v5 / 当前常量，修改需同步协议版本与文档；提权助手复用默认管道，不新增监听端口。
-- WFP 持久对象不是文件资源，卸载服务不会自动删除，需通过 `WfpEngine::delete_all_our_filters` / `delete_sublayer` 或后续安装器清理。
+- WFP 持久对象不是文件资源，卸载服务不会自动删除，需通过 `WfpEngine::delete_all_our_filters` / `delete_sublayer` 或后续安装器清理；新程序守卫、反扫描与局域网临时封禁使用动态会话，服务停止自动清除，不在系统残留。
+- 反扫描与局域网检测默认关闭，仅开启后占用 Npcap 抓包会话；它们与服务日志共用 `%ProgramData%\WinAppGuard\logs\`，事件与封禁记录保存在各自 state.json 中，不写入 SQLite。

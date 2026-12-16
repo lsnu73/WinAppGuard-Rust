@@ -10,6 +10,8 @@ pub enum RefreshTask {
     Dns,
     ConfigIntegrity,
     Traffic,
+    AntiScan,
+    Lan,
 }
 
 impl RefreshTask {
@@ -22,6 +24,8 @@ impl RefreshTask {
             RefreshTask::Dns => 2000,
             RefreshTask::ConfigIntegrity => 3000,
             RefreshTask::Traffic => 2000,
+            RefreshTask::AntiScan => 1500,
+            RefreshTask::Lan => 2000,
         }
     }
 }
@@ -215,5 +219,23 @@ mod tests {
         assert!(!scheduler.try_start(RefreshTask::Traffic, 10_000));
         assert!(scheduler.force_start(RefreshTask::Traffic, 2500));
         assert!(!scheduler.force_start(RefreshTask::Traffic, 2500));
+    }
+
+    #[test]
+    fn p5_p6_tasks_have_expected_intervals_and_throttle() {
+        assert_eq!(RefreshTask::AntiScan.interval_ms(), 1500);
+        assert_eq!(RefreshTask::Lan.interval_ms(), 2000);
+
+        let tasks = [RefreshTask::AntiScan, RefreshTask::Lan];
+        let mut scheduler = UiRefreshScheduler::new(true);
+        for task in tasks {
+            assert!(scheduler.try_start(task, 0));
+            assert!(scheduler.is_in_flight(task));
+            scheduler.mark_finished(task);
+        }
+        for task in tasks {
+            assert!(!scheduler.try_start(task, task.interval_ms() - 1));
+            assert!(scheduler.try_start(task, task.interval_ms()));
+        }
     }
 }

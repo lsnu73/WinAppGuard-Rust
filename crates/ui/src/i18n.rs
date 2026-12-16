@@ -161,16 +161,16 @@ impl Lang {
             (Self::Zh, Text::About) => "关于",
             (Self::En, Text::About) => "About",
             (Self::Zh, Text::AboutBody) => {
-                "P1 核心防火墙闭环：连接扫描与筛选汇总、规则管理、分组、限时到期、导入导出、严格模式与临时锁网；P2 记录审计与 DNS 采集、本机配置完整性对比；P3 流量统计：按程序累计上传/下载、实时速率与 5 分钟曲线（基于 Npcap 解析 TCP/UDP 头，不含载荷，累计值跨服务重启保留）。"
+                "P1 核心防火墙闭环：连接扫描与筛选汇总、规则管理、分组、限时到期、导入导出、严格模式与临时锁网；P2 记录审计与 DNS 采集、本机配置完整性对比；P3 流量统计：按程序累计上传/下载、实时速率与 5 分钟曲线（基于 Npcap 解析 TCP/UDP 头，不含载荷，累计值跨服务重启保留）；P4 新程序联网提醒：首次联网程序基线与新程序提醒、自动阻止通道；P5 反扫描：端口扫描检测、事件与临时封禁；P6 局域网安全：ARP/DHCP 设备发现、IPv6、DNS 与名称解析安全事件。"
             }
             (Self::En, Text::AboutBody) => {
-                "P1 core firewall loop: connection scan with filters and summary, rule management, groups, expiry, import/export, strict mode and timed lockdown; P2 audit and DNS logging plus local config integrity; P3 traffic stats: per-program upload/download totals, live rates and a 5-minute chart (Npcap TCP/UDP header parsing without payload; totals persist across service restarts)."
+                "P1 core firewall loop: connection scan with filters and summary, rule management, groups, expiry, import/export, strict mode and timed lockdown; P2 audit and DNS logging plus local config integrity; P3 traffic stats: per-program upload/download totals, live rates and a 5-minute chart (Npcap TCP/UDP header parsing without payload; totals persist across service restarts); P4 new program alerts: baseline and first-seen network alerts with an auto-block path; P5 anti-scan: port scan detection, events and temporary blocks; P6 LAN security: ARP/DHCP device discovery plus IPv6, DNS and name resolution security events."
             }
             (Self::Zh, Text::PlaceholderNote) => {
-                "该页面将在后续阶段接入服务能力（P3 流量统计已可用）。"
+                "该页面将在后续阶段接入服务能力（P1–P6 其余页面均已可用，仅 IDS 仍为占位）。"
             }
             (Self::En, Text::PlaceholderNote) => {
-                "This page will be wired to the service in a later phase (P3 traffic stats are already available)."
+                "This page will be wired to the service in a later phase (all P1-P6 pages are available; only IDS is still a placeholder)."
             }
             (Self::Zh, Text::UnknownProcess) => "(未知进程)",
             (Self::En, Text::UnknownProcess) => "(unknown process)",

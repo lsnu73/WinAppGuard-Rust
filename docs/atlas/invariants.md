@@ -44,11 +44,11 @@
   - 代码索引：见 [features/状态与日志存储/README.md](features/状态与日志存储/README.md)
   - 修订缘由：空 —— 未修订
 
-- **INV-008** 规则、严格模式、审计、DNS、配置完整性与流量统计写命令只允许提权客户端调用，服务端必须依据管道客户端进程令牌判定提权，不得信任客户端自报。
-  - 违反代价：普通权限进程可修改或清空防火墙规则、关闭严格模式，导致防护被任意绕过。
-  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `write.rules.*`、`write.strict.*`、`write.audit.*`、`write.dns.*`、`write.config-integrity.*`、`write.traffic.*` 标记为 `AccessLevel::Write`；`crates/svc/src/control_plane.rs:client_permissions` 通过 `GetNamedPipeClientProcessId`、`OpenProcessToken` 与 `TokenElevation` 生成权限；`crates/svc/src/router.rs:CommandRouter::dispatch_with_permissions` 对未提权返回 `ErrorCode::NotElevated`。
+- **INV-008** 规则、严格模式、审计、DNS、配置完整性、流量统计、新程序守卫、反扫描与局域网安全写命令只允许提权客户端调用，服务端必须依据管道客户端进程令牌判定提权，不得信任客户端自报。
+  - 违反代价：普通权限进程可修改或清空防火墙规则、关闭严格模式、配置检测/封禁或创建临时阻止，导致防护被任意绕过。
+  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `write.rules.*`、`write.strict.*`、`write.audit.*`、`write.dns.*`、`write.config-integrity.*`、`write.traffic.*`、`write.antiscan.*`、`write.lan.*`、`write.dns-security.*`、`write.ipv6-security.*`、`write.name-resolution.*` 标记为 `AccessLevel::Write`，两条 guard 命令标记为 `OwnerTemporaryWfp`；`crates/svc/src/control_plane.rs:client_permissions` 通过 `GetNamedPipeClientProcessId`、`OpenProcessToken` 与 `TokenElevation` 生成权限（当前 `owner: elevated`）；`crates/svc/src/router.rs:CommandRouter::dispatch_with_permissions` 对未提权返回 `ErrorCode::NotElevated`。
   - 代码索引：见 [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)
-  - 修订缘由：P2 扩展至审计、DNS 与配置完整性，P3 扩展至流量统计。
+  - 修订缘由：P2 扩展至审计、DNS 与配置完整性，P3 扩展至流量统计，P4–P6 扩展至新程序守卫、反扫描、局域网安全与分类安全视图。
 
 - **INV-009** 严格模式与临时锁网必须只存在于动态 WFP 会话且不写入持久化状态；服务停止或会话关闭必须自动撤销。
   - 违反代价：落盘的严格模式会在服务重启后意外断网，用户无法通过预期路径恢复；进程崩溃残留持久阻止规则会让系统无法上网。
@@ -84,4 +84,22 @@
   - 违反代价：读取或保存载荷会侵犯用户隐私并增加数据泄露面；伪造归属会把流量算错程序，误导用户封禁或放行决策。
   - 强制点：`crates/npcap/src/packet.rs:parse_packet` 只返回协议、源/目的 IP 与端口；`crates/npcap/src/session.rs:NpcapSession::open` 默认 snaplen=192；`crates/traffic/src/owner.rs:resolve_endpoint` 未命中本地端口表时返回 `None` 由聚合器归入 `unattributed`。
   - 代码索引：见 [features/流量统计/README.md](features/流量统计/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-015** 新程序联网提醒默认关闭，只有开启后才记录新程序；首次开启必须把当前在线程序记为基线不提醒；本地记录只保存路径、首次/最近时间与已知/基线等必要字段，状态文件损坏必须备份而非覆盖。
+  - 违反代价：默认开启会记录用户未要求的程序信息并增加常驻扫描负担；重复提醒会刷屏；记录过多信息会扩大隐私面；损坏文件被覆盖会丢失用户标记与历史。
+  - 强制点：`crates/ui/src/app.rs:UiSettings` 默认 `new_program_mode_enabled=false`/`new_program_auto_block=false`；`crates/ui/src/new_programs.rs:NewProgramStore::enable_baseline` 标记基线，`observe_connections_when` 在模式关闭时直接返回；`NewProgramRecord` 字段限定为路径/名称/首次/最近/已知/基线/通知时间；`crates/corelib/src/state_file.rs:JsonStateFile` 负责损坏改名 `.corrupt-*` 与原子写。
+  - 代码索引：见 [features/新程序联网提醒/README.md](features/新程序联网提醒/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-016** 新程序隔离、反扫描与局域网安全的临时阻止/封禁只能使用动态 WFP 会话与非持久过滤器，服务停止或会话关闭必须自动撤销；状态文件只保存封禁记录用于重启恢复未到期项，不得将临时过滤器写成持久对象；受保护进程禁止被阻止。
+  - 违反代价：落盘或跨会话保留临时阻止会在服务异常/重启后留下不可见拦截，用户无法通过界面预期路径解除；允许阻止受保护进程会造成断网或无法自我恢复。
+  - 强制点：`crates/svc/src/new_programs.rs:NewProgramGuardService` 使用 `WfpEngine::open(true)` 与 `persistent=false`，`block` 先调 `wfp::validate_program_path(value, true)`；`crates/svc/src/antiscan.rs:AntiScanService` 与 `crates/svc/src/lan.rs:LanService` 仅经 `add_inbound_ip_block`（内部 `persistent=false`）写动态引擎，停止时释放引擎，重启只恢复未到期 `blocks` 记录；`crates/wfp/src/engine.rs:WfpEngine::ensure_persistent_allowed` 拒绝动态会话写持久对象。
+  - 代码索引：见 [features/新程序联网提醒/README.md](features/新程序联网提醒/README.md)、[features/反扫描/README.md](features/反扫描/README.md)、[features/局域网安全/README.md](features/局域网安全/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-017** 反扫描与局域网检测默认关闭，开启后只解析报文头与协议头，不读取或保存 TCP 载荷；Npcap 缺失、网卡打开失败或 WFP 写入失败必须降级为状态/日志而不崩溃；局域网安全只告警与临时阻断，不修改系统网络配置，基线与信任列表只能由显式命令更新。
+  - 违反代价：默认开启会持续占用抓包句柄与内存；读取载荷扩大隐私面；失败即崩溃会拖垮服务；自动改网络配置或基线会掩盖真实变化并可能造成断网。
+  - 强制点：`crates/contracts/src/security.rs:AntiScanSettingsDto` 与 `crates/contracts/src/security.rs:LanSettingsDto` 默认 `enabled=false`；`crates/antiscan/src/packet.rs:parse_syn_packet` 只解析到 TCP 头，`crates/lan/src/packet.rs` 不解析 TCP 载荷；`crates/svc/src/antiscan.rs:AntiScanService::start` 与 `crates/svc/src/lan.rs:LanService::start` 在 Npcap 不可用时记录 `last_error` 且不启动线程，WFP 失败仅记日志；`crates/lan/src/analyzer.rs:LanAnalyzer::reset_baseline` 只能经 `write.lan.reset-baseline`/`write.ipv6-security.reset-baseline` 调用，信任列表只经 trust/untrust 命令修改。
+  - 代码索引：见 [features/反扫描/README.md](features/反扫描/README.md)、[features/局域网安全/README.md](features/局域网安全/README.md)
   - 修订缘由：空 —— 未修订

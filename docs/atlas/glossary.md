@@ -1,6 +1,6 @@
 # 术语表
 
-- 最后校验：2026-12-16
+- 最后校验：2026-12-17
 
 > 唯一作用「词 → 代码位置」；一行一实体；别名列收用户原话；锚不到代码的概念进 `README.md`「核心术语」。
 
@@ -15,7 +15,9 @@
 | 受保护进程 | 「不能拦的系统进程」 | `crates/wfp/src/protection.rs:protected_reason` | 只允许放行、不允许创建阻止规则的进程集合 | 任意自保护进程 |
 | 模块宿主 | 「服务模块管理」「ModuleHost」 | `crates/svc/src/module.rs:ModuleHost` | 按 order 启停服务模块、隔离失败并有限重启的运行时 | Windows 服务控制管理器 SCM |
 | 单实例 | 「只能开一个」「互斥体」 | `crates/corelib/src/single_instance.rs:SingleInstance` | 通过 `Local\` 命名互斥体阻止同名进程重复启动的守卫 | 服务名 `WinAppGuardSvc` |
-| 新程序隔离 | 「guard 命令」「新程序拦截」 | `crates/contracts/src/commands.rs:GUARD_NEW_PROGRAM_BLOCK` | P4 预留给所有者免提权创建动态 WFP 过滤器的命令前缀 | 普通 Write 策略命令 |
+| 新程序隔离 | 「guard 命令」「新程序拦截」 | `crates/contracts/src/commands.rs:GUARD_NEW_PROGRAM_BLOCK` | 所有者临时 WFP 等级的新程序动态阻止/释放命令，当前由提权客户端执行 | 普通 Write 策略命令 |
+| 新程序首次联网记录 | 「新程序提醒」「first-seen programs」 | `crates/ui/src/new_programs.rs:NewProgramStore` | 界面本地保存的首次发现程序路径、时间、基线/已知标记与提醒冷却 | 服务端 WFP 规则 |
+| 新程序临时阻止 | 「guard block」「临时拦截」 | `crates/svc/src/new_programs.rs:NewProgramGuardService` | 服务端在动态 WFP 会话内为新程序添加非持久阻止过滤器并随停止撤销 | 持久程序规则 |
 
 | 规则书 | 「规则列表」「rule book」 | `crates/rules/src/model.rs:RuleBook` | 内存规则集合与程序/文件夹/IP 增删、分组、清理操作 | WFP 过滤器 |
 | 规则作用范围 | 「协议端口限制」「scope」 | `crates/rules/src/scope.rs:RuleScope` | 规则限定的协议与远端端口范围，可为空表示任意 | 规则有效期 |
@@ -33,3 +35,7 @@
 | Npcap 会话 | 「抓包会话」「NpcapSession」 | `crates/npcap/src/session.rs:NpcapSession` | 动态加载 wpcap 后打开的独占抓包句柄，可被 P5/P6 复用 | 静态链接驱动 |
 | 端口归属 | 「本地端口映射」「PortOwnerTable」 | `crates/traffic/src/owner.rs:PortOwnerTable` | 通过 TCP/UDP 本地端口表把包映射到 PID 与程序路径 | 五元组流归属 |
 | 未归属流量 | 「unattributed」「未知程序流量」 | `crates/traffic/src/aggregator.rs:TrafficAggregator` | 无法匹配本地端口归属的包仍计入网卡统计但单列为未归属 | 伪造程序归属 |
+| 反扫描分析器 | 「端口扫描检测」「SYN 阈值」 | `crates/antiscan/src/analyzer.rs:AntiScanAnalyzer` | 按来源维护滑动窗口，统计不同本地端口/本机地址并受冷却约束产出告警 | 普通连接扫描 |
+| 入站临时封禁 | 「反扫描封禁」「Antiscan block」 | `crates/svc/src/antiscan.rs:AntiScanService` | 在动态 WFP 会话内针对入站源 IP 写入非持久阻止并按 TTL 清理的服务 | 持久 IP 黑名单规则 |
+| 局域网安全分析器 | 「LAN analyzer」「局域网探针」 | `crates/lan/src/analyzer.rs:LanAnalyzer` | 解析局域网帧并输出设备表与 ARP/DHCP/IPv6/DNS/名称解析告警草稿的纯领域组件 | 主动扫描工具 |
+| 分类安全视图 | 「SecurityView」「IPv6/DNS/名称解析安全页」 | `crates/contracts/src/security.rs:SecurityView` | 局域网服务按事件类别过滤后的安全页面数据结构 | 完整 LAN 设备视图 |

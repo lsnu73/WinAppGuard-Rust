@@ -11,7 +11,7 @@ pub enum TrayAction {
 }
 
 pub struct TrayHandle {
-    _icon: TrayIcon,
+    icon: TrayIcon,
     show_id: MenuId,
     quit_id: MenuId,
 }
@@ -35,10 +35,15 @@ impl TrayHandle {
             .build()
             .ok()?;
         Some(Self {
-            _icon: tray,
+            icon: tray,
             show_id: show.id().clone(),
             quit_id: quit.id().clone(),
         })
+    }
+
+    /// 更新托盘悬停提示（用于新程序联网提醒等非侵入式提示）。
+    pub fn set_tooltip(&self, text: &str) {
+        let _ = self.icon.set_tooltip(Some(text));
     }
 
     pub fn poll(&self) -> Vec<TrayAction> {

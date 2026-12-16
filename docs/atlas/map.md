@@ -8,9 +8,9 @@
 
 - 路径：`crates/contracts/`
 - 职责：为 svc 与 ui 提供 IPC 帧、命令声明、权限策略表、错误码与管道客户端。
-- 对外暴露：`PROTOCOL_VERSION`、`PIPE_NAME`、`SERVICE_NAME`、`DECLARED_COMMANDS`、`CommandPolicyTable`、`PipeClient`、`ServiceRequest`、`ServiceResponse`、`StatusPayload`、`RuleDto`、`RulesView`、`StrictStatusResult`、`AuditQueryResult`、`DnsQueryResult`、`ConfigIntegrityView`、`TrafficView`、`TrafficConfigRequest`、`TrafficClearResult`。
+- 对外暴露：`PROTOCOL_VERSION`、`PIPE_NAME`、`SERVICE_NAME`、`DECLARED_COMMANDS`、`CommandPolicyTable`、`PipeClient`、`ServiceRequest`、`ServiceResponse`、`StatusPayload`、`RuleDto`、`RulesView`、`StrictStatusResult`、`AuditQueryResult`、`DnsQueryResult`、`ConfigIntegrityView`、`TrafficView`、`TrafficConfigRequest`、`TrafficClearResult`、`ValueRequest`、`GuardResult`、`AntiScanView`、`AntiScanConfigureRequest`、`LanView`、`LanConfigureRequest`、`LanBlockRequest`、`SecurityView`。
 - 关键依赖：`ui/svc` → `contracts`；`contracts` 不依赖其他业务 crate。
-- 隐性牵连：修改命令名、错误码字符串、`StatusPayload` 字段、规则/记录 DTO 参数名或 `PROTOCOL_VERSION` 必须同步 `crates/svc/src/router.rs`、`crates/svc/src/control_plane.rs`、`crates/svc/src/selftest.rs`、`crates/contracts/src/client.rs` 与 `crates/ui/src/app.rs`，否则管道握手、规则/审计/DNS 反序列化或写操作命令校验会静默失败。
+- 隐性牵连：修改命令名、错误码字符串、`StatusPayload` 字段、规则/记录/流量/安全 DTO 参数名或 `PROTOCOL_VERSION` 必须同步 `crates/svc/src/router.rs`、`crates/svc/src/control_plane.rs`、`crates/svc/src/selftest.rs`、`crates/contracts/src/client.rs` 与 `crates/ui/src/app.rs`，否则管道握手、各功能反序列化或写操作命令校验会静默失败；`crates/contracts/src/security.rs` DTO 同时被 P4 新程序页、P5 反扫描子页、P6 局域网子页与服务端三服务共享。
 - 相关约束：[INV-001](invariants.md)、[INV-002](invariants.md)
 - 代码索引：见 [features/控制面协议/README.md](features/控制面协议/README.md)
 - 易错点：无专属条目，协议权限失败关闭要求见 [invariants.md](invariants.md)
@@ -32,12 +32,12 @@
 
 - 路径：`crates/wfp/`
 - 职责：封装 Windows Filtering Platform，提供会话、子层、过滤器 CRUD、DACL 巡检和受保护进程校验。
-- 对外暴露：`WfpEngine`、`FilterSpec`、`FilterAction`、`SUBLAYER_KEY`、`build_filter_key`、`validate_program_path`、`wfp-smoke` 二进制。
+- 对外暴露：`WfpEngine`、`FilterSpec`、`FilterAction`、`SUBLAYER_KEY`、`OUTBOUND_LAYERS`、`INBOUND_LAYERS`、`build_filter_key`、`ip_filter_key`、`inbound_ip_filter_key`、`validate_program_path`、`wfp-smoke` 二进制。
 - 关键依赖：`svc` 与 `rules` → `wfp`；`wfp` 只依赖 `windows-sys`、`sha2`、`thiserror`。
-- 隐性牵连：修改 `crates/wfp/src/guid.rs:SUBLAYER_KEY`、`SUBLAYER_WEIGHT`、`build_filter_key` 种子格式或 `crates/wfp/src/naming.rs:DESCRIPTION_ROOT` 会导致既有持久过滤器失联且清理不到；修改 `StrictSession` 的 `strict|allow`/`strict|blockall` 键种子或权重排序会影响严格模式放行与阻止全部；修改 `crates/wfp/src/block_events.rs` 的事件解析或回调语义会影响审计拦截记录；修改 `PIPE_SDDL` 在 `svc` 而非本 crate，但 `wfp::dacl` 的 SDDL 解析被控制面复用。
+- 隐性牵连：修改 `crates/wfp/src/guid.rs:SUBLAYER_KEY`、`SUBLAYER_WEIGHT`、`build_filter_key` 种子格式或 `crates/wfp/src/naming.rs:DESCRIPTION_ROOT` 会导致既有持久过滤器失联且清理不到；修改 `StrictSession` 的 `strict|allow`/`strict|blockall` 键种子或权重排序会影响严格模式放行与阻止全部；修改 `crates/wfp/src/engine.rs:validate_spec_fields`/`INBOUND_LAYERS`/`add_inbound_ip_block` 会影响反扫描与局域网入站临时封禁的地址族与层校验；修改 `crates/wfp/src/block_events.rs` 的事件解析或回调语义会影响审计拦截记录；修改 `PIPE_SDDL` 在 `svc` 而非本 crate，但 `wfp::dacl` 的 SDDL 解析被控制面复用。
 - 相关约束：[INV-004](invariants.md)、[INV-005](invariants.md)、[INV-006](invariants.md)
 - 代码索引：见 [features/WFP过滤封装/README.md](features/WFP过滤封装/README.md)
-- 易错点：见 [pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md](pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md)
+- 易错点：见 [pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md](pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md)、[pitfalls/入站IP封禁层与地址族校验.md](pitfalls/入站IP封禁层与地址族校验.md)
 - 决策依据：见 [decisions/WFP过滤器使用确定性键与V4V6事务.md](decisions/WFP过滤器使用确定性键与V4V6事务.md)
 
 ### rules
@@ -81,8 +81,8 @@
 - 路径：`crates/npcap/`
 - 职责：定位/校验 Npcap、动态加载 wpcap 函数、枚举设备、提供可复用抓包会话与 TCP/UDP 报文头解析。
 - 对外暴露：`npcap_info`、`NpcapInfo`、`NpcapLibrary`、`NpcapDevice`、`NpcapSession`、`CapturedPacket`、`packet::parse_packet`。
-- 关键依赖：`traffic` 与 `svc` → `npcap`；只依赖 Windows API 动态加载，不依赖其它业务 crate；未来 P5/P6 复用同一会话封装。
-- 隐性牵连：修改 `is_active_non_loopback`/`PCAP_IF_*` 会直接影响流量网卡选择（见 pitfall）；修改 `parse_packet` 会同时影响流量统计与后续 P5/P6 协议分析；修改 `NpcapSession` 接口会影响流量抓包线程。
+- 关键依赖：`svc` → `npcap`；`npcap` 只依赖 Windows API 动态加载，不依赖其它业务 crate；流量统计、反扫描、局域网安全通过 `svc` 各自打开独立 `NpcapSession` 复用该封装。
+- 隐性牵连：修改 `is_active_non_loopback`/`PCAP_IF_*` 会直接影响流量、反扫描与局域网网卡选择（见 pitfall）；修改 `parse_packet` 会影响流量统计；修改 `NpcapSession` 接口会影响流量、反扫描与局域网三处抓包线程。
 - 相关约束：[INV-013](invariants.md)、[INV-014](invariants.md)
 - 代码索引：见 [features/流量统计/README.md](features/流量统计/README.md)
 - 易错点：见 [pitfalls/Npcap设备flags常量与实机相反.md](pitfalls/Npcap设备flags常量与实机相反.md)
@@ -100,26 +100,50 @@
 - 易错点：空 —— 暂无专属坑点
 - 决策依据：见 [decisions/流量统计唯一口径使用Npcap.md](decisions/流量统计唯一口径使用Npcap.md)、[decisions/流量累计写入SQLite而曲线仅驻留内存.md](decisions/流量累计写入SQLite而曲线仅驻留内存.md)、[decisions/流量归属基于本地端口表.md](decisions/流量归属基于本地端口表.md)
 
+### antiscan
+
+- 路径：`crates/antiscan/`
+- 职责：SYN 报文头解析、本机单播地址枚举与扫描检测滑动窗口/冷却分析；不执行 I/O 或启动线程。
+- 对外暴露：`Sensitivity`、`Alert`、`AntiScanAnalyzer`、`SynPacket`、`parse_syn_packet`、`local_ip_addresses`。
+- 关键依赖：`svc` → `antiscan`；只依赖标准库与 `windows-sys`（IpHelper），不依赖 `wfp`/`npcap`/`svc`。
+- 隐性牵连：修改阈值、时间窗或冷却会直接影响 `AntiScanService` 告警与自动封禁触发；修改 `parse_syn_packet` 的 VLAN/IPv6 扩展头/分片处理会影响 SYN 识别漏报；修改 `local_ip_addresses` 语义会影响服务过滤本机目的地址；`Alert` 字段需与 `crates/contracts/src/security.rs:AntiScanEventDto` 映射保持同步。
+- 相关约束：[INV-016](invariants.md)、[INV-017](invariants.md)
+- 代码索引：见 [features/反扫描/README.md](features/反扫描/README.md)
+- 易错点：见 [pitfalls/入站IP封禁层与地址族校验.md](pitfalls/入站IP封禁层与地址族校验.md)
+- 决策依据：见 [decisions/反扫描与局域网检测独立抓包会话且默认关闭.md](decisions/反扫描与局域网检测独立抓包会话且默认关闭.md)
+
+### lan
+
+- 路径：`crates/lan/`
+- 职责：解析局域网二层/邻居/名称解析帧，维护有界设备表、OUI 厂商、信任/基线状态与四类安全分析器；提供 ARP 缓存读取。
+- 对外暴露：`LanAnalyzer`、`LanDevice`、`LanEventDraft`、`vendor_for_mac`、`arp_cache_entries`。
+- 关键依赖：`svc` → `lan`；只依赖标准库、`serde` 与 `windows-sys`（IpHelper），不依赖 `npcap`/`wfp`/`svc`。
+- 隐性牵连：修改帧解析或分析器基线/冷却会影响 `LanService` 事件与自动封禁；修改 `LanDevice`/`LanEventDraft` 字段会影响服务状态序列化与 DTO 映射；`LanAnalyzer::is_trusted` 为 P7 预留的 `IsTrustedAddress` 等价查询；修改设备表上限/淘汰会影响状态文件与界面设备页。
+- 相关约束：[INV-016](invariants.md)、[INV-017](invariants.md)
+- 代码索引：见 [features/局域网安全/README.md](features/局域网安全/README.md)
+- 易错点：见 [pitfalls/入站IP封禁层与地址族校验.md](pitfalls/入站IP封禁层与地址族校验.md)
+- 决策依据：见 [decisions/反扫描与局域网检测独立抓包会话且默认关闭.md](decisions/反扫描与局域网检测独立抓包会话且默认关闭.md)
+
 ### svc
 
 - 路径：`crates/svc/`
 - 职责：Windows 服务入口、SCM 生命周期、模块宿主、控制面管道服务器、命令路由与自检。
 - 对外暴露：`svc.exe` CLI、Windows 服务 `WinAppGuardSvc`、`ServiceRuntime`、`ModuleHost`、`CommandRouter`。
-- 关键依赖：`svc` → `contracts` + `corelib` + `wfp` + `rules` + `history` + `configguard` + `npcap` + `traffic`；`ui` 通过控制面管道依赖 `svc` 的协议行为。
-- 隐性牵连：修改内置模块名称或 order 会影响 `status.modules`、自检输出和 `ui` 状态栏模块摘要；修改 `ControlPlaneServer::start`、`client_permissions` 或 `PIPE_SDDL` 会影响管道权限、写命令提权判定与停止唤醒；修改 `CommandRouter::new` 注册集合会触发 `CommandPolicyTable::validate_against` 启动失败；修改 `RuleManager` 状态字段会改变 rules-state.json 兼容；`RulesModule` 维护线程周期决定到期与锁网撤销；`ServiceShared` 中 `HistoryDb`/`SettingsStore` 的路径与打开失败回退会同时影响审计、DNS、配置完整性与流量累计；`TrafficService` 的抓包线程/维护线程生命周期、端口归属刷新与持久化周期会直接影响流量页数据与句柄占用。
-- 相关约束：[INV-003](invariants.md)、[INV-001](invariants.md)、[INV-002](invariants.md)
+- 关键依赖：`svc` → `contracts` + `corelib` + `wfp` + `rules` + `history` + `configguard` + `npcap` + `traffic` + `antiscan` + `lan`；`ui` 通过控制面管道依赖 `svc` 的协议行为。
+- 隐性牵连：内置模块当前 11 个（storage 1、wfp 10、rules 20、audit 30、dns 40、config-integrity 50、traffic 60、new-program-guard 70、antiscan 80、lan 90、control-plane 120），修改模块名称或 order 会影响 `status.modules`、自检输出和 `ui` 状态栏模块摘要；修改 `ControlPlaneServer::start`、`client_permissions` 或 `PIPE_SDDL` 会影响管道权限、写命令提权判定（当前 `owner: elevated`）与停止唤醒；修改 `CommandRouter::new` 注册集合会触发 `CommandPolicyTable::validate_against` 启动失败；修改 `RuleManager` 状态字段会改变 rules-state.json 兼容；`RulesModule` 维护线程周期决定到期与锁网撤销；`ServiceShared` 中 `HistoryDb`/`SettingsStore`/新程序守卫/反扫描/局域网服务的路径与打开失败回退会同时影响记录页、防护页与临时封禁状态；`TrafficService`/`AntiScanService`/`LanService` 的抓包线程、维护线程生命周期、端口归属/本机地址刷新与持久化周期会直接影响对应页面数据、Npcap 句柄占用和动态 WFP 过滤器生命周期。
+- 相关约束：[INV-003](invariants.md)、[INV-001](invariants.md)、[INV-002](invariants.md)、[INV-008](invariants.md)、[INV-015](invariants.md)、[INV-016](invariants.md)、[INV-017](invariants.md)
 - 代码索引：见 [features/服务运行时/README.md](features/服务运行时/README.md)
-- 易错点：空 —— 暂无专属坑点
-- 决策依据：见 [decisions/服务模块失败隔离与有限重启.md](decisions/服务模块失败隔离与有限重启.md)、[decisions/规则元数据由服务端状态文件权威保存.md](decisions/规则元数据由服务端状态文件权威保存.md)、[decisions/提权写命令通过UAC助手复用同一管道协议.md](decisions/提权写命令通过UAC助手复用同一管道协议.md)、[decisions/历史数据库统一服务端写入.md](decisions/历史数据库统一服务端写入.md)、[decisions/审计域名推测与DNS ETW分开.md](decisions/审计域名推测与DNS ETW分开.md)、[decisions/本机配置完整性只告警不回滚.md](decisions/本机配置完整性只告警不回滚.md)、[decisions/流量统计唯一口径使用Npcap.md](decisions/流量统计唯一口径使用Npcap.md)、[decisions/流量统计唯一口径使用Npcap.md](decisions/流量统计唯一口径使用Npcap.md)、[decisions/流量累计写入SQLite而曲线仅驻留内存.md](decisions/流量累计写入SQLite而曲线仅驻留内存.md)、[decisions/流量归属基于本地端口表.md](decisions/流量归属基于本地端口表.md)
+- 易错点：见 [pitfalls/入站IP封禁层与地址族校验.md](pitfalls/入站IP封禁层与地址族校验.md)
+- 决策依据：见 [decisions/服务模块失败隔离与有限重启.md](decisions/服务模块失败隔离与有限重启.md)、[decisions/规则元数据由服务端状态文件权威保存.md](decisions/规则元数据由服务端状态文件权威保存.md)、[decisions/提权写命令通过UAC助手复用同一管道协议.md](decisions/提权写命令通过UAC助手复用同一管道协议.md)、[decisions/历史数据库统一服务端写入.md](decisions/历史数据库统一服务端写入.md)、[decisions/审计域名推测与DNS ETW分开.md](decisions/审计域名推测与DNS ETW分开.md)、[decisions/本机配置完整性只告警不回滚.md](decisions/本机配置完整性只告警不回滚.md)、[decisions/流量统计唯一口径使用Npcap.md](decisions/流量统计唯一口径使用Npcap.md)、[decisions/流量累计写入SQLite而曲线仅驻留内存.md](decisions/流量累计写入SQLite而曲线仅驻留内存.md)、[decisions/流量归属基于本地端口表.md](decisions/流量归属基于本地端口表.md)、[decisions/新程序临时阻止复用提权写路径.md](decisions/新程序临时阻止复用提权写路径.md)、[decisions/反扫描与局域网检测独立抓包会话且默认关闭.md](decisions/反扫描与局域网检测独立抓包会话且默认关闭.md)
 
 ### ui
 
 - 路径：`crates/ui/`
-- 职责：egui 桌面外壳、连接页、规则/严格模式页、记录/DNS/流量/防护页、状态栏、刷新调度、提权调用、托盘、主题与本地化。
+- 职责：egui 桌面外壳、连接页、新程序提醒页、规则/严格模式页、记录/DNS/流量/防护（配置完整性/反扫描/局域网安全）页、状态栏、刷新调度、提权调用、托盘、主题与本地化。
 - 对外暴露：`ui.exe` 图形入口与 `--check` 无窗口自检。
-- 关键依赖：`ui` → `contracts` + `corelib`；后台调用控制面 `status` 读取 `svc` 状态。
-- 隐性牵连：修改 `WagApp` 的页面、连接字段、`p1::filtered_connections`、规则页表单或记录/DNS/配置页查询参数会同时影响渲染与纯逻辑测试；修改 `UiRefreshScheduler` 间隔会影响状态、规则、连接、审计、DNS、配置完整性与流量刷新频率；修改流量页程序过滤/字节格式化/曲线归一化会影响流量表格与图表；修改 `elevation::send_command` 会同时影响写操作与 `svc --elevated-ipc` 请求文件格式；修改自启命令格式会影响 HKCU Run 项；修改 `theme` 字体候选或 `i18n` 文案键需要同步单测与语言表；界面 DTO 解析必须与 `crates/contracts/src/records.rs` 保持同步。
-- 相关约束：[INV-007](invariants.md)
-- 代码索引：见 [features/界面外壳与连接扫描/README.md](features/界面外壳与连接扫描/README.md)
+- 关键依赖：`ui` → `contracts` + `corelib`；后台调用控制面查询与提权写命令读取/修改 `svc` 状态；新程序记录本地读写 first-seen-programs.json，不直连服务端状态或 WFP。
+- 隐性牵连：修改 `WagApp` 的页面、连接字段、`p1::filtered_connections`、新程序页表单、规则页表单或记录/DNS/配置/流量/防护子页查询参数会同时影响渲染与纯逻辑测试；修改 `NewProgramStore`/`NewProgramRecord` 字段会改变 first-seen-programs.json schema 与提醒冷却语义；修改 `UiRefreshScheduler` 间隔（新增 AntiScan 1500ms、Lan 2000ms）会影响各页刷新频率；修改 `elevation::send_command` 会同时影响规则、新程序、安全类写操作与 `svc --elevated-ipc` 请求文件格式；修改自启命令格式会影响 HKCU Run 项；修改 `theme` 字体候选或 `i18n` 文案键需要同步单测与语言表；界面 DTO 解析必须与 `crates/contracts/src/records.rs`、`crates/contracts/src/traffic.rs`、`crates/contracts/src/security.rs` 保持同步。
+- 相关约束：[INV-007](invariants.md)、[INV-015](invariants.md)
+- 代码索引：见 [features/界面外壳与连接扫描/README.md](features/界面外壳与连接扫描/README.md)、[features/新程序联网提醒/README.md](features/新程序联网提醒/README.md)、[features/反扫描/README.md](features/反扫描/README.md)、[features/局域网安全/README.md](features/局域网安全/README.md)
 - 易错点：见 [pitfalls/界面连接搜索匹配不到大写状态.md](pitfalls/界面连接搜索匹配不到大写状态.md)
-- 决策依据：见 [decisions/连接页本地扫描与统一刷新调度.md](decisions/连接页本地扫描与统一刷新调度.md)、[decisions/提权写命令通过UAC助手复用同一管道协议.md](decisions/提权写命令通过UAC助手复用同一管道协议.md)、[decisions/历史数据库统一服务端写入.md](decisions/历史数据库统一服务端写入.md)、[decisions/本机配置完整性只告警不回滚.md](decisions/本机配置完整性只告警不回滚.md)
+- 决策依据：见 [decisions/连接页本地扫描与统一刷新调度.md](decisions/连接页本地扫描与统一刷新调度.md)、[decisions/提权写命令通过UAC助手复用同一管道协议.md](decisions/提权写命令通过UAC助手复用同一管道协议.md)、[decisions/历史数据库统一服务端写入.md](decisions/历史数据库统一服务端写入.md)、[decisions/本机配置完整性只告警不回滚.md](decisions/本机配置完整性只告警不回滚.md)、[decisions/新程序临时阻止复用提权写路径.md](decisions/新程序临时阻止复用提权写路径.md)、[decisions/反扫描与局域网检测独立抓包会话且默认关闭.md](decisions/反扫描与局域网检测独立抓包会话且默认关闭.md)

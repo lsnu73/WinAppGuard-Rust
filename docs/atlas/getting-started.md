@@ -7,7 +7,7 @@
 ## 前置要求
 
 - Rust 稳定版 >= 1.98，包含 `rustfmt` 与 `clippy` 组件。
-- Windows 10/11 x64，具备 Win32 WFP 与 SCM API；流量统计需安装 Npcap（建议启用 WinPcap 兼容模式，最低版本 1.80）。
+- Windows 10/11 x64，具备 Win32 WFP 与 SCM API；流量统计、反扫描与局域网安全检测需安装 Npcap（建议启用 WinPcap 兼容模式，最低版本 1.80）。
 - 安装 GDI/OpenGL 可用的桌面会话用于启动 egui 窗口。
 - 管理员 PowerShell 用于安装/启停服务与运行 `#[ignore]` 的 WFP 写入测试。
 
@@ -60,7 +60,7 @@ cargo run -p ui -- --check      # 无窗口检查路径、字体、服务连通�
 
 影响：`--selftest` 只写系统临时目录并自动删除；`--check` 读取服务管道与 TCP 表但不建窗口。控制台模式 `./target/debug/svc.exe --console` 会占用默认管道并写服务数据目录，Ctrl+C 退出。
 
-预期：非管理员身份下 `wfp` 模块可能显示 `failed` 或 `running`，`storage`、`rules`、`audit`、`dns`、`config-integrity`、`traffic` 与 `control-plane` 必须为 `running`；已安装 Npcap 时 `svc --console` 日志会显示 `WAG-TRAFFIC-001 流量统计已启动（N 张网卡）`；`ui --check` 输出 `UI CHECK OK`。
+预期：非管理员身份下 `wfp` 模块可能显示 `failed` 或 `running`，`storage`、`rules`、`audit`、`dns`、`config-integrity`、`traffic`、`new-program-guard`、`antiscan`、`lan` 与 `control-plane` 必须为 `running`；已安装 Npcap 时 `svc --console` 日志会显示 `WAG-TRAFFIC-001 流量统计已启动（N 张网卡）`；`ui --check` 输出 `UI CHECK OK`。
 
 #### 发布环境
 
@@ -77,11 +77,11 @@ cargo run -p ui -- --check      # 无窗口检查路径、字体、服务连通�
 
 ### 测试
 
-覆盖协议/核心库/规则领域/历史数据库/配置完整性单元测试、服务运行时与真实命名管道集成测试、CLI 测试、UI 模型测试，以及默认忽略的 5 个管理员 WFP 集成测试（持久程序规则、动态会话、IP 规则、严格模式会话、拦截事件订阅）。
+覆盖协议/核心库/规则领域/历史数据库/配置完整性/流量/反扫描/局域网分析单元测试、服务运行时与真实命名管道集成测试、CLI 测试、UI 模型测试，以及默认忽略的 6 个管理员 WFP 集成测试（持久程序规则、动态会话、IP 规则、入站 IP 规则、严格模式会话、拦截事件订阅）。
 
 ```bash
 cargo test --workspace  # 运行全部可在普通权限下自动执行的测试
-cargo test -p wfp --test admin_wfp -- --ignored --nocapture  # 管理员 PowerShell：真实 WFP 持久/动态/IP/严格模式/事件订阅测试
+cargo test -p wfp --test admin_wfp -- --ignored --nocapture  # 管理员 PowerShell：真实 WFP 持久/动态/IP/入站/严格模式/事件订阅测试
 ```
 
 影响：普通测试只在临时目录创建测试文件并清理，会短暂创建测试命名管道；管理员 WFP 测试会创建唯一前缀过滤器并在测试结束清理，仍建议只在验收机执行。
@@ -137,7 +137,7 @@ cargo clean  # 删除 target/ 构建缓存
 ## 调试
 
 - 断点：在 `crates/svc/src/control_plane.rs`、`crates/svc/src/rules.rs`、`crates/svc/src/runtime.rs`、`crates/wfp/src/engine.rs`、`crates/wfp/src/strict.rs`、`crates/corelib/src/tcp.rs` 等入口下断点，以调试器启动 `target/debug/svc.exe --console` 或 `target/debug/ui.exe`；服务自检可用 `--selftest` 避开 SCM。
-- 日志位置：`%ProgramData%\WinAppGuard\logs\service-YYYYMMDD.log`；历史库 `%ProgramData%\WinAppGuard\winappguard.db`（审计/DNS/流量累计）；配置完整性状态与事件在 `%ProgramData%\WinAppGuard\config\`；流量设置 traffic-settings.json；测试与自检日志位于各自临时目录。
+- 日志位置：%ProgramData%\WinAppGuard\logs\service-YYYYMMDD.log；历史库 %ProgramData%\WinAppGuard\winappguard.db（审计/DNS/流量累计）；配置完整性状态与事件在 %ProgramData%\WinAppGuard\config\；流量设置 traffic-settings.json；反扫描状态 %ProgramData%\WinAppGuard\antiscan\state.json；局域网安全状态 %ProgramData%\WinAppGuard\lan\state.json；界面新程序记录 %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json；测试与自检日志位于各自临时目录。
 - 日志级别开关：空 —— 当前 `FileLog` 固定写 `INFO`/`WARN`/`ERROR`，没有环境变量级开关。
 
 ## 环境问题排查
@@ -155,6 +155,8 @@ cargo clean  # 删除 target/ 构建缓存
 | 历史库损坏被改名为 `winappguard.db.corrupt-*` | `HistoryDb::open` 检测到非 SQLite 文件并保留原文件重建 | 可人工检查 `.corrupt-*` 后删除；不要覆盖正在运行服务的数据库文件 |
 | 流量页提示 `未找到 Npcap（wpcap.dll），无法统计流量` | 本机未安装 Npcap 或未启用 WinPcap API 兼容模式 | 安装 Npcap 1.80+ 并勾选 WinPcap 兼容模式，重启服务；不安装时其它功能继续工作 |
 | 流量统计显示 0 或只采集部分网卡 | 当前身份无权打开某些 Npcap 网卡，或 traffic-settings.json 暂停/指定了离线设备 | 将服务以 LocalSystem/管理员运行；检查流量页网卡统计中的 failed 原因并继续/恢复配置 |
+| 反扫描/局域网检测 `collecting=false` 或提示未找到 Npcap | 检测功能默认关闭，或 Npcap 未安装/网卡打开失败/服务权限不足 | 在防护页对应子页启用检测并检查 last_error 与服务日志；安装 Npcap 1.80+ 后重启服务 |
+| 新程序页临时阻止/自动阻止弹 UAC 或失败 | 当前 guard 命令仍由提权客户端执行，界面通过同目录 `svc.exe --elevated-ipc` 提权助手发送请求 | 确认 `svc.exe` 与 `ui.exe` 同目录、服务在线并在 UAC 允许；取消则操作保持未执行 |
 
 ## 已知环境坑
 
