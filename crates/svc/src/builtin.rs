@@ -1,0 +1,212 @@
+use crate::control_plane::ControlPlaneServer;
+use crate::module::{ServiceModule, ServiceShared};
+use crate::router::CommandRouter;
+use std::sync::{Arc, Mutex};
+use wfp::{format_guid_braced, WfpEngine};
+
+/// 基础目录准备（order 1，不可重启）。
+pub struct StorageModule;
+
+impl StorageModule {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for StorageModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServiceModule for StorageModule {
+    fn name(&self) -> &'static str {
+        "storage"
+    }
+
+    fn order(&self) -> u32 {
+        1
+    }
+
+    fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
+        shared
+            .paths
+            .ensure_service_dirs()
+            .map_err(|e| format!("创建服务数据目录失败: {e}"))?;
+        let _ = shared.paths.ensure_local_dirs();
+        Ok(format!(
+            "服务数据目录 {}",
+            shared.paths.service_data_dir().display()
+        ))
+    }
+
+    fn stop(&self) {}
+}
+
+/// WFP 引擎与子层保活（order 10，不可重启；失败仅标记 Failed，不阻塞控制面）。
+pub struct WfpModule {
+    engine: Mutex<Option<WfpEngine>>,
+}
+
+impl WfpModule {
+    pub fn new() -> Self {
+        Self {
+            engine: Mutex::new(None),
+        }
+    }
+}
+
+impl Default for WfpModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServiceModule for WfpModule {
+    fn name(&self) -> &'static str {
+        "wfp"
+    }
+
+    fn order(&self) -> u32 {
+        10
+    }
+
+    fn start(&self, _shared: &Arc<ServiceShared>) -> Result<String, String> {
+        let engine = WfpEngine::open(false).map_err(|err| {
+            if err.is_access_denied() {
+                format!("{err}（当前身份无 WFP 管理权限，其他模块继续运行）")
+            } else {
+                format!("打开 WFP 引擎失败: {err}")
+            }
+        })?;
+        let info = engine
+            .ensure_sublayer(true)
+            .map_err(|err| format!("创建/校验 WFP 子层失败: {err}"))?;
+        let detail = format!(
+            "子层就绪: key={} weight=0x{:04X} persistent={}",
+            format_guid_braced(&info.key),
+            info.weight,
+            info.persistent
+        );
+        *self.engine.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine);
+        Ok(detail)
+    }
+
+    fn stop(&self) {
+        // 关闭引擎会话；持久子层与持久过滤器保留，非持久对象随会话消失。
+        let _ = self.engine.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+/// 控制面命名管道（order 120，最后启动、最先停止，不可重启）。
+pub struct ControlPlaneModule {
+    pipe_name: String,
+    router: Arc<CommandRouter>,
+    server: Mutex<Option<ControlPlaneServer>>,
+}
+
+impl ControlPlaneModule {
+    pub fn new(pipe_name: impl Into<String>, router: Arc<CommandRouter>) -> Self {
+        Self {
+            pipe_name: pipe_name.into(),
+            router,
+            server: Mutex::new(None),
+        }
+    }
+}
+
+impl ServiceModule for ControlPlaneModule {
+    fn name(&self) -> &'static str {
+        "control-plane"
+    }
+
+    fn order(&self) -> u32 {
+        120
+    }
+
+    fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
+        let server = ControlPlaneServer::start(
+            self.pipe_name.clone(),
+            self.router.clone(),
+            shared.log.clone(),
+        )?;
+        let detail = format!("监听 {}", self.pipe_name);
+        *self.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server);
+        Ok(detail)
+    }
+
+    fn stop(&self) {
+        let server = self.server.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(server) = server {
+            server.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::module::HostConfig;
+    use crate::module::ModuleHost;
+    use corelib::{AppPaths, FileLog};
+    use std::time::Duration;
+
+    fn temp_base(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "wag-builtin-{tag}-{}-{}",
+            std::process::id(),
+            corelib::clock::compact_timestamp()
+        ))
+    }
+
+    #[test]
+    fn storage_module_prepares_directories_and_reports_detail() {
+        let base = temp_base("storage");
+        let paths = AppPaths::with_roots(base.join("svc"), base.join("local"));
+        let log = FileLog::new("test", paths.service_logs_dir(), 1);
+        let shared = ServiceShared::new(paths.clone(), log);
+        let module = StorageModule::new();
+
+        assert_eq!(module.name(), "storage");
+        assert_eq!(module.order(), 1);
+        let detail = module.start(&shared).expect("storage start");
+        assert!(detail.contains("服务数据目录"));
+        assert!(paths.service_data_dir().is_dir());
+        assert!(paths.service_logs_dir().is_dir());
+        assert!(paths.local_data_dir().is_dir());
+        module.stop();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn builtin_modules_expose_expected_names_and_orders() {
+        let base = temp_base("meta");
+        let paths = AppPaths::with_roots(base.join("svc"), base.join("local"));
+        let log = FileLog::new("test", paths.service_logs_dir(), 1);
+        let shared = ServiceShared::new(paths, log.clone());
+        let host = Arc::new(ModuleHost::new(
+            vec![],
+            shared.clone(),
+            HostConfig {
+                max_restarts: 0,
+                retry_interval: Duration::from_millis(5),
+            },
+        ));
+        shared.bind_host(&host);
+        let router = Arc::new(CommandRouter::new(shared).expect("router"));
+        let control = ControlPlaneModule::new(r"\\.\pipe\WagBuiltinMetaTest", router);
+        let wfp = WfpModule::new();
+
+        assert_eq!(wfp.name(), "wfp");
+        assert_eq!(wfp.order(), 10);
+        assert_eq!(control.name(), "control-plane");
+        assert_eq!(control.order(), 120);
+        assert!(StorageModule::new().order() < wfp.order());
+        assert!(wfp.order() < control.order());
+
+        // 未启动时 stop 应为安全的空操作
+        wfp.stop();
+        control.stop();
+        let _ = std::fs::remove_dir_all(base);
+    }
+}

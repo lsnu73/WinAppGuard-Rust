@@ -1,0 +1,75 @@
+# 服务运行时
+
+- 最后校验：2026-12-16（@ `master`）
+- 状态：开发中
+
+## 1. 业务需求
+
+- 使用角色：本机管理员、Windows 服务控制管理器、需要查询状态的桌面界面。
+- 使用场景：以 Windows 服务或控制台模式启动服务，按顺序拉起存储、WFP 与控制面模块，提供状态查询并在停止时反序回收。
+- 解决的问题：单个模块失败或 panic 不能阻止控制面启动，否则界面无法获取诊断状态；服务停止时命名管道和线程必须能干净退出。
+- 成功标准：`svc --selftest` 通过；`status` 返回 `storage`、`control-plane` 运行及 `wfp` 运行或降级；`stop` 幂等且停止后管道不可连接；管理员能安装、启动、停止、卸载服务。
+
+## 2. 入口与调用链
+
+- 服务入口：无参数启动 `crates/svc/src/main.rs:main` → `run_service_dispatcher` → `StartServiceCtrlDispatcherW`；由 SCM 拉起时进入 `service_main`，注册 `service_ctrl_handler` 并逐步上报 `START_PENDING`、`RUNNING`、`STOP_PENDING`、`STOPPED`。
+- 控制台入口：`svc --console` → `crates/svc/src/runtime.rs:run_console` 先 `SingleInstance::acquire("WinAppGuardSvc")`，再探测默认管道是否已有服务响应，随后创建 `FileLog` 与 `ServiceRuntime::start`，主线程每 250ms 轮询停止事件，Ctrl+C 或关闭事件触发停止。
+- 运行时组装：`crates/svc/src/runtime.rs:ServiceRuntime::start_with_pipe` 创建 `ServiceShared`、`CommandRouter::new` 校验命令表，按顺序构造 `StorageModule`（order 1）、`WfpModule`（order 10）、`ControlPlaneModule`（order 120），交给 `crates/svc/src/module.rs:ModuleHost` 排序启动。
+- 模块宿主：`ModuleHost::start` 用 `catch_unwind` 包裹每个模块的 `start`，失败或 panic 只把该模块标记为 `Failed` 并记录日志；后台 `supervisor_loop` 只重启 `restartable()` 为真的模块，默认最多 3 次、间隔 30 秒；`stop_all` 按 order 反序调用 `stop`。
+- 控制面管道：`crates/svc/src/control_plane.rs:ControlPlaneServer::start` 解析 `PIPE_SDDL`，`accept_loop` 循环 `CreateNamedPipeW`；每次连接启动线程调用 `handle_connection`，读取一帧交给 `CommandRouter::dispatch` 并写回响应；`stop` 置停止标志并通过 `wake_accept` 建立 dummy 连接唤醒阻塞的 `ConnectNamedPipe` 后 join。
+- WFP 模块：`crates/svc/src/builtin.rs:WfpModule::start` 打开 WFP 引擎并调用 `ensure_sublayer(true)`，成功后持有引擎句柄，失败只返回错误给宿主标记降级，不阻塞控制面。
+- 自检：`crates/svc/src/selftest.rs:run_selftest` 使用系统临时目录与独立管道启动运行时，依次检查 status、ping、未知命令、版本不匹配、`auth.challenge` 和停止，输出 `SELFTEST PASSED` 或失败列表。
+
+## 3. 涉及文件
+
+| 文件 | 角色 | 关键符号 | 依赖与备注 |
+|---|---|---|---|
+| `crates/svc/src/main.rs` | CLI 入口与参数分发 | `main`、`run_default` | 依赖 `svc::scm`、`run_console`、`selftest` |
+| `crates/svc/src/builtin.rs` | 内置模块适配 | `StorageModule`、`WfpModule`、`ControlPlaneModule` | 依赖 `wfp`、`corelib`、`ControlPlaneServer` |
+| `crates/svc/src/module.rs` | 模块契约与宿主 | `ServiceModule`、`ModuleHost`、`ServiceShared`、`HostConfig` | 负责排序、失败隔离、有限重启与快照 |
+| `crates/svc/src/router.rs` | 命令路由与分发 | `CommandRouter::new`、`dispatch`、`validate` | 依赖 `contracts::policy`；启动期对账命令表 |
+| `crates/svc/src/control_plane.rs` | 命名管道服务器 | `ControlPlaneServer::start`、`PIPE_SDDL`、`handle_connection` | 依赖 `contracts::protocol` 与 `wfp::dacl` |
+| `crates/svc/src/runtime.rs` | 运行时组装与停止事件 | `ServiceRuntime::start_with_pipe`、`stop`、`run_console` | 依赖 `StopEvent`、`SingleInstance`、`FileLog` |
+| `crates/svc/src/scm.rs` | Windows 服务控制 | `service_main`、`run_service_dispatcher`、`install_service`、`uninstall_service` | 依赖 Win32 SCM API；需管理员 |
+| `crates/svc/src/selftest.rs` | 端到端自检 | `run_selftest`、`run_checks` | 使用临时目录与自定义管道 |
+| `crates/svc/src/lib.rs` | 模块导出 | `pub use` | 供二进制与集成测试引用 |
+
+## 4. 数据流 / 关键流程
+
+1. 启动时 `ServiceRuntime` 建立共享路径/日志上下文与路由，模块宿主按 order 依次启动模块。
+2. 控制面模块最后启动，管道服务器线程开始接收请求；`status` 通过 `ServiceShared::modules_snapshot` 读取宿主快照。
+3. 停止时 SCM 控制或控制台事件唤醒 `StopEvent`，运行时调用 `host.stop_all` 按反序停止模块，控制面关闭管道并退出线程。
+4. 任何模块失败只反映在 `status.modules` 中，运行时不整体退出，日志写入 `WAG-MOD-*` 与 `WAG-SVC-*` 错误码。
+
+## 5. 对外接口
+
+- CLI：`svc.exe --console`、`--selftest`、`--install-service`、`--uninstall-service`、`--start-service`、`--stop-service`、`--elevated-ipc` 占位、`--version`、`--help`。
+- Windows 服务：服务名 `WinAppGuardSvc`，显示名与描述见 `crates/contracts/src/lib.rs`；服务入口依赖 SCM 分派器。
+- 控制面命令：由 `crates/svc/src/router.rs` 注册 `ping`、`status`、`auth.challenge`，契约见 `crates/contracts/src/commands.rs`。
+
+## 6. 配置与依赖
+
+- 环境变量：`WAG_SERVICE_DATA_DIR`、`WAG_LOCAL_DATA_DIR` 经 `corelib::AppPaths::from_env` 覆盖默认数据目录；`ProgramData`、`LOCALAPPDATA` 作为系统基准目录。
+- 第三方：无外部网络服务；依赖 `windows-sys` 的服务、管道、控制台与加密授权 feature。
+- 数据表：无；日志依赖 `corelib::FileLog`。
+
+## 7. 已知限制与注意事项
+
+- P0 内置模块只有 storage、wfp、control-plane，`wfp` 在没有管理员/写入权限时允许降级为 `failed`；后续业务模块尚未接入。
+- `--elevated-ipc` 仅返回占位提示与退出码 2，受保护模式提权在 P9 实现。
+- `crates/svc/src/scm.rs` 中的安装/启动/停止/卸载没有自动化测试，因为会修改真实 SCM；需管理员验收机验证。
+- 修改内置模块名称或 order 会影响 `status` 输出、自检和界面模块摘要，见 [map.md](../../map.md)。
+
+## 8. 业务规则
+
+- [INV-003](../../invariants.md) —— 控制面管道仅允许 SYSTEM/Administrators 完全控制与交互用户读写，并拒绝远程客户端。
+- [INV-001](../../invariants.md) —— 服务启动时命令声明、模块与 Handler 必须完全对账。
+- [INV-002](../../invariants.md) —— 路由分发按失败关闭的权限矩阵拒绝未授权命令。
+
+## 9. 设计理由
+
+- [服务模块失败隔离与有限重启](../../decisions/服务模块失败隔离与有限重启.md) —— 模块失败不能拖垮控制面，仅可重启模块采用 3 次/30 秒上限。
+
+## 10. 已知坑点
+
+- 空 —— 本功能暂无专属坑点记录。

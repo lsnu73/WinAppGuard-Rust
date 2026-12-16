@@ -1,0 +1,185 @@
+//! 服务运行时集成测试：临时目录 + 独立管道，验证模块宿主与控制面协同。
+
+use contracts::commands::{AUTH_CHALLENGE, PING};
+use contracts::{
+    ErrorCode, ModuleState, PipeClient, ServiceRequest, StatusPayload, PROTOCOL_VERSION,
+    SERVICE_NAME, SERVICE_VERSION,
+};
+use corelib::{AppPaths, FileLog};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+use svc::ServiceRuntime;
+
+struct TempBase(PathBuf);
+
+impl TempBase {
+    fn new(tag: &str) -> Self {
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "wag-runtime-test-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        Self(path)
+    }
+}
+
+impl Drop for TempBase {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn unique_pipe(tag: &str) -> String {
+    static SEQ: AtomicU32 = AtomicU32::new(1);
+    format!(
+        r"\\.\pipe\WinAppGuard.RuntimeTest.{tag}.{}.{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn wait_for_status(client: &PipeClient, timeout: Duration) -> StatusPayload {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match client.status(Duration::from_millis(300)) {
+            Ok(status) => return status,
+            Err(err) if Instant::now() < deadline => {
+                let _ = err;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => panic!("status 请求在超时前未成功: {err}"),
+        }
+    }
+}
+
+fn module_state(status: &StatusPayload, name: &str) -> Option<ModuleState> {
+    status
+        .modules
+        .iter()
+        .find(|m| m.name == name)
+        .map(|m| m.state)
+}
+
+fn start_runtime(base: &Path, tag: &str) -> (ServiceRuntime, String, AppPaths) {
+    let paths = AppPaths::with_roots(base.join("service"), base.join("local"));
+    let log = FileLog::new("runtime-test", paths.service_logs_dir(), 1);
+    let pipe_name = unique_pipe(tag);
+    let runtime = ServiceRuntime::start_with_pipe(paths.clone(), log, &pipe_name)
+        .expect("service runtime should start");
+    (runtime, pipe_name, paths)
+}
+
+#[test]
+fn runtime_serves_status_ping_and_rejects_invalid_requests() {
+    let base = TempBase::new("requests");
+    let (runtime, pipe_name, paths) = start_runtime(&base.0, "requests");
+    let client = PipeClient::with_pipe_name(&pipe_name);
+
+    let status = wait_for_status(&client, Duration::from_secs(5));
+    assert_eq!(status.service_name, SERVICE_NAME);
+    assert_eq!(status.service_version, SERVICE_VERSION);
+    assert_eq!(status.protocol_version, PROTOCOL_VERSION);
+    assert_eq!(status.pid, std::process::id());
+    assert!(status.uptime_ms < 60_000);
+
+    assert_eq!(status.modules.len(), 3);
+    assert_eq!(module_state(&status, "storage"), Some(ModuleState::Running));
+    assert_eq!(
+        module_state(&status, "control-plane"),
+        Some(ModuleState::Running)
+    );
+    let wfp_state = module_state(&status, "wfp").expect("wfp module should be listed");
+    assert!(
+        matches!(wfp_state, ModuleState::Running | ModuleState::Failed),
+        "wfp 状态应为 running 或降级 failed，实际 {wfp_state:?}"
+    );
+    if wfp_state == ModuleState::Failed {
+        let detail = &status
+            .modules
+            .iter()
+            .find(|m| m.name == "wfp")
+            .unwrap()
+            .detail;
+        assert!(!detail.is_empty());
+    }
+
+    let snapshot = runtime.snapshot();
+    assert_eq!(snapshot.len(), 3);
+    assert!(snapshot.iter().any(|m| m.name == "storage"));
+    assert!(snapshot.iter().any(|m| m.name == "wfp"));
+    assert!(snapshot.iter().any(|m| m.name == "control-plane"));
+
+    let resp = client
+        .request(
+            &ServiceRequest::new(PING, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("ping");
+    assert!(resp.ok);
+    assert_eq!(resp.data["pong"], true);
+
+    let resp = client
+        .request(
+            &ServiceRequest::new("no.such.command", Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("unknown command response");
+    assert!(!resp.ok);
+    assert_eq!(
+        resp.error_code.as_deref(),
+        Some(ErrorCode::UnknownCommand.as_str())
+    );
+
+    let mut bad_version = ServiceRequest::new(PING, Value::Null);
+    bad_version.protocol_version = PROTOCOL_VERSION + 1;
+    let resp = client
+        .request(&bad_version, Duration::from_secs(2))
+        .expect("version mismatch response");
+    assert!(!resp.ok);
+    assert_eq!(
+        resp.error_code.as_deref(),
+        Some(ErrorCode::VersionMismatch.as_str())
+    );
+
+    let resp = client
+        .request(
+            &ServiceRequest::new(AUTH_CHALLENGE, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("auth challenge response");
+    assert!(!resp.ok);
+    assert_eq!(
+        resp.error_code.as_deref(),
+        Some(ErrorCode::Unauthorized.as_str())
+    );
+
+    assert!(paths.service_data_dir().is_dir());
+    assert!(paths.service_logs_dir().is_dir());
+    assert!(paths.local_data_dir().is_dir());
+
+    // stop 幂等，停止后控制面不再响应
+    runtime.stop();
+    runtime.stop();
+    let after = client.status(Duration::from_millis(250));
+    assert!(after.is_err(), "运行时停止后不应再可连接: {after:?}");
+}
+
+#[test]
+fn signal_stop_wakes_wait_for_stop_immediately() {
+    let base = TempBase::new("signal");
+    let (runtime, pipe_name, _) = start_runtime(&base.0, "signal");
+    let client = PipeClient::with_pipe_name(pipe_name);
+    let _ = wait_for_status(&client, Duration::from_secs(5));
+
+    let started = Instant::now();
+    runtime.signal_stop();
+    runtime.wait_for_stop();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "停止事件应被唤醒且保持有信号状态"
+    );
+    runtime.stop();
+}
