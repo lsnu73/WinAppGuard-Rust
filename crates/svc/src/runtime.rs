@@ -1,6 +1,6 @@
 use crate::builtin::{
-    AuditModule, ConfigIntegrityModule, ControlPlaneModule, DnsModule, RulesModule, StorageModule,
-    TrafficModule, WfpModule,
+    AntiScanModule, AuditModule, ConfigIntegrityModule, ControlPlaneModule, DnsModule, LanModule,
+    NewProgramGuardModule, RulesModule, StorageModule, TrafficModule, WfpModule,
 };
 use crate::module::{HostConfig, ModuleHost, ServiceModule, ServiceShared};
 use crate::router::CommandRouter;
@@ -87,6 +87,9 @@ impl ServiceRuntime {
             Arc::new(DnsModule::new()),
             Arc::new(ConfigIntegrityModule::new()),
             Arc::new(TrafficModule::new()),
+            Arc::new(NewProgramGuardModule::new()),
+            Arc::new(AntiScanModule::new()),
+            Arc::new(LanModule::new()),
             Arc::new(ControlPlaneModule::new(pipe_name.to_string(), router)),
         ];
         let host = Arc::new(ModuleHost::new(

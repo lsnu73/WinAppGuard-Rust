@@ -327,7 +327,8 @@ fn client_permissions(pipe: HANDLE, log: &FileLog) -> ClientPermissions {
     ClientPermissions {
         interactive: true,
         elevated,
-        owner: false,
+        // 提权助手/管理员可调用 OwnerTemporaryWfp 命令（INV 文档后续处理）。
+        owner: elevated,
     }
 }
 

@@ -1,4 +1,7 @@
+use crate::antiscan::AntiScanService;
 use crate::config_integrity::ConfigIntegrityService;
+use crate::lan::LanService;
+use crate::new_programs::NewProgramGuardService;
 use crate::records::{AuditService, DnsService, SettingsStore};
 use crate::rules::RuleManager;
 use crate::traffic::TrafficService;
@@ -22,6 +25,9 @@ pub struct ServiceShared {
     pub dns: Arc<DnsService>,
     pub config: Arc<ConfigIntegrityService>,
     pub traffic: Arc<TrafficService>,
+    pub new_program_guard: Arc<NewProgramGuardService>,
+    pub antiscan: Arc<AntiScanService>,
+    pub lan: Arc<LanService>,
     pub started_unix_ms: i64,
     pub started_at: Instant,
     host: OnceLock<Weak<ModuleHost>>,
@@ -65,6 +71,9 @@ impl ServiceShared {
             Duration::from_secs(30),
         ));
         let traffic = Arc::new(TrafficService::new(&paths, log.clone(), history.clone()));
+        let new_program_guard = Arc::new(NewProgramGuardService::new());
+        let antiscan = Arc::new(AntiScanService::new(&paths, log.clone()));
+        let lan = Arc::new(LanService::new(&paths, log.clone()));
         Arc::new(Self {
             paths,
             log,
@@ -75,6 +84,9 @@ impl ServiceShared {
             dns,
             config,
             traffic,
+            new_program_guard,
+            antiscan,
+            lan,
             started_unix_ms: corelib::clock::now_unix_ms(),
             started_at: Instant::now(),
             host: OnceLock::new(),

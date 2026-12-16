@@ -1,8 +1,11 @@
+pub mod antiscan;
 pub mod builtin;
 pub mod config_integrity;
 pub mod control_plane;
 pub mod elevated_ipc;
+pub mod lan;
 pub mod module;
+pub mod new_programs;
 pub mod records;
 pub mod router;
 pub mod rules;
@@ -11,8 +14,11 @@ pub mod scm;
 pub mod selftest;
 pub mod traffic;
 
+pub use antiscan::AntiScanService;
 pub use config_integrity::ConfigIntegrityService;
+pub use lan::LanService;
 pub use module::{HostConfig, ModuleHost, ServiceModule, ServiceShared};
+pub use new_programs::NewProgramGuardService;
 pub use records::{AuditService, ConnectionSample, DnsService, DomainIndex, SettingsStore};
 pub use router::{CommandRouter, HandlerError};
 pub use runtime::{run_console, ServiceRuntime};

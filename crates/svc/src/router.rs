@@ -1,22 +1,27 @@
 use crate::module::ServiceShared;
 use crate::rules::{parse_action, parse_expiry, parse_scope, RuleManager};
 use contracts::commands::{
-    AUDIT_CLEAR, AUDIT_CONFIGURE, AUTH_CHALLENGE, CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, CLEAR_TRAFFIC,
-    CONFIGURE_TRAFFIC, PING, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_TRAFFIC,
-    REBASELINE_CONFIG_INTEGRITY, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM,
+    AUDIT_CLEAR, AUDIT_CONFIGURE, AUTH_CHALLENGE, BLOCK_IPV6, BLOCK_LAN_DHCP, CLEAR_ANTISCAN,
+    CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, CLEAR_DNS_SECURITY, CLEAR_IPV6_SECURITY, CLEAR_LAN,
+    CLEAR_NAME_RESOLUTION, CLEAR_TRAFFIC, CONFIGURE_ANTISCAN, CONFIGURE_LAN, CONFIGURE_TRAFFIC,
+    GUARD_NEW_PROGRAM_BLOCK, GUARD_NEW_PROGRAM_RELEASE, PING, QUERY_ANTISCAN, QUERY_AUDIT,
+    QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_DNS_SECURITY, QUERY_IPV6_SECURITY, QUERY_LAN,
+    QUERY_NAME_RESOLUTION, QUERY_TRAFFIC, REBASELINE_CONFIG_INTEGRITY, RELEASE_ANTISCAN_BLOCK,
+    RESET_IPV6_BASELINE, RESET_LAN_BASELINE, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM,
     RULES_CLEAR_ALL, RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE,
     RULES_DELETE_FOR_GROUP, RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT, RULES_LIST,
-    RULES_PURGE_EXPIRED, RULES_SET_GROUP, STATUS, STRICT_DISABLE, STRICT_ENABLE, STRICT_LOCKDOWN,
-    STRICT_REFRESH,
+    RULES_PURGE_EXPIRED, RULES_SET_GROUP, SCAN_LAN, STATUS, STOP_LAN_SCAN, STRICT_DISABLE,
+    STRICT_ENABLE, STRICT_LOCKDOWN, STRICT_REFRESH, TRUST_IPV6, TRUST_LAN, UNTRUST_LAN,
 };
 use contracts::policy::{AccessLevel, ClientPermissions, CommandPolicyTable, RegisteredCommand};
 use contracts::protocol::{ModuleStatus, ServiceRequest, ServiceResponse, StatusPayload};
 use contracts::{
-    commands::DECLARED_COMMANDS, AuditConfigureRequest, AuditQueryRequest, DnsQueryRequest,
-    ErrorCode, RuleAddRequest, RuleDeleteForGroupRequest, RuleDeleteForProgramRequest,
-    RuleDeleteRequest, RuleExportRequest, RuleFolderRequest, RuleImportRequest,
-    RuleSetGroupRequest, StrictCommandRequest, TrafficConfigRequest, PROTOCOL_VERSION,
-    SERVICE_NAME, SERVICE_VERSION,
+    commands::DECLARED_COMMANDS, AntiScanConfigureRequest, AuditConfigureRequest,
+    AuditQueryRequest, DnsQueryRequest, ErrorCode, LanBlockRequest, LanConfigureRequest,
+    RuleAddRequest, RuleDeleteForGroupRequest, RuleDeleteForProgramRequest, RuleDeleteRequest,
+    RuleExportRequest, RuleFolderRequest, RuleImportRequest, RuleSetGroupRequest,
+    StrictCommandRequest, TrafficConfigRequest, ValueRequest, PROTOCOL_VERSION, SERVICE_NAME,
+    SERVICE_VERSION,
 };
 use rules::RuleError;
 use serde::de::DeserializeOwned;
@@ -54,6 +59,24 @@ fn map_rule_error(err: RuleError) -> HandlerError {
         RuleError::Backend(_) => ErrorCode::Internal,
     };
     HandlerError::new(code, err.to_string())
+}
+
+fn map_guard_error(err: String) -> HandlerError {
+    if err.contains("没有活动") {
+        HandlerError::new(ErrorCode::NotFound, err)
+    } else if err.contains("管理员") || err.contains("访问被拒绝") {
+        HandlerError::new(ErrorCode::Forbidden, err)
+    } else if err.contains("受保护")
+        || err.contains("无效")
+        || err.contains("不能为空")
+        || err.contains("路径")
+        || err.contains("exe")
+        || err.contains("只能")
+    {
+        HandlerError::new(ErrorCode::InvalidRequest, err)
+    } else {
+        HandlerError::new(ErrorCode::Internal, err)
+    }
 }
 
 fn parse_params<T>(request: &ServiceRequest) -> Result<T, HandlerError>
@@ -142,6 +165,9 @@ impl CommandRouter {
 
         router.register_rule_handlers()?;
         router.register_record_handlers()?;
+        router.register_guard_handlers()?;
+        router.register_antiscan_handlers()?;
+        router.register_lan_handlers()?;
         router.validate()?;
         Ok(router)
     }
@@ -494,6 +520,230 @@ impl CommandRouter {
         Ok(())
     }
 
+    fn register_guard_handlers(&mut self) -> Result<(), String> {
+        let guard_block = self.shared.new_program_guard.clone();
+        self.register(
+            GUARD_NEW_PROGRAM_BLOCK,
+            "new-program-guard",
+            Arc::new(move |req| {
+                let params: ValueRequest = parse_params(req)?;
+                guard_block
+                    .block(&params.value)
+                    .map_err(map_guard_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let guard_release = self.shared.new_program_guard.clone();
+        self.register(
+            GUARD_NEW_PROGRAM_RELEASE,
+            "new-program-guard",
+            Arc::new(move |req| {
+                let params: ValueRequest = parse_params(req)?;
+                guard_release
+                    .release(&params.value)
+                    .map_err(map_guard_error)
+                    .and_then(to_value)
+            }),
+        )?;
+        Ok(())
+    }
+
+    fn register_antiscan_handlers(&mut self) -> Result<(), String> {
+        let query = self.shared.antiscan.clone();
+        self.register(
+            QUERY_ANTISCAN,
+            "antiscan",
+            Arc::new(move |_req| to_value(query.query())),
+        )?;
+
+        let configure = self.shared.antiscan.clone();
+        self.register(
+            CONFIGURE_ANTISCAN,
+            "antiscan",
+            Arc::new(move |req| {
+                let params: AntiScanConfigureRequest = parse_params(req)?;
+                to_value(configure.configure(&params))
+            }),
+        )?;
+
+        let release = self.shared.antiscan.clone();
+        self.register(
+            RELEASE_ANTISCAN_BLOCK,
+            "antiscan",
+            Arc::new(move |req| {
+                let params: ValueRequest = parse_params(req)?;
+                let trimmed = params.value.trim();
+                let target = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                };
+                to_value(release.release(target))
+            }),
+        )?;
+
+        let clear = self.shared.antiscan.clone();
+        self.register(
+            CLEAR_ANTISCAN,
+            "antiscan",
+            Arc::new(move |_req| to_value(clear.clear())),
+        )?;
+        Ok(())
+    }
+
+    fn register_lan_handlers(&mut self) -> Result<(), String> {
+        let query = self.shared.lan.clone();
+        self.register(
+            QUERY_LAN,
+            "lan",
+            Arc::new(move |_req| to_value(query.query())),
+        )?;
+
+        let scan = self.shared.lan.clone();
+        self.register(SCAN_LAN, "lan", Arc::new(move |_req| to_value(scan.scan())))?;
+
+        let scan_stop = self.shared.lan.clone();
+        self.register(
+            STOP_LAN_SCAN,
+            "lan",
+            Arc::new(move |_req| to_value(scan_stop.scan_stop())),
+        )?;
+
+        let configure = self.shared.lan.clone();
+        self.register(
+            CONFIGURE_LAN,
+            "lan",
+            Arc::new(move |req| {
+                let params: LanConfigureRequest = parse_params(req)?;
+                to_value(configure.configure(&params))
+            }),
+        )?;
+
+        let clear = self.shared.lan.clone();
+        self.register(
+            CLEAR_LAN,
+            "lan",
+            Arc::new(move |_req| to_value(clear.clear())),
+        )?;
+
+        let trust = self.shared.lan.clone();
+        self.register(
+            TRUST_LAN,
+            "lan",
+            Arc::new(move |req| {
+                let params: ValueRequest = parse_params(req)?;
+                to_value(trust.trust(&params.value))
+            }),
+        )?;
+
+        let untrust = self.shared.lan.clone();
+        self.register(
+            UNTRUST_LAN,
+            "lan",
+            Arc::new(move |req| {
+                let params: ValueRequest = parse_params(req)?;
+                to_value(untrust.untrust(&params.value))
+            }),
+        )?;
+
+        let block = self.shared.lan.clone();
+        self.register(
+            BLOCK_LAN_DHCP,
+            "lan",
+            Arc::new(move |req| {
+                let params: LanBlockRequest = parse_params(req)?;
+                block
+                    .block(&params)
+                    .map_err(|err| HandlerError::new(ErrorCode::InvalidRequest, err))
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let reset = self.shared.lan.clone();
+        self.register(
+            RESET_LAN_BASELINE,
+            "lan",
+            Arc::new(move |_req| to_value(reset.reset_baseline())),
+        )?;
+
+        let dns_security = self.shared.lan.clone();
+        self.register(
+            QUERY_DNS_SECURITY,
+            "dns-security",
+            Arc::new(move |_req| to_value(dns_security.security_view("dns"))),
+        )?;
+
+        let dns_clear = self.shared.lan.clone();
+        self.register(
+            CLEAR_DNS_SECURITY,
+            "dns-security",
+            Arc::new(move |_req| to_value(dns_clear.clear_category("dns"))),
+        )?;
+
+        let ipv6_security = self.shared.lan.clone();
+        self.register(
+            QUERY_IPV6_SECURITY,
+            "ipv6-security",
+            Arc::new(move |_req| to_value(ipv6_security.security_view("ipv6"))),
+        )?;
+
+        let ipv6_clear = self.shared.lan.clone();
+        self.register(
+            CLEAR_IPV6_SECURITY,
+            "ipv6-security",
+            Arc::new(move |_req| {
+                let _ = ipv6_clear.clear_category("ipv6");
+                to_value(ipv6_clear.security_view("ipv6"))
+            }),
+        )?;
+
+        let ipv6_trust = self.shared.lan.clone();
+        self.register(
+            TRUST_IPV6,
+            "ipv6-security",
+            Arc::new(move |req| {
+                let params: ValueRequest = parse_params(req)?;
+                to_value(ipv6_trust.trust_ipv6(&params.value))
+            }),
+        )?;
+
+        let ipv6_reset = self.shared.lan.clone();
+        self.register(
+            RESET_IPV6_BASELINE,
+            "ipv6-security",
+            Arc::new(move |_req| to_value(ipv6_reset.reset_ipv6_baseline())),
+        )?;
+
+        let ipv6_block = self.shared.lan.clone();
+        self.register(
+            BLOCK_IPV6,
+            "ipv6-security",
+            Arc::new(move |req| {
+                let params: LanBlockRequest = parse_params(req)?;
+                ipv6_block
+                    .block_ipv6(&params)
+                    .map_err(|err| HandlerError::new(ErrorCode::InvalidRequest, err))
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let name_security = self.shared.lan.clone();
+        self.register(
+            QUERY_NAME_RESOLUTION,
+            "name-resolution",
+            Arc::new(move |_req| to_value(name_security.security_view("name"))),
+        )?;
+
+        let name_clear = self.shared.lan.clone();
+        self.register(
+            CLEAR_NAME_RESOLUTION,
+            "name-resolution",
+            Arc::new(move |_req| to_value(name_clear.clear_category("name"))),
+        )?;
+        Ok(())
+    }
+
     fn register(
         &mut self,
         name: &'static str,
@@ -763,11 +1013,11 @@ mod tests {
         assert!(!resp.ok);
         assert_eq!(resp.error_code.as_deref(), Some("version_mismatch"));
 
-        // P4 命令尚未注册：属于未知命令而不是内部错误
+        // P4 命令已注册：交互用户缺少 owner 权限被拒绝，而不是未知命令
         let guard = ServiceRequest::new(GUARD_NEW_PROGRAM_BLOCK, Value::Null);
         let resp = router.dispatch(&guard);
         assert!(!resp.ok);
-        assert_eq!(resp.error_code.as_deref(), Some("unknown_command"));
+        assert_eq!(resp.error_code.as_deref(), Some("forbidden"));
 
         host.stop_all();
         let _ = std::fs::remove_dir_all(base);
@@ -1212,6 +1462,292 @@ mod tests {
         assert_eq!(result.deleted_programs, 1);
         assert!(result.view.programs.is_empty());
         assert!(result.view.status.started_unix_ms > 0);
+
+        host.stop_all();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn guard_commands_require_owner_and_map_errors_without_panic() {
+        let (host, router, shared, base) = setup();
+        let elevated = ClientPermissions::elevated_admin();
+        let owner_unelevated = ClientPermissions::owner_unelevated();
+
+        let block = ServiceRequest::new(
+            GUARD_NEW_PROGRAM_BLOCK,
+            json!({"value": r"C:\nonexistent\App.exe"}),
+        );
+        let denied = router.dispatch(&block);
+        assert!(!denied.ok);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::Forbidden.as_str())
+        );
+
+        // elevated admin 拥有 owner 权限；非法/不存在路径返回 InvalidRequest
+        let bad_path = router.dispatch_with_permissions(&block, elevated);
+        assert!(!bad_path.ok, "{bad_path:?}");
+        assert_eq!(
+            bad_path.error_code.as_deref(),
+            Some(ErrorCode::InvalidRequest.as_str())
+        );
+
+        // 无活动会话时 release 返回 NotFound
+        let release = ServiceRequest::new(GUARD_NEW_PROGRAM_RELEASE, json!({"value": ""}));
+        let no_session = router.dispatch_with_permissions(&release, elevated);
+        assert!(!no_session.ok, "{no_session:?}");
+        assert_eq!(
+            no_session.error_code.as_deref(),
+            Some(ErrorCode::NotFound.as_str())
+        );
+
+        // 非管理员但具备 owner 身份（owner 免提权路径）：WFP 失败应映射为错误而非 panic
+        let (dir, exe) = temp_exe("guard");
+        let real = ServiceRequest::new(GUARD_NEW_PROGRAM_BLOCK, json!({"value": exe}));
+        let resp = router.dispatch_with_permissions(&real, owner_unelevated);
+        if resp.ok {
+            let result: contracts::GuardResult = serde_json::from_value(resp.data).unwrap();
+            assert_eq!(result.affected, 1);
+            let release_req = ServiceRequest::new(GUARD_NEW_PROGRAM_RELEASE, json!({"value": exe}));
+            let released = router.dispatch_with_permissions(&release_req, elevated);
+            assert!(released.ok, "{released:?}");
+            shared.new_program_guard.stop();
+        } else {
+            assert!(
+                matches!(
+                    resp.error_code.as_deref(),
+                    Some("forbidden") | Some("internal") | Some("invalid_request")
+                ),
+                "unexpected error: {resp:?}"
+            );
+            assert!(resp.message.as_deref().is_some_and(|m| !m.is_empty()));
+        }
+
+        host.stop_all();
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn antiscan_commands_query_configure_release_clear_and_permissions() {
+        let (host, router, shared, base) = setup();
+        let elevated = ClientPermissions::elevated_admin();
+
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_ANTISCAN, Value::Null));
+        assert!(resp.ok, "{resp:?}");
+        let view: contracts::AntiScanView = serde_json::from_value(resp.data).unwrap();
+        assert!(!view.status.enabled);
+        assert!(!view.status.collecting);
+
+        let configure = ServiceRequest::new(
+            CONFIGURE_ANTISCAN,
+            json!({
+                "enabled": false,
+                "sensitivity": "conservative",
+                "autoBlock": true,
+                "blockTtlMinutes": 30,
+                "allowList": [" 192.0.2.1 ", "192.0.2.1", ""]
+            }),
+        );
+        let denied = router.dispatch(&configure);
+        assert!(!denied.ok);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&configure, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::AntiScanView = serde_json::from_value(allowed.data).unwrap();
+        assert_eq!(view.settings.sensitivity, "conservative");
+        assert_eq!(view.settings.block_ttl_minutes, 30);
+        assert_eq!(view.settings.allow_list, vec!["192.0.2.1"]);
+
+        let now = corelib::clock::now_unix_ms();
+        shared.antiscan.observe_alert_for_test(
+            antiscan::Alert {
+                source_ip: "203.0.113.8".to_string(),
+                severity: "high".to_string(),
+                unique_ports: 60,
+                unique_local_ips: 1,
+                summary: "端口扫描".to_string(),
+            },
+            now,
+        );
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_ANTISCAN, Value::Null));
+        let view: contracts::AntiScanView = serde_json::from_value(resp.data).unwrap();
+        assert_eq!(view.events.len(), 1);
+        assert_eq!(view.blocks.len(), 1);
+
+        let release = ServiceRequest::new(RELEASE_ANTISCAN_BLOCK, json!({"value": "203.0.113.8"}));
+        let denied = router.dispatch(&release);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&release, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::AntiScanView = serde_json::from_value(allowed.data).unwrap();
+        assert!(view.blocks.is_empty());
+        assert_eq!(view.events.len(), 1);
+
+        let clear = ServiceRequest::new(CLEAR_ANTISCAN, Value::Null);
+        let denied = router.dispatch(&clear);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&clear, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::AntiScanView = serde_json::from_value(allowed.data).unwrap();
+        assert!(view.events.is_empty());
+        assert!(view.blocks.is_empty());
+
+        host.stop_all();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn lan_commands_query_configure_trust_block_and_security_views() {
+        let (host, router, _shared, base) = setup();
+        let elevated = ClientPermissions::elevated_admin();
+
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_LAN, Value::Null));
+        assert!(resp.ok, "{resp:?}");
+        let view: contracts::LanView = serde_json::from_value(resp.data).unwrap();
+        assert!(!view.status.enabled);
+
+        let scan = router.dispatch(&ServiceRequest::new(SCAN_LAN, Value::Null));
+        assert!(scan.ok, "{scan:?}");
+        let stop_scan = router.dispatch(&ServiceRequest::new(STOP_LAN_SCAN, Value::Null));
+        assert!(stop_scan.ok, "{stop_scan:?}");
+
+        let configure = ServiceRequest::new(
+            CONFIGURE_LAN,
+            json!({"enabled": false, "autoBlockDhcp": true, "retentionDays": 3}),
+        );
+        let denied = router.dispatch(&configure);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&configure, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::LanView = serde_json::from_value(allowed.data).unwrap();
+        assert!(view.settings.auto_block_dhcp);
+        assert_eq!(view.settings.retention_days, 3);
+
+        let trust = ServiceRequest::new(TRUST_LAN, json!({"value": " 192.168.1.5 "}));
+        let denied = router.dispatch(&trust);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&trust, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::LanView = serde_json::from_value(allowed.data).unwrap();
+        assert_eq!(view.trusted, vec!["192.168.1.5"]);
+
+        let untrust = ServiceRequest::new(UNTRUST_LAN, json!({"value": "192.168.1.5"}));
+        let allowed = router.dispatch_with_permissions(&untrust, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::LanView = serde_json::from_value(allowed.data).unwrap();
+        assert!(view.trusted.is_empty());
+
+        let block = ServiceRequest::new(
+            BLOCK_LAN_DHCP,
+            json!({"sourceIp": "192.168.1.9", "minutes": 5}),
+        );
+        let denied = router.dispatch(&block);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&block, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::LanView = serde_json::from_value(allowed.data).unwrap();
+        assert_eq!(view.status.blocked_count, 1);
+
+        let bad_block = ServiceRequest::new(BLOCK_LAN_DHCP, json!({"sourceIp": "bad-ip"}));
+        let bad = router.dispatch_with_permissions(&bad_block, elevated);
+        assert!(!bad.ok);
+        assert_eq!(
+            bad.error_code.as_deref(),
+            Some(ErrorCode::InvalidRequest.as_str())
+        );
+
+        let reset = ServiceRequest::new(RESET_LAN_BASELINE, Value::Null);
+        let denied = router.dispatch(&reset);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&reset, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+
+        let clear = ServiceRequest::new(CLEAR_LAN, Value::Null);
+        let allowed = router.dispatch_with_permissions(&clear, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::LanView = serde_json::from_value(allowed.data).unwrap();
+        assert!(view.events.is_empty());
+
+        // dns-security
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_DNS_SECURITY, Value::Null));
+        assert!(resp.ok, "{resp:?}");
+        let _view: contracts::SecurityView = serde_json::from_value(resp.data).unwrap();
+        let clear_dns = ServiceRequest::new(CLEAR_DNS_SECURITY, Value::Null);
+        let denied = router.dispatch(&clear_dns);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&clear_dns, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let _result: contracts::ClearResult = serde_json::from_value(allowed.data).unwrap();
+
+        // ipv6-security
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_IPV6_SECURITY, Value::Null));
+        assert!(resp.ok, "{resp:?}");
+        let _view: contracts::SecurityView = serde_json::from_value(resp.data).unwrap();
+        let trust6 = ServiceRequest::new(TRUST_IPV6, json!({"value": "2001:db8::1"}));
+        let denied = router.dispatch(&trust6);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&trust6, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::SecurityView = serde_json::from_value(allowed.data).unwrap();
+        assert!(view.trusted.contains(&"2001:db8::1".to_string()));
+
+        let block6 = ServiceRequest::new(BLOCK_IPV6, json!({"sourceIp": "2001:db8::2"}));
+        let allowed = router.dispatch_with_permissions(&block6, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::SecurityView = serde_json::from_value(allowed.data).unwrap();
+        assert!(view.blocks.iter().any(|b| b.category == "ipv6"));
+
+        let clear6 = ServiceRequest::new(CLEAR_IPV6_SECURITY, Value::Null);
+        let allowed = router.dispatch_with_permissions(&clear6, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::SecurityView = serde_json::from_value(allowed.data).unwrap();
+        assert!(view.blocks.is_empty());
+
+        let reset6 = ServiceRequest::new(RESET_IPV6_BASELINE, Value::Null);
+        let allowed = router.dispatch_with_permissions(&reset6, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+
+        // name-resolution
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_NAME_RESOLUTION, Value::Null));
+        assert!(resp.ok, "{resp:?}");
+        let _view: contracts::SecurityView = serde_json::from_value(resp.data).unwrap();
+        let clear_name = ServiceRequest::new(CLEAR_NAME_RESOLUTION, Value::Null);
+        let denied = router.dispatch(&clear_name);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&clear_name, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let _result: contracts::ClearResult = serde_json::from_value(allowed.data).unwrap();
 
         host.stop_all();
         let _ = std::fs::remove_dir_all(base);

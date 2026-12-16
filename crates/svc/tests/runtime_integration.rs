@@ -1,11 +1,13 @@
 //! 服务运行时集成测试：临时目录 + 独立管道，验证模块宿主与控制面协同。
 
 use contracts::commands::{
-    AUTH_CHALLENGE, PING, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_TRAFFIC, RULES_LIST,
+    AUTH_CHALLENGE, PING, QUERY_ANTISCAN, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS,
+    QUERY_LAN, QUERY_TRAFFIC, RULES_LIST,
 };
 use contracts::{
-    AuditQueryResult, ConfigIntegrityView, DnsQueryResult, ErrorCode, ModuleState, PipeClient,
-    ServiceRequest, StatusPayload, TrafficView, PROTOCOL_VERSION, SERVICE_NAME, SERVICE_VERSION,
+    AntiScanView, AuditQueryResult, ConfigIntegrityView, DnsQueryResult, ErrorCode, LanView,
+    ModuleState, PipeClient, ServiceRequest, StatusPayload, TrafficView, PROTOCOL_VERSION,
+    SERVICE_NAME, SERVICE_VERSION,
 };
 use corelib::{AppPaths, FileLog};
 use serde_json::Value;
@@ -87,7 +89,7 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     assert_eq!(status.pid, std::process::id());
     assert!(status.uptime_ms < 60_000);
 
-    assert_eq!(status.modules.len(), 8);
+    assert_eq!(status.modules.len(), 11);
     assert_eq!(module_state(&status, "storage"), Some(ModuleState::Running));
     assert_eq!(
         module_state(&status, "control-plane"),
@@ -101,6 +103,15 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
         Some(ModuleState::Running)
     );
     assert_eq!(module_state(&status, "traffic"), Some(ModuleState::Running));
+    assert_eq!(
+        module_state(&status, "new-program-guard"),
+        Some(ModuleState::Running)
+    );
+    assert_eq!(
+        module_state(&status, "antiscan"),
+        Some(ModuleState::Running)
+    );
+    assert_eq!(module_state(&status, "lan"), Some(ModuleState::Running));
     let wfp_state = module_state(&status, "wfp").expect("wfp module should be listed");
     assert!(
         matches!(wfp_state, ModuleState::Running | ModuleState::Failed),
@@ -117,7 +128,7 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     }
 
     let snapshot = runtime.snapshot();
-    assert_eq!(snapshot.len(), 8);
+    assert_eq!(snapshot.len(), 11);
     assert!(snapshot.iter().any(|m| m.name == "storage"));
     assert!(snapshot.iter().any(|m| m.name == "wfp"));
     assert!(snapshot.iter().any(|m| m.name == "rules"));
@@ -125,6 +136,9 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     assert!(snapshot.iter().any(|m| m.name == "dns"));
     assert!(snapshot.iter().any(|m| m.name == "config-integrity"));
     assert!(snapshot.iter().any(|m| m.name == "traffic"));
+    assert!(snapshot.iter().any(|m| m.name == "new-program-guard"));
+    assert!(snapshot.iter().any(|m| m.name == "antiscan"));
+    assert!(snapshot.iter().any(|m| m.name == "lan"));
     assert!(snapshot.iter().any(|m| m.name == "control-plane"));
 
     let resp = client
@@ -223,6 +237,28 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     assert_eq!(traffic.series.bytes_in.len(), 300);
     assert_eq!(traffic.series.bytes_out.len(), 300);
     assert!(!traffic.status.paused);
+
+    let resp = client
+        .request(
+            &ServiceRequest::new(QUERY_ANTISCAN, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("antiscan query response");
+    assert!(resp.ok, "{resp:?}");
+    let antiscan: AntiScanView = serde_json::from_value(resp.data).expect("antiscan view");
+    assert!(!antiscan.status.enabled);
+    assert!(antiscan.events.is_empty());
+
+    let resp = client
+        .request(
+            &ServiceRequest::new(QUERY_LAN, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("lan query response");
+    assert!(resp.ok, "{resp:?}");
+    let lan: LanView = serde_json::from_value(resp.data).expect("lan view");
+    assert!(!lan.status.enabled);
+    assert!(lan.events.is_empty());
 
     // 写命令对未提权的同进程管道客户端默认拒绝
     let resp = client

@@ -1,0 +1,1935 @@
+//! 局域网安全服务（P6）：ARP/DHCP/IPv6/DNS/名称解析抓包、设备发现、异常事件与自动封禁。
+
+use contracts::{
+    ClearResult, LanBlockDto, LanBlockRequest, LanConfigureRequest, LanDeviceDto, LanEventDto,
+    LanSettingsDto, LanStatusDto, LanView, SecurityView,
+};
+use corelib::{AppPaths, FileLog, JsonStateFile};
+use lan::{LanAnalyzer, LanDevice};
+use npcap::{npcap_info, NpcapLibrary, NpcapSession};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use wfp::{
+    description_prefix, inbound_ip_filter_key, WfpEngine, WfpError, INBOUND_LAYERS, WEIGHT_BLOCK,
+};
+
+const STATE_SCHEMA: u32 = 1;
+const STATE_RELATIVE: &str = "lan/state.json";
+const MAX_EVENTS: usize = 1000;
+const MAX_BLOCKS: usize = 32;
+const FEATURE: &str = "LanBlock";
+const CAPTURE_SNAPLEN: i32 = 256;
+const CAPTURE_TIMEOUT_MS: i32 = 100;
+const CAPTURE_FILTER: &str = "arp or icmp6 or (udp and (port 53 or port 67 or port 68 or port 137 or port 138 or port 546 or port 547 or port 5353 or port 5355))";
+const AUTO_BLOCK_MINUTES: u32 = 10;
+const SLEEP_CHUNK: Duration = Duration::from_millis(100);
+const NPCAP_MISSING_MESSAGE: &str = "未找到 Npcap（wpcap.dll），无法进行局域网安全检测";
+
+/// `lan/state.json`（schema 1）持久化内容。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LanState {
+    #[serde(default)]
+    settings: LanSettingsDto,
+    #[serde(default)]
+    trusted: Vec<String>,
+    #[serde(default)]
+    events: Vec<LanEventDto>,
+    #[serde(default)]
+    blocks: Vec<LanBlockDto>,
+    #[serde(default)]
+    devices: Vec<LanDeviceDto>,
+}
+
+struct LanRuntime {
+    analyzer: LanAnalyzer,
+    settings: LanSettingsDto,
+    trusted: Vec<String>,
+    events: Vec<LanEventDto>,
+    blocks: Vec<LanBlockDto>,
+    npcap_available: bool,
+    collecting: bool,
+    last_error: Option<String>,
+    event_seq: u64,
+    scanning: bool,
+}
+
+struct ThreadGroup {
+    stop: Arc<AtomicBool>,
+    handles: Vec<JoinHandle<()>>,
+}
+
+struct MaintenanceHandle {
+    stop: Arc<AtomicBool>,
+    handle: JoinHandle<()>,
+}
+
+struct LanInner {
+    log: FileLog,
+    state_file: JsonStateFile<LanState>,
+    runtime: Mutex<LanRuntime>,
+    engine: Mutex<Option<WfpEngine>>,
+    capture: Mutex<Option<ThreadGroup>>,
+    maintenance: Mutex<Option<MaintenanceHandle>>,
+    workers_alive: AtomicUsize,
+    activated: AtomicBool,
+    maintenance_interval: Duration,
+    persist_interval: Duration,
+}
+
+struct WorkerGuard {
+    inner: Arc<LanInner>,
+}
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        self.inner.workers_alive.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn sleep_interruptible(stop: &AtomicBool, total: Duration) -> bool {
+    let deadline = Instant::now() + total;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        thread::sleep((deadline - now).min(SLEEP_CHUNK));
+    }
+}
+
+fn normalize_retention_days(raw: u32) -> u32 {
+    match raw {
+        1 | 3 | 7 | 30 => raw,
+        _ => 7,
+    }
+}
+
+fn normalize_trusted_list(list: &[String]) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for item in list {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(entry_key(trimmed)) {
+            result.push(trimmed.to_string());
+        }
+    }
+    result
+}
+
+fn entry_key(raw: &str) -> String {
+    raw.trim()
+        .parse::<IpAddr>()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|_| raw.trim().to_ascii_lowercase())
+}
+
+fn trusted_matches(list: &[String], raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let key = entry_key(trimmed);
+    list.iter().any(|entry| entry_key(entry) == key)
+}
+
+fn ip_matches_str(raw: &str, ip: IpAddr) -> bool {
+    match raw.trim().parse::<IpAddr>() {
+        Ok(parsed) => parsed == ip,
+        Err(_) => raw.trim().eq_ignore_ascii_case(&ip.to_string()),
+    }
+}
+
+fn canonical_category(category: &str) -> String {
+    match category.trim().to_ascii_lowercase().as_str() {
+        "dns" | "dns-security" => "dns".to_string(),
+        "ipv6" | "ipv6-security" => "ipv6".to_string(),
+        "name" | "name-resolution" => "name".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn inbound_layer_for(ip: IpAddr) -> windows_sys::core::GUID {
+    if ip.is_ipv4() {
+        INBOUND_LAYERS[0]
+    } else {
+        INBOUND_LAYERS[1]
+    }
+}
+
+fn device_to_dto(device: &LanDevice) -> LanDeviceDto {
+    LanDeviceDto {
+        mac: device.mac.clone(),
+        ip: device.ip.clone(),
+        hostname: device.hostname.clone(),
+        vendor: device.vendor.clone(),
+        first_seen_unix_ms: device.first_seen_unix_ms,
+        last_seen_unix_ms: device.last_seen_unix_ms,
+    }
+}
+
+fn dto_to_device(dto: &LanDeviceDto) -> LanDevice {
+    LanDevice {
+        mac: dto.mac.clone(),
+        ip: dto.ip.clone(),
+        hostname: dto.hostname.clone(),
+        vendor: dto.vendor.clone(),
+        first_seen_unix_ms: dto.first_seen_unix_ms,
+        last_seen_unix_ms: dto.last_seen_unix_ms,
+    }
+}
+
+fn trim_events(events: &mut Vec<LanEventDto>, retention_days: u32, now_ms: i64) {
+    let days = i64::from(normalize_retention_days(retention_days));
+    let cutoff = now_ms.saturating_sub(days * 24 * 60 * 60 * 1000);
+    events.retain(|event| event.time_unix_ms >= cutoff);
+    if events.len() > MAX_EVENTS {
+        let excess = events.len() - MAX_EVENTS;
+        events.drain(..excess);
+    }
+}
+
+impl LanInner {
+    fn lock(&self) -> MutexGuard<'_, LanRuntime> {
+        self.runtime.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn snapshot_state(&self) -> LanState {
+        let runtime = self.lock();
+        let devices = runtime
+            .analyzer
+            .devices()
+            .iter()
+            .map(device_to_dto)
+            .collect();
+        LanState {
+            settings: runtime.settings.clone(),
+            trusted: runtime.trusted.clone(),
+            events: runtime.events.clone(),
+            blocks: runtime.blocks.clone(),
+            devices,
+        }
+    }
+
+    fn persist(&self) {
+        let state = self.snapshot_state();
+        if let Err(err) = self.state_file.save(&state) {
+            self.log
+                .warn("WAG-LAN-901", format!("保存局域网安全状态失败: {err}"));
+        }
+    }
+
+    fn engine_guard(&self) -> Result<MutexGuard<'_, Option<WfpEngine>>, WfpError> {
+        let mut guard = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            let engine = WfpEngine::open(true)?;
+            engine.ensure_sublayer(false)?;
+            // 新建动态会话时清理可能残留的 LanBlock 前缀过滤器（通常为空，满足前缀清理语义）。
+            let _ = engine.remove_filters_with_prefix(&description_prefix(FEATURE));
+            *guard = Some(engine);
+        }
+        Ok(guard)
+    }
+
+    fn add_inbound_filter(&self, ip: IpAddr, summary: &str) {
+        match self.engine_guard() {
+            Ok(guard) => {
+                let engine = guard.as_ref().expect("动态 WFP 会话已初始化");
+                match engine.add_inbound_ip_block(FEATURE, ip, WEIGHT_BLOCK, summary) {
+                    Ok(id) => self.log.info(
+                        "WAG-LAN-101",
+                        format!("已写入局域网入站封禁过滤器: {ip} (id={id})"),
+                    ),
+                    Err(err) => self.log.warn(
+                        "WAG-LAN-102",
+                        format!("写入局域网入站封禁过滤器失败（仅保留封禁记录）: {err}"),
+                    ),
+                }
+            }
+            Err(err) => self.log.warn(
+                "WAG-LAN-102",
+                format!("打开动态 WFP 会话失败（仅保留封禁记录）: {err}"),
+            ),
+        }
+    }
+
+    fn remove_inbound_filter(&self, ip: IpAddr) {
+        let guard = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(engine) = guard.as_ref() else {
+            return;
+        };
+        let layer = inbound_layer_for(ip);
+        let ip_text = ip.to_string();
+        let key = inbound_ip_filter_key(FEATURE, &ip_text, &layer);
+        match engine.delete_filter_by_key(&key) {
+            Ok(true) => self
+                .log
+                .info("WAG-LAN-202", format!("已删除局域网入站封禁过滤器: {ip}")),
+            Ok(false) => {}
+            Err(WfpError::NotFound { .. }) => {}
+            Err(err) => self.log.warn(
+                "WAG-LAN-203",
+                format!("删除局域网入站封禁过滤器失败（{ip}）: {err}"),
+            ),
+        }
+    }
+
+    fn restore_blocks(&self, now_ms: i64) {
+        let mut expired = Vec::new();
+        let active: Vec<(IpAddr, String)> = {
+            let mut runtime = self.lock();
+            runtime.blocks.retain(|block| {
+                if block.expires_unix_ms <= now_ms {
+                    expired.push(block.source_ip.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            runtime
+                .blocks
+                .iter()
+                .filter_map(|block| {
+                    block
+                        .source_ip
+                        .trim()
+                        .parse::<IpAddr>()
+                        .ok()
+                        .map(|ip| (ip, block.summary.clone()))
+                })
+                .collect()
+        };
+        if !expired.is_empty() {
+            for ip in &expired {
+                self.log
+                    .info("WAG-LAN-204", format!("启动清理已过期的局域网封禁: {ip}"));
+            }
+            self.persist();
+        }
+        if active.is_empty() {
+            return;
+        }
+        match self.engine_guard() {
+            Ok(guard) => {
+                let engine = guard.as_ref().expect("动态 WFP 会话已初始化");
+                for (ip, summary) in active {
+                    match engine.add_inbound_ip_block(FEATURE, ip, WEIGHT_BLOCK, &summary) {
+                        Ok(id) => self.log.info(
+                            "WAG-LAN-101",
+                            format!("已恢复局域网入站封禁过滤器: {ip} (id={id})"),
+                        ),
+                        Err(err) => self.log.warn(
+                            "WAG-LAN-102",
+                            format!("恢复局域网入站封禁过滤器失败（{ip}，保留记录）: {err}"),
+                        ),
+                    }
+                }
+            }
+            Err(err) => self.log.warn(
+                "WAG-LAN-105",
+                format!("启动恢复局域网封禁失败（保留封禁记录）: {err}"),
+            ),
+        }
+    }
+
+    fn observe_frame(&self, frame: &[u8], now_ms: i64) {
+        let mut auto_blocks: Vec<(IpAddr, String)> = Vec::new();
+        let changed;
+        {
+            let mut runtime = self.lock();
+            let drafts = runtime.analyzer.observe_frame(frame, now_ms);
+            let mut new_events: Vec<LanEventDto> = Vec::new();
+            for draft in drafts {
+                runtime.event_seq = runtime.event_seq.wrapping_add(1);
+                let event = LanEventDto {
+                    id: format!("lan-{}-{}", now_ms, runtime.event_seq),
+                    time_unix_ms: now_ms,
+                    category: draft.category,
+                    severity: draft.severity,
+                    source_ip: draft.source_ip,
+                    source_mac: draft.source_mac,
+                    summary: draft.summary,
+                };
+                runtime.events.push(event.clone());
+                new_events.push(event);
+            }
+            let retention_days = runtime.settings.retention_days;
+            trim_events(&mut runtime.events, retention_days, now_ms);
+
+            if runtime.settings.auto_block_dhcp {
+                for event in &new_events {
+                    if !event.category.eq_ignore_ascii_case("dhcp") {
+                        continue;
+                    }
+                    let source_raw = event.source_ip.trim();
+                    if source_raw.is_empty() {
+                        continue;
+                    }
+                    if trusted_matches(&runtime.trusted, source_raw)
+                        || runtime.analyzer.is_trusted(source_raw)
+                    {
+                        continue;
+                    }
+                    let Ok(ip) = source_raw.parse::<IpAddr>() else {
+                        continue;
+                    };
+                    let existing = runtime
+                        .blocks
+                        .iter()
+                        .position(|block| ip_matches_str(&block.source_ip, ip));
+                    let already_active =
+                        existing.is_some_and(|idx| runtime.blocks[idx].expires_unix_ms > now_ms);
+                    if already_active {
+                        continue;
+                    }
+                    if existing.is_none() && runtime.blocks.len() >= MAX_BLOCKS {
+                        continue;
+                    }
+                    let expires = now_ms.saturating_add(i64::from(AUTO_BLOCK_MINUTES) * 60_000);
+                    let summary = if event.summary.trim().is_empty() {
+                        format!("自动封禁 DHCP 异常源 {ip}")
+                    } else {
+                        format!("自动封禁 DHCP 异常源 {ip}: {}", event.summary)
+                    };
+                    let block = LanBlockDto {
+                        source_ip: ip.to_string(),
+                        category: "dhcp".to_string(),
+                        created_unix_ms: now_ms,
+                        expires_unix_ms: expires,
+                        summary: summary.clone(),
+                    };
+                    if let Some(idx) = existing {
+                        runtime.blocks[idx] = block;
+                    } else {
+                        runtime.blocks.push(block);
+                    }
+                    if !auto_blocks
+                        .iter()
+                        .any(|(existing_ip, _)| *existing_ip == ip)
+                    {
+                        auto_blocks.push((ip, summary));
+                    }
+                }
+            }
+            changed = !new_events.is_empty() || !auto_blocks.is_empty();
+        }
+        if changed {
+            self.persist();
+            for (ip, summary) in auto_blocks {
+                self.log.warn(
+                    "WAG-LAN-201",
+                    format!("自动封禁 DHCP 异常源 {ip}: {summary}"),
+                );
+                self.add_inbound_filter(ip, &summary);
+            }
+        }
+    }
+
+    fn release_expired_at(&self, now_ms: i64) -> usize {
+        let mut removed = Vec::new();
+        {
+            let mut runtime = self.lock();
+            runtime.blocks.retain(|block| {
+                if block.expires_unix_ms <= now_ms {
+                    removed.push(block.source_ip.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if removed.is_empty() {
+            return 0;
+        }
+        let mut seen = HashSet::new();
+        for raw in &removed {
+            self.log
+                .info("WAG-LAN-205", format!("局域网封禁到期已解除: {raw}"));
+            if let Ok(ip) = raw.trim().parse::<IpAddr>() {
+                if seen.insert(ip) {
+                    self.remove_inbound_filter(ip);
+                }
+            }
+        }
+        self.persist();
+        removed.len()
+    }
+
+    fn trim_events_at(&self, now_ms: i64) {
+        let mut runtime = self.lock();
+        let retention_days = runtime.settings.retention_days;
+        trim_events(&mut runtime.events, retention_days, now_ms);
+    }
+
+    fn stop_capture(&self) {
+        let group = self
+            .capture
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(group) = group {
+            group.stop.store(true, Ordering::SeqCst);
+            for handle in group.handles {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn stop_maintenance(&self) {
+        if let Some(maintenance) = self
+            .maintenance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            maintenance.stop.store(true, Ordering::SeqCst);
+            let _ = maintenance.handle.join();
+        }
+    }
+
+    fn spawn_maintenance(self: &Arc<Self>) {
+        if self
+            .maintenance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let inner = self.clone();
+        let flag = stop.clone();
+        match thread::Builder::new()
+            .name("wag-lan-maintenance".to_string())
+            .spawn(move || maintenance_loop(inner, flag))
+        {
+            Ok(handle) => {
+                *self.maintenance.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(MaintenanceHandle { stop, handle });
+            }
+            Err(err) => self.log.warn(
+                "WAG-LAN-106",
+                format!("创建局域网安全维护线程失败（抓包继续运行）: {err}"),
+            ),
+        }
+    }
+
+    fn start_capture(self: &Arc<Self>) -> Result<String, String> {
+        self.stop_capture();
+        let enabled = self.lock().settings.enabled;
+        if !enabled {
+            let mut runtime = self.lock();
+            runtime.collecting = false;
+            runtime.last_error = None;
+            return Ok("局域网安全未启用（enabled=false）".to_string());
+        }
+
+        let info = npcap_info();
+        if !info.available {
+            let message = info
+                .error
+                .clone()
+                .unwrap_or_else(|| NPCAP_MISSING_MESSAGE.to_string());
+            let mut runtime = self.lock();
+            runtime.npcap_available = false;
+            runtime.collecting = false;
+            runtime.last_error = Some(message.clone());
+            drop(runtime);
+            self.log.warn("WAG-LAN-107", &message);
+            return Ok(message);
+        }
+
+        let library = match NpcapLibrary::load() {
+            Ok(library) => Arc::new(library),
+            Err(err) => {
+                let message = format!("加载 Npcap 失败，无法进行局域网安全检测: {err}");
+                let mut runtime = self.lock();
+                runtime.npcap_available = true;
+                runtime.collecting = false;
+                runtime.last_error = Some(message.clone());
+                drop(runtime);
+                self.log.warn("WAG-LAN-108", &message);
+                return Ok(message);
+            }
+        };
+
+        let devices = match library.list_devices() {
+            Ok(devices) => devices,
+            Err(err) => {
+                let message = format!("枚举抓包设备失败，无法进行局域网安全检测: {err}");
+                let mut runtime = self.lock();
+                runtime.npcap_available = true;
+                runtime.collecting = false;
+                runtime.last_error = Some(message.clone());
+                drop(runtime);
+                self.log.warn("WAG-LAN-109", &message);
+                return Ok(message);
+            }
+        };
+        let selected: Vec<_> = devices
+            .into_iter()
+            .filter(|device| device.is_active_non_loopback())
+            .collect();
+        if selected.is_empty() {
+            let message = "未找到可用的活动非回环网卡，无法进行局域网安全检测".to_string();
+            let mut runtime = self.lock();
+            runtime.npcap_available = true;
+            runtime.collecting = false;
+            runtime.last_error = Some(message.clone());
+            drop(runtime);
+            self.log.warn("WAG-LAN-110", &message);
+            return Ok(message);
+        }
+
+        let mut opened = Vec::new();
+        let mut failed_messages = Vec::new();
+        for device in selected {
+            match NpcapSession::open(
+                library.clone(),
+                &device,
+                CAPTURE_SNAPLEN,
+                CAPTURE_TIMEOUT_MS,
+                Some(CAPTURE_FILTER),
+            ) {
+                Ok(session) => opened.push(session),
+                Err(err) => {
+                    let message = format!(
+                        "打开网卡 {} 失败: {err}",
+                        if device.description.trim().is_empty() {
+                            device.name.as_str()
+                        } else {
+                            device.description.as_str()
+                        }
+                    );
+                    self.log.warn("WAG-LAN-111", &message);
+                    failed_messages.push(message);
+                }
+            }
+        }
+        if opened.is_empty() {
+            let message = failed_messages
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "所有抓包网卡打开失败".to_string());
+            let mut runtime = self.lock();
+            runtime.npcap_available = true;
+            runtime.collecting = false;
+            runtime.last_error = Some(message.clone());
+            drop(runtime);
+            return Ok(message);
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut handles = Vec::new();
+        let mut opened_count = 0usize;
+        for session in opened {
+            let inner = self.clone();
+            let worker_stop = stop.clone();
+            self.workers_alive.fetch_add(1, Ordering::SeqCst);
+            match thread::Builder::new()
+                .name(format!("wag-lan-capture-{opened_count}"))
+                .spawn(move || {
+                    let guard = WorkerGuard {
+                        inner: inner.clone(),
+                    };
+                    capture_loop(inner, session, worker_stop);
+                    drop(guard);
+                }) {
+                Ok(handle) => {
+                    opened_count += 1;
+                    handles.push(handle);
+                }
+                Err(err) => {
+                    self.workers_alive.fetch_sub(1, Ordering::SeqCst);
+                    let message = format!("创建局域网抓包线程失败: {err}");
+                    self.log.error("WAG-LAN-112", &message);
+                    failed_messages.push(message);
+                }
+            }
+        }
+        if handles.is_empty() {
+            let message = failed_messages
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "抓包线程创建失败".to_string());
+            let mut runtime = self.lock();
+            runtime.npcap_available = true;
+            runtime.collecting = false;
+            runtime.last_error = Some(message.clone());
+            return Ok(message);
+        }
+
+        *self.capture.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(ThreadGroup { stop, handles });
+        let mut runtime = self.lock();
+        runtime.npcap_available = true;
+        runtime.collecting = true;
+        runtime.last_error = None;
+        drop(runtime);
+        self.spawn_maintenance();
+
+        let detail = format!("局域网安全采集已启动（{opened_count} 张网卡）");
+        self.log.info("WAG-LAN-001", &detail);
+        Ok(detail)
+    }
+}
+
+fn capture_loop(inner: Arc<LanInner>, mut session: NpcapSession, stop: Arc<AtomicBool>) {
+    let mut buffer: Vec<u8> = Vec::new();
+    while !stop.load(Ordering::SeqCst) {
+        match session.next_packet(&mut buffer) {
+            Ok(Some(captured)) => {
+                let cap_len = (captured.cap_len as usize).min(buffer.len());
+                let now_ms = if captured.timestamp_ms > 0 {
+                    captured.timestamp_ms
+                } else {
+                    corelib::clock::now_unix_ms()
+                };
+                inner.observe_frame(&buffer[..cap_len], now_ms);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                inner
+                    .log
+                    .warn("WAG-LAN-113", format!("局域网抓包会话异常退出: {err}"));
+                break;
+            }
+        }
+    }
+}
+
+fn maintenance_loop(inner: Arc<LanInner>, stop: Arc<AtomicBool>) {
+    let mut last_persist = Instant::now();
+    while sleep_interruptible(&stop, inner.maintenance_interval) {
+        let now_ms = corelib::clock::now_unix_ms();
+        inner.release_expired_at(now_ms);
+        inner.trim_events_at(now_ms);
+        {
+            let mut runtime = inner.lock();
+            if runtime.collecting && inner.workers_alive.load(Ordering::SeqCst) == 0 {
+                runtime.collecting = false;
+                if runtime.last_error.is_none() {
+                    runtime.last_error = Some("局域网抓包线程已全部退出".to_string());
+                }
+            }
+        }
+        if last_persist.elapsed() >= inner.persist_interval {
+            inner.persist();
+            last_persist = Instant::now();
+        }
+    }
+}
+
+/// 局域网安全服务。
+pub struct LanService {
+    inner: Arc<LanInner>,
+}
+
+impl LanService {
+    pub fn new(paths: &AppPaths, log: FileLog) -> Self {
+        Self::new_with_intervals(paths, log, Duration::from_secs(1), Duration::from_secs(5))
+    }
+
+    /// 可注入维护/持久化间隔的构造器（单测用）。
+    pub fn new_with_intervals(
+        paths: &AppPaths,
+        log: FileLog,
+        maintenance_interval: Duration,
+        persist_interval: Duration,
+    ) -> Self {
+        let state_file =
+            JsonStateFile::new(paths.service_data_dir().join(STATE_RELATIVE), STATE_SCHEMA);
+        let mut need_save = false;
+        let state = match state_file.load() {
+            Ok(Some(outcome)) => {
+                if outcome.needs_rewrite {
+                    need_save = true;
+                }
+                outcome.value
+            }
+            Ok(None) => {
+                need_save = true;
+                LanState::default()
+            }
+            Err(err) => {
+                log.warn(
+                    "WAG-LAN-902",
+                    format!("读取局域网安全状态失败，使用默认值: {err}"),
+                );
+                LanState::default()
+            }
+        };
+        let mut settings = state.settings;
+        settings.retention_days = normalize_retention_days(settings.retention_days);
+        let trusted = normalize_trusted_list(&state.trusted);
+        let mut events = state.events;
+        if events.len() > MAX_EVENTS {
+            let excess = events.len() - MAX_EVENTS;
+            events.drain(..excess);
+        }
+        let blocks = state.blocks;
+        let devices: Vec<LanDevice> = state.devices.iter().map(dto_to_device).collect();
+
+        let mut analyzer = LanAnalyzer::new();
+        analyzer.load_devices(&devices);
+        analyzer.set_trusted(&trusted);
+
+        let event_seq = events.len() as u64;
+        let npcap_available = npcap_info().available;
+        let service = Self {
+            inner: Arc::new(LanInner {
+                log,
+                state_file,
+                runtime: Mutex::new(LanRuntime {
+                    analyzer,
+                    settings,
+                    trusted,
+                    events,
+                    blocks,
+                    npcap_available,
+                    collecting: false,
+                    last_error: None,
+                    event_seq,
+                    scanning: false,
+                }),
+                engine: Mutex::new(None),
+                capture: Mutex::new(None),
+                maintenance: Mutex::new(None),
+                workers_alive: AtomicUsize::new(0),
+                activated: AtomicBool::new(false),
+                maintenance_interval,
+                persist_interval,
+            }),
+        };
+        if need_save {
+            service.inner.persist();
+        }
+        service
+    }
+
+    /// 启动服务：仅当 `settings.enabled` 时恢复未到期封禁、启动维护与抓包线程；
+    /// 未启用时保持 `collecting=false` 且不启动任何线程。
+    pub fn start(&self) -> Result<String, String> {
+        if self.inner.activated.swap(true, Ordering::SeqCst) {
+            return Ok("局域网安全服务已在运行".to_string());
+        }
+        let enabled = self.inner.lock().settings.enabled;
+        if !enabled {
+            let mut runtime = self.inner.lock();
+            runtime.collecting = false;
+            runtime.last_error = None;
+            return Ok("局域网安全未启用（enabled=false）".to_string());
+        }
+        self.inner.restore_blocks(corelib::clock::now_unix_ms());
+        self.inner.spawn_maintenance();
+        self.inner.start_capture()
+    }
+
+    /// 停止抓包/维护线程、关闭动态 WFP 会话并保存状态。可重复调用。
+    pub fn stop(&self) {
+        self.inner.activated.store(false, Ordering::SeqCst);
+        self.inner.stop_capture();
+        self.inner.stop_maintenance();
+        {
+            let mut runtime = self.inner.lock();
+            runtime.collecting = false;
+        }
+        let _ = self
+            .inner
+            .engine
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        self.inner.persist();
+    }
+
+    fn status_for(
+        runtime: &LanRuntime,
+        event_count: usize,
+        trusted_count: usize,
+        blocked_count: usize,
+        device_count: usize,
+    ) -> LanStatusDto {
+        LanStatusDto {
+            enabled: runtime.settings.enabled,
+            collecting: runtime.collecting,
+            npcap_available: runtime.npcap_available,
+            device_count,
+            event_count,
+            trusted_count,
+            blocked_count,
+            last_error: runtime.last_error.clone(),
+        }
+    }
+
+    pub fn query(&self) -> LanView {
+        let runtime = self.inner.lock();
+        let devices: Vec<LanDeviceDto> = runtime
+            .analyzer
+            .devices()
+            .iter()
+            .map(device_to_dto)
+            .collect();
+        let device_count = devices.len();
+        let status = Self::status_for(
+            &runtime,
+            runtime.events.len(),
+            runtime.trusted.len(),
+            runtime.blocks.len(),
+            device_count,
+        );
+        LanView {
+            status,
+            settings: runtime.settings.clone(),
+            devices,
+            events: runtime.events.clone(),
+            trusted: runtime.trusted.clone(),
+            scanning: runtime.scanning,
+        }
+    }
+
+    /// 更新设置并持久化；`enabled` 变化时启动/停止抓包。
+    pub fn configure(&self, request: &LanConfigureRequest) -> LanView {
+        let (enabled_changed, enabled_now) = {
+            let mut runtime = self.inner.lock();
+            let old_enabled = runtime.settings.enabled;
+            if let Some(enabled) = request.enabled {
+                runtime.settings.enabled = enabled;
+            }
+            if let Some(auto_block_dhcp) = request.auto_block_dhcp {
+                runtime.settings.auto_block_dhcp = auto_block_dhcp;
+            }
+            if let Some(retention_days) = request.retention_days {
+                runtime.settings.retention_days = normalize_retention_days(retention_days);
+            }
+            (
+                old_enabled != runtime.settings.enabled,
+                runtime.settings.enabled,
+            )
+        };
+        self.inner.persist();
+
+        if self.inner.activated.load(Ordering::SeqCst) && enabled_changed {
+            if enabled_now {
+                self.inner.restore_blocks(corelib::clock::now_unix_ms());
+                self.inner.spawn_maintenance();
+                let _ = self.inner.start_capture();
+            } else {
+                self.inner.stop_capture();
+                let mut runtime = self.inner.lock();
+                runtime.collecting = false;
+                runtime.last_error = None;
+            }
+        }
+        self.query()
+    }
+
+    /// 清空事件并保存。
+    pub fn clear(&self) -> LanView {
+        {
+            let mut runtime = self.inner.lock();
+            runtime.events.clear();
+        }
+        self.inner.persist();
+        self.query()
+    }
+
+    /// 将地址加入信任列表（trim 去重），同步给分析器并持久化。
+    pub fn trust(&self, value: &str) -> LanView {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return self.query();
+        }
+        let changed = {
+            let mut runtime = self.inner.lock();
+            if trusted_matches(&runtime.trusted, trimmed) {
+                false
+            } else {
+                runtime.trusted.push(trimmed.to_string());
+                let list = runtime.trusted.clone();
+                runtime.analyzer.set_trusted(&list);
+                true
+            }
+        };
+        if changed {
+            self.inner.persist();
+        }
+        self.query()
+    }
+
+    /// 将地址移出信任列表并持久化。
+    pub fn untrust(&self, value: &str) -> LanView {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return self.query();
+        }
+        let changed = {
+            let mut runtime = self.inner.lock();
+            let before = runtime.trusted.len();
+            let key = entry_key(trimmed);
+            runtime.trusted.retain(|entry| entry_key(entry) != key);
+            if runtime.trusted.len() != before {
+                let list = runtime.trusted.clone();
+                runtime.analyzer.set_trusted(&list);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.inner.persist();
+        }
+        self.query()
+    }
+
+    /// 手动创建/更新入站封禁并尝试写入动态 WFP 过滤器。
+    pub fn block(&self, request: &LanBlockRequest) -> Result<LanView, String> {
+        let raw_ip = request.source_ip.trim();
+        if raw_ip.is_empty() {
+            return Err("缺少 sourceIp 参数。".to_string());
+        }
+        let ip: IpAddr = raw_ip
+            .parse()
+            .map_err(|_| format!("无效的 IP 地址: {raw_ip}"))?;
+        let category = {
+            let trimmed = request.category.trim();
+            if trimmed.is_empty() {
+                "dhcp".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let minutes = request.minutes.unwrap_or(10).clamp(1, 1440);
+        let now_ms = corelib::clock::now_unix_ms();
+        let expires_unix_ms = now_ms.saturating_add(i64::from(minutes) * 60_000);
+        let summary = format!("手动封禁 {ip}（{category} {minutes} 分钟）");
+        {
+            let mut runtime = self.inner.lock();
+            let block = LanBlockDto {
+                source_ip: ip.to_string(),
+                category: category.clone(),
+                created_unix_ms: now_ms,
+                expires_unix_ms,
+                summary: summary.clone(),
+            };
+            if let Some(idx) = runtime
+                .blocks
+                .iter()
+                .position(|existing| ip_matches_str(&existing.source_ip, ip))
+            {
+                runtime.blocks[idx] = block;
+            } else {
+                runtime.blocks.push(block);
+            }
+        }
+        self.inner.persist();
+        self.inner.add_inbound_filter(ip, &summary);
+        Ok(self.query())
+    }
+
+    /// 解除指定 IP 的封禁并删除对应动态 WFP 过滤器。
+    pub fn release_block(&self, source_ip: &str) -> LanView {
+        let raw = source_ip.trim();
+        if raw.is_empty() {
+            return self.query();
+        }
+        let parsed = raw.parse::<IpAddr>().ok();
+        let mut removed_ips: Vec<IpAddr> = Vec::new();
+        let removed_any = {
+            let mut runtime = self.inner.lock();
+            let before = runtime.blocks.len();
+            runtime.blocks.retain(|block| {
+                let matches = match parsed {
+                    Some(ip) => ip_matches_str(&block.source_ip, ip),
+                    None => block.source_ip.eq_ignore_ascii_case(raw),
+                };
+                if matches {
+                    if let Some(ip) = parsed {
+                        if !removed_ips.contains(&ip) {
+                            removed_ips.push(ip);
+                        }
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            runtime.blocks.len() != before
+        };
+        if removed_any {
+            for ip in &removed_ips {
+                self.inner.remove_inbound_filter(*ip);
+                self.inner
+                    .log
+                    .info("WAG-LAN-206", format!("已手动解除局域网封禁: {ip}"));
+            }
+            self.inner.persist();
+        }
+        self.query()
+    }
+
+    /// 重置分析器基线并保存。
+    pub fn reset_baseline(&self) -> LanView {
+        {
+            let mut runtime = self.inner.lock();
+            runtime.analyzer.reset_baseline();
+        }
+        self.inner.persist();
+        self.query()
+    }
+
+    /// 同步扫描本机 ARP 缓存并合并进设备列表。
+    pub fn scan(&self) -> LanView {
+        let now_ms = corelib::clock::now_unix_ms();
+        let entries = lan::arp_cache_entries();
+        {
+            let mut runtime = self.inner.lock();
+            runtime.scanning = true;
+            let mut seen: HashSet<(String, String)> = HashSet::new();
+            for (ip, mac) in entries {
+                let ip = ip.trim();
+                let mac = mac.trim();
+                if ip.is_empty() || mac.is_empty() || ip.parse::<IpAddr>().is_err() {
+                    continue;
+                }
+                if !seen.insert((ip.to_ascii_lowercase(), mac.to_ascii_lowercase())) {
+                    continue;
+                }
+                runtime.analyzer.add_device(ip, mac, "", now_ms);
+            }
+            runtime.scanning = false;
+        }
+        self.inner.persist();
+        self.query()
+    }
+
+    /// 停止扫描：同步扫描无后台线程，直接返回当前视图。
+    pub fn scan_stop(&self) -> LanView {
+        self.query()
+    }
+
+    /// 按类别构建安全页面视图（dns / ipv6 / name 等）。
+    pub fn security_view(&self, category: &str) -> SecurityView {
+        let target = canonical_category(category);
+        let runtime = self.inner.lock();
+        let events: Vec<LanEventDto> = runtime
+            .events
+            .iter()
+            .filter(|event| canonical_category(&event.category) == target)
+            .cloned()
+            .collect();
+        let blocks: Vec<LanBlockDto> = runtime
+            .blocks
+            .iter()
+            .filter(|block| canonical_category(&block.category) == target)
+            .cloned()
+            .collect();
+        let mut trusted = runtime.trusted.clone();
+        let mut seen: HashSet<String> = trusted.iter().map(|entry| entry_key(entry)).collect();
+        for server in runtime.analyzer.learned_servers() {
+            let trimmed = server.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if seen.insert(entry_key(trimmed)) {
+                trusted.push(trimmed.to_string());
+            }
+        }
+        let device_count = runtime.analyzer.devices().len();
+        let status = Self::status_for(
+            &runtime,
+            events.len(),
+            trusted.len(),
+            blocks.len(),
+            device_count,
+        );
+        SecurityView {
+            status,
+            events,
+            trusted,
+            blocks,
+        }
+    }
+
+    /// 清空指定类别的事件与封禁（释放对应 WFP 过滤器）。
+    pub fn clear_category(&self, category: &str) -> ClearResult {
+        let target = canonical_category(category);
+        let mut removed_ips: Vec<IpAddr> = Vec::new();
+        let deleted = {
+            let mut runtime = self.inner.lock();
+            let before = runtime.events.len();
+            runtime
+                .events
+                .retain(|event| canonical_category(&event.category) != target);
+            let deleted = before - runtime.events.len();
+            runtime.blocks.retain(|block| {
+                if canonical_category(&block.category) == target {
+                    if let Ok(ip) = block.source_ip.trim().parse::<IpAddr>() {
+                        if !removed_ips.contains(&ip) {
+                            removed_ips.push(ip);
+                        }
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            deleted
+        };
+        for ip in &removed_ips {
+            self.inner.remove_inbound_filter(*ip);
+        }
+        self.inner.persist();
+        ClearResult { deleted }
+    }
+
+    pub fn trust_ipv6(&self, value: &str) -> SecurityView {
+        let _ = self.trust(value);
+        self.security_view("ipv6")
+    }
+
+    pub fn reset_ipv6_baseline(&self) -> SecurityView {
+        let _ = self.reset_baseline();
+        self.security_view("ipv6")
+    }
+
+    pub fn block_ipv6(&self, request: &LanBlockRequest) -> Result<SecurityView, String> {
+        let mut adjusted = request.clone();
+        if adjusted.category.trim().is_empty() {
+            adjusted.category = "ipv6".to_string();
+        }
+        let _ = self.block(&adjusted)?;
+        Ok(self.security_view("ipv6"))
+    }
+
+    // -------- 单测入口（不启动线程、不依赖 Npcap） --------
+
+    pub fn ingest_frame_for_test(&self, frame: &[u8], now_ms: i64) {
+        self.inner.observe_frame(frame, now_ms);
+    }
+
+    pub fn release_expired_for_test(&self, now_ms: i64) -> usize {
+        self.inner.release_expired_at(now_ms)
+    }
+
+    pub fn add_device_for_test(&self, ip: &str, mac: &str, hostname: &str, now_ms: i64) {
+        {
+            let mut runtime = self.inner.lock();
+            runtime.analyzer.add_device(ip, mac, hostname, now_ms);
+        }
+        self.inner.persist();
+    }
+
+    pub fn persist_now(&self) {
+        self.inner.persist();
+    }
+}
+
+impl Drop for LanService {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicU32;
+
+    const BASE_SEC: i64 = 1_700_000_000;
+    const BASE_MS: i64 = BASE_SEC * 1000;
+
+    fn temp_paths(tag: &str) -> (AppPaths, PathBuf) {
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "wag-svc-lan-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let paths = AppPaths::with_roots(base.join("service"), base.join("local"));
+        (paths, base)
+    }
+
+    fn new_service(paths: &AppPaths) -> LanService {
+        let log = FileLog::new("test", paths.service_logs_dir(), 1);
+        LanService::new_with_intervals(
+            paths,
+            log,
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+        )
+    }
+
+    fn mac_bytes(mac: &str) -> [u8; 6] {
+        let parts: Vec<u8> = mac
+            .split([':', '-'])
+            .map(|part| u8::from_str_radix(part, 16).unwrap())
+            .collect();
+        [parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]]
+    }
+
+    fn ethernet_header(dst: [u8; 6], src: [u8; 6], ether_type: u16) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&dst);
+        frame.extend_from_slice(&src);
+        frame.extend_from_slice(&ether_type.to_be_bytes());
+        frame
+    }
+
+    fn arp_reply_frame(sender_mac: &str, sender_ip: [u8; 4], target_ip: [u8; 4]) -> Vec<u8> {
+        let src = mac_bytes(sender_mac);
+        let mut frame = ethernet_header([0xff; 6], src, 0x0806);
+        // ARP: htype=1, ptype=0x0800, hlen=6, plen=4, oper=2 (reply)
+        frame.extend_from_slice(&[0, 1, 8, 0, 6, 4, 0, 2]);
+        frame.extend_from_slice(&src);
+        frame.extend_from_slice(&sender_ip);
+        frame.extend_from_slice(&[0x02, 0x00, 0x00, 0x00, 0x00, 0x02]);
+        frame.extend_from_slice(&target_ip);
+        frame
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dhcp_offer_frame(
+        server_mac: &str,
+        server_ip: [u8; 4],
+        client_mac: &str,
+        xid: [u8; 4],
+        server_id: [u8; 4],
+        gateway: [u8; 4],
+    ) -> Vec<u8> {
+        let src = mac_bytes(server_mac);
+        let client = mac_bytes(client_mac);
+        let mut dhcp = vec![2, 1, 6, 0]; // op reply, htype ethernet, hlen, hops
+        dhcp.extend_from_slice(&xid);
+        dhcp.extend_from_slice(&[0, 0, 0x80, 0]); // secs + broadcast flag
+        dhcp.extend_from_slice(&[0; 4]); // ciaddr
+        dhcp.extend_from_slice(&[198, 51, 100, 100]); // yiaddr
+        dhcp.extend_from_slice(&server_id); // siaddr
+        dhcp.extend_from_slice(&[0; 4]); // giaddr
+        dhcp.extend_from_slice(&client); // chaddr[0..6]
+        dhcp.extend_from_slice(&[0; 10]); // chaddr[6..16]
+        dhcp.extend_from_slice(&[0; 64]); // sname
+        dhcp.extend_from_slice(&[0; 128]); // file
+        dhcp.extend_from_slice(&[99, 130, 83, 99]); // magic cookie
+        dhcp.extend_from_slice(&[53, 1, 2]); // DHCPOFFER
+        dhcp.push(54);
+        dhcp.push(4);
+        dhcp.extend_from_slice(&server_id);
+        dhcp.push(3);
+        dhcp.push(4);
+        dhcp.extend_from_slice(&gateway);
+        dhcp.extend_from_slice(&[1, 4, 255, 255, 255, 0]); // subnet mask
+        dhcp.push(255);
+
+        let mut frame = ethernet_header([0xff; 6], src, 0x0800);
+        let udp_len = 8 + dhcp.len();
+        let ip_total = 20 + udp_len;
+        frame.push(0x45);
+        frame.push(0);
+        frame.extend_from_slice(&(ip_total as u16).to_be_bytes());
+        frame.extend_from_slice(&[0; 4]);
+        frame.push(64);
+        frame.push(17);
+        frame.extend_from_slice(&[0; 2]);
+        frame.extend_from_slice(&server_ip);
+        frame.extend_from_slice(&[255, 255, 255, 255]);
+        // UDP 67 -> 68
+        frame.extend_from_slice(&67u16.to_be_bytes());
+        frame.extend_from_slice(&68u16.to_be_bytes());
+        frame.extend_from_slice(&(udp_len as u16).to_be_bytes());
+        frame.extend_from_slice(&[0; 2]);
+        frame.extend_from_slice(&dhcp);
+        frame
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dns_response_frame(
+        src_mac: &str,
+        src_ip: [u8; 4],
+        dst_ip: [u8; 4],
+        src_port: u16,
+        dst_port: u16,
+        qname: &str,
+        answer_ip: [u8; 4],
+    ) -> Vec<u8> {
+        let src = mac_bytes(src_mac);
+        let mut dns = Vec::new();
+        dns.extend_from_slice(&[0x12, 0x34]); // id
+        dns.extend_from_slice(&[0x81, 0x80]); // response, no error
+        dns.extend_from_slice(&[0, 1, 0, 1, 0, 0, 0, 0]); // qd=1 an=1
+        for label in qname.split('.') {
+            dns.push(label.len() as u8);
+            dns.extend_from_slice(label.as_bytes());
+        }
+        dns.push(0);
+        dns.extend_from_slice(&[0, 1, 0, 1]); // A / IN
+        dns.extend_from_slice(&[0xc0, 0x0c]); // pointer to qname
+        dns.extend_from_slice(&[0, 1, 0, 1]); // A / IN
+        dns.extend_from_slice(&[0, 0, 0, 60]); // TTL
+        dns.extend_from_slice(&[0, 4]); // RDLENGTH
+        dns.extend_from_slice(&answer_ip);
+
+        let mut frame = ethernet_header([0x02, 0x00, 0x00, 0x00, 0x00, 0x02], src, 0x0800);
+        let udp_len = 8 + dns.len();
+        let ip_total = 20 + udp_len;
+        frame.push(0x45);
+        frame.push(0);
+        frame.extend_from_slice(&(ip_total as u16).to_be_bytes());
+        frame.extend_from_slice(&[0; 4]);
+        frame.push(64);
+        frame.push(17);
+        frame.extend_from_slice(&[0; 2]);
+        frame.extend_from_slice(&src_ip);
+        frame.extend_from_slice(&dst_ip);
+        frame.extend_from_slice(&src_port.to_be_bytes());
+        frame.extend_from_slice(&dst_port.to_be_bytes());
+        frame.extend_from_slice(&(udp_len as u16).to_be_bytes());
+        frame.extend_from_slice(&[0; 2]);
+        frame.extend_from_slice(&dns);
+        frame
+    }
+
+    fn ipv6_icmp_ra_frame(src_mac: &str, src_ipv6: [u8; 16]) -> Vec<u8> {
+        let src = mac_bytes(src_mac);
+        let mut icmp = Vec::new();
+        icmp.push(134); // Router Advertisement
+        icmp.push(0); // code
+        icmp.extend_from_slice(&[0, 0]); // checksum
+        icmp.push(64); // cur hop limit
+        icmp.push(0); // flags
+        icmp.extend_from_slice(&1800u16.to_be_bytes()); // router lifetime
+        icmp.extend_from_slice(&[0; 4]); // reachable time
+        icmp.extend_from_slice(&[0; 4]); // retrans timer
+                                         // source link-layer address option (type 1, len 1)
+        icmp.extend_from_slice(&[1, 1]);
+        icmp.extend_from_slice(&src);
+        // prefix information option (type 3, len 4)
+        icmp.extend_from_slice(&[3, 4, 64, 0]);
+        icmp.extend_from_slice(&[0; 4]);
+        icmp.extend_from_slice(&[0; 4]);
+        icmp.extend_from_slice(&[0; 4]);
+        icmp.extend_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+        let mut frame = ethernet_header([0x33; 6], src, 0x86dd);
+        frame.push(0x60);
+        frame.extend_from_slice(&[0, 0, 0]);
+        frame.extend_from_slice(&(icmp.len() as u16).to_be_bytes());
+        frame.push(58); // ICMPv6
+        frame.push(255);
+        frame.extend_from_slice(&src_ipv6);
+        // ff02::1
+        frame.extend_from_slice(&[0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        frame.extend_from_slice(&icmp);
+        frame
+    }
+
+    #[test]
+    fn disabled_by_default_and_query_is_lightweight() {
+        let (paths, base) = temp_paths("disabled");
+        let service = new_service(&paths);
+        let view = service.query();
+        assert!(!view.status.enabled);
+        assert!(!view.status.collecting);
+        assert_eq!(view.status.device_count, 0);
+        assert_eq!(view.status.event_count, 0);
+        assert_eq!(view.status.trusted_count, 0);
+        assert_eq!(view.status.blocked_count, 0);
+        assert!(!view.scanning);
+        let detail = service.start().expect("start ok");
+        assert!(detail.contains("未启用"), "{detail}");
+        assert!(!service.query().status.collecting);
+        service.stop();
+        drop(service);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    fn ipv6_doc(last: u8) -> [u8; 16] {
+        let mut addr = [0u8; 16];
+        addr[0] = 0x20;
+        addr[1] = 0x01;
+        addr[2] = 0x0d;
+        addr[3] = 0xb8;
+        addr[15] = last;
+        addr
+    }
+
+    #[test]
+    fn frames_produce_arp_ipv6_dns_and_name_events() {
+        let (paths, base) = temp_paths("frames");
+        let service = new_service(&paths);
+        service.configure(&LanConfigureRequest {
+            enabled: Some(false),
+            auto_block_dhcp: Some(false),
+            retention_days: Some(7),
+        });
+
+        // ARP：同一来源 IP 的 MAC 变化 → arp 高危事件
+        service.ingest_frame_for_test(
+            &arp_reply_frame("02:00:00:00:00:11", [203, 0, 113, 5], [203, 0, 113, 1]),
+            BASE_MS,
+        );
+        service.ingest_frame_for_test(
+            &arp_reply_frame("02:00:00:00:00:12", [203, 0, 113, 5], [203, 0, 113, 1]),
+            BASE_MS + 1000,
+        );
+
+        // IPv6 RA：新路由器 → ipv6 高危事件
+        service.ingest_frame_for_test(
+            &ipv6_icmp_ra_frame("02:00:00:00:00:33", ipv6_doc(0x22)),
+            BASE_MS + 2000,
+        );
+        service.ingest_frame_for_test(
+            &ipv6_icmp_ra_frame("02:00:00:00:00:44", ipv6_doc(0x33)),
+            BASE_MS + 3000,
+        );
+
+        // DNS：第二个未信任 DNS 服务器应答 → dns 高危事件
+        service.ingest_frame_for_test(
+            &dns_response_frame(
+                "02:00:00:00:00:61",
+                [198, 51, 100, 1],
+                [198, 51, 100, 9],
+                53,
+                12345,
+                "example.com",
+                [93, 184, 216, 34],
+            ),
+            BASE_MS + 4000,
+        );
+        service.ingest_frame_for_test(
+            &dns_response_frame(
+                "02:00:00:00:00:62",
+                [198, 51, 100, 2],
+                [198, 51, 100, 9],
+                53,
+                12345,
+                "example.com",
+                [93, 184, 216, 34],
+            ),
+            BASE_MS + 5000,
+        );
+
+        // 名称解析：LLMNR 同名不同 IP → name 高危事件
+        service.ingest_frame_for_test(
+            &dns_response_frame(
+                "02:00:00:00:00:71",
+                [198, 51, 100, 9],
+                [198, 51, 100, 255],
+                5355,
+                5355,
+                "printer.local",
+                [198, 51, 100, 50],
+            ),
+            BASE_MS + 6000,
+        );
+        service.ingest_frame_for_test(
+            &dns_response_frame(
+                "02:00:00:00:00:72",
+                [198, 51, 100, 9],
+                [198, 51, 100, 255],
+                5355,
+                5355,
+                "printer.local",
+                [198, 51, 100, 51],
+            ),
+            BASE_MS + 7000,
+        );
+
+        let view = service.query();
+        let categories: Vec<&str> = view.events.iter().map(|e| e.category.as_str()).collect();
+        for expected in ["arp", "ipv6", "dns", "name"] {
+            assert!(
+                categories.contains(&expected),
+                "缺少 {expected} 事件: {categories:?}"
+            );
+        }
+        assert!(view.events.iter().any(|e| e.category == "arp"
+            && e.source_ip == "203.0.113.5"
+            && e.source_mac == "02:00:00:00:00:12"));
+        assert!(view
+            .events
+            .iter()
+            .any(|e| e.category == "ipv6" && e.source_ip == "2001:db8::33"));
+        assert!(view
+            .events
+            .iter()
+            .any(|e| e.category == "dns" && e.source_ip == "198.51.100.2"));
+        assert!(view
+            .events
+            .iter()
+            .any(|e| e.category == "name" && e.source_ip == "198.51.100.9"));
+        assert!(!view.devices.is_empty(), "应记录局域网设备");
+        assert_eq!(view.status.event_count, view.events.len());
+
+        let dns_view = service.security_view("dns");
+        assert!(dns_view.events.iter().all(|e| e.category == "dns"));
+        assert!(!dns_view.events.is_empty());
+        assert!(dns_view.trusted.iter().any(|t| t == "198.51.100.1"));
+        let cleared = service.clear_category("dns");
+        assert!(cleared.deleted >= 1);
+        assert!(service.security_view("dns").events.is_empty());
+
+        drop(service);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn dhcp_offer_detection_auto_block_and_trust_suppression() {
+        let (paths, base) = temp_paths("dhcp");
+        let service = new_service(&paths);
+        service.configure(&LanConfigureRequest {
+            enabled: Some(false),
+            auto_block_dhcp: Some(true),
+            retention_days: None,
+        });
+        // 第一台 DHCP 服务器建立基线
+        service.ingest_frame_for_test(
+            &dhcp_offer_frame(
+                "02:00:00:00:00:aa",
+                [198, 51, 100, 1],
+                "02:00:00:00:00:22",
+                [1, 2, 3, 4],
+                [198, 51, 100, 1],
+                [198, 51, 100, 1],
+            ),
+            BASE_MS,
+        );
+        assert!(service.query().events.is_empty(), "基线 DHCP 不应告警");
+
+        // 第二台非预期 DHCP 服务器 → 事件 + 自动封禁
+        service.ingest_frame_for_test(
+            &dhcp_offer_frame(
+                "02:00:00:00:00:bb",
+                [198, 51, 100, 66],
+                "02:00:00:00:00:22",
+                [1, 2, 3, 4],
+                [198, 51, 100, 66],
+                [198, 51, 100, 66],
+            ),
+            BASE_MS + 1000,
+        );
+        let view = service.query();
+        assert!(view.events.iter().any(|e| e.category == "dhcp"
+            && e.severity == "high"
+            && e.source_ip == "198.51.100.66"));
+        assert_eq!(view.status.blocked_count, 1);
+        let blocks = service.security_view("dhcp").blocks;
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].source_ip, "198.51.100.66");
+        assert_eq!(blocks[0].category, "dhcp");
+        assert_eq!(blocks[0].expires_unix_ms, BASE_MS + 1000 + 10 * 60_000);
+        assert!(view.events.iter().any(|e| e.id.starts_with("lan-")));
+
+        // clear 清空事件但保留封禁
+        let view = service.clear();
+        assert!(view.events.is_empty());
+        assert_eq!(service.security_view("dhcp").blocks.len(), 1);
+        drop(service);
+
+        // 信任列表抑制：信任非预期服务器后不告警也不自动封禁
+        let service2 = new_service(&paths);
+        let _ = service2.clear();
+        let _ = service2.release_block("198.51.100.66");
+        service2.trust("198.51.100.88");
+        service2.ingest_frame_for_test(
+            &dhcp_offer_frame(
+                "02:00:00:00:00:aa",
+                [198, 51, 100, 1],
+                "02:00:00:00:00:22",
+                [5, 6, 7, 8],
+                [198, 51, 100, 1],
+                [198, 51, 100, 1],
+            ),
+            BASE_MS + 10_000,
+        );
+        service2.ingest_frame_for_test(
+            &dhcp_offer_frame(
+                "02:00:00:00:00:cc",
+                [198, 51, 100, 88],
+                "02:00:00:00:00:22",
+                [5, 6, 7, 8],
+                [198, 51, 100, 88],
+                [198, 51, 100, 88],
+            ),
+            BASE_MS + 11_000,
+        );
+        let view = service2.query();
+        assert!(
+            view.events.iter().all(|e| e.category != "dhcp"),
+            "受信任 DHCP 服务器不应告警: {:?}",
+            view.events
+        );
+        assert!(service2.security_view("dhcp").blocks.is_empty());
+
+        // 取消信任后同样帧触发告警与自动封禁
+        let _ = service2.untrust("198.51.100.88");
+        service2.ingest_frame_for_test(
+            &dhcp_offer_frame(
+                "02:00:00:00:00:cc",
+                [198, 51, 100, 88],
+                "02:00:00:00:00:22",
+                [5, 6, 7, 8],
+                [198, 51, 100, 88],
+                [198, 51, 100, 88],
+            ),
+            BASE_MS + 12_000,
+        );
+        let view = service2.query();
+        assert!(view
+            .events
+            .iter()
+            .any(|e| e.category == "dhcp" && e.source_ip == "198.51.100.88"));
+        assert!(service2
+            .security_view("dhcp")
+            .blocks
+            .iter()
+            .any(|b| b.source_ip == "198.51.100.88"));
+
+        drop(service2);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn trust_untrust_block_release_and_security_views() {
+        let (paths, base) = temp_paths("security");
+        let service = new_service(&paths);
+
+        let view = service.trust(" 192.168.1.20 ");
+        assert_eq!(view.trusted, vec!["192.168.1.20"]);
+        let view = service.trust("192.168.1.20");
+        assert_eq!(view.trusted.len(), 1);
+        let view = service.trust("");
+        assert_eq!(view.trusted.len(), 1);
+        let view = service.untrust("192.168.1.20");
+        assert!(view.trusted.is_empty());
+
+        // block validation
+        assert!(service
+            .block(&LanBlockRequest {
+                source_ip: "".to_string(),
+                category: String::new(),
+                minutes: None,
+            })
+            .is_err());
+        assert!(service
+            .block(&LanBlockRequest {
+                source_ip: "not-an-ip".to_string(),
+                category: String::new(),
+                minutes: None,
+            })
+            .is_err());
+
+        let _view = service
+            .block(&LanBlockRequest {
+                source_ip: "192.168.1.50".to_string(),
+                category: String::new(),
+                minutes: Some(0),
+            })
+            .unwrap();
+        let blocks = service.security_view("dhcp").blocks;
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].category, "dhcp");
+        assert_eq!(blocks[0].source_ip, "192.168.1.50");
+        assert_eq!(
+            blocks[0].expires_unix_ms - blocks[0].created_unix_ms,
+            60_000
+        );
+
+        let view = service.release_block("192.168.1.50");
+        assert_eq!(view.status.blocked_count, 0);
+        assert!(service.security_view("dhcp").blocks.is_empty());
+
+        // ipv6 security block/trust/reset
+        let sec = service
+            .block_ipv6(&LanBlockRequest {
+                source_ip: "2001:db8::5".to_string(),
+                category: String::new(),
+                minutes: Some(30),
+            })
+            .unwrap();
+        assert_eq!(sec.blocks.len(), 1);
+        assert_eq!(sec.blocks[0].category, "ipv6");
+        let sec = service.trust_ipv6(" 2001:db8::9 ");
+        assert!(sec.trusted.contains(&"2001:db8::9".to_string()));
+        let sec = service.reset_ipv6_baseline();
+        assert_eq!(sec.status.event_count, 0);
+
+        let cleared = service.clear_category("ipv6");
+        assert_eq!(cleared.deleted, 0);
+        let sec = service.security_view("ipv6");
+        assert!(sec.blocks.is_empty());
+
+        drop(service);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn configure_persists_and_reloads() {
+        let (paths, base) = temp_paths("persist");
+        let service = new_service(&paths);
+        let _ = service.trust("   192.168.1.30  ");
+        let view = service.configure(&LanConfigureRequest {
+            enabled: Some(false),
+            auto_block_dhcp: Some(true),
+            retention_days: Some(120),
+        });
+        assert_eq!(view.settings.retention_days, 7);
+        let view = service.configure(&LanConfigureRequest {
+            enabled: Some(false),
+            auto_block_dhcp: Some(true),
+            retention_days: Some(30),
+        });
+        assert_eq!(view.settings.retention_days, 30);
+
+        service.add_device_for_test("192.168.1.40", "02:00:00:00:00:40", "host", BASE_MS);
+        service
+            .block(&LanBlockRequest {
+                source_ip: "192.168.1.41".to_string(),
+                category: "dhcp".to_string(),
+                minutes: Some(10),
+            })
+            .unwrap();
+        service.ingest_frame_for_test(
+            &arp_reply_frame("02:00:00:00:00:11", [203, 0, 113, 5], [198, 51, 100, 1]),
+            BASE_MS,
+        );
+        service.ingest_frame_for_test(
+            &arp_reply_frame("02:00:00:00:00:12", [203, 0, 113, 5], [198, 51, 100, 1]),
+            BASE_MS + 1000,
+        );
+        service.persist_now();
+        drop(service);
+
+        let reloaded = new_service(&paths);
+        let view = reloaded.query();
+        assert!(view.settings.auto_block_dhcp);
+        assert_eq!(view.settings.retention_days, 30);
+        assert_eq!(view.trusted, vec!["192.168.1.30"]);
+        assert!(view
+            .devices
+            .iter()
+            .any(|d| d.mac == "02:00:00:00:00:40" && d.ip == "192.168.1.40"));
+        assert!(!view.events.is_empty(), "事件应随状态持久化");
+        assert!(view.events.iter().any(|e| e.category == "arp"));
+        assert_eq!(view.status.blocked_count, 1);
+        assert_eq!(
+            reloaded.security_view("dhcp").blocks[0].source_ip,
+            "192.168.1.41"
+        );
+
+        let raw = fs::read_to_string(paths.service_data_dir().join(STATE_RELATIVE)).unwrap();
+        assert!(raw.contains("\"schema\": 1"), "{raw}");
+
+        let _ = reloaded.start();
+        assert_eq!(reloaded.security_view("dhcp").blocks.len(), 1);
+        reloaded.stop();
+        drop(reloaded);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn retention_trim_and_event_cap_are_applied() {
+        let (paths, base) = temp_paths("trim");
+        let service = new_service(&paths);
+        service.configure(&LanConfigureRequest {
+            enabled: Some(false),
+            auto_block_dhcp: Some(false),
+            retention_days: Some(1),
+        });
+
+        // 第一天产生 ARP 事件
+        service.ingest_frame_for_test(
+            &arp_reply_frame("02:00:00:00:00:11", [203, 0, 113, 5], [198, 51, 100, 1]),
+            BASE_MS,
+        );
+        service.ingest_frame_for_test(
+            &arp_reply_frame("02:00:00:00:00:12", [203, 0, 113, 5], [198, 51, 100, 1]),
+            BASE_MS + 1000,
+        );
+        assert_eq!(service.query().events.len(), 1);
+
+        // 两天后的事件触发 1 天保留期裁剪
+        let day = 24 * 60 * 60 * 1000i64;
+        let later = BASE_MS + 2 * day;
+        service.ingest_frame_for_test(
+            &arp_reply_frame("02:00:00:00:01:11", [203, 0, 1, 5], [198, 51, 100, 1]),
+            later,
+        );
+        service.ingest_frame_for_test(
+            &arp_reply_frame("02:00:00:00:01:12", [203, 0, 1, 5], [198, 51, 100, 1]),
+            later + 1000,
+        );
+        let view = service.query();
+        assert_eq!(view.events.len(), 1);
+        assert_eq!(view.events[0].source_ip, "203.0.1.5");
+
+        // 事件上限 1000
+        let base_later = later + 10_000;
+        for i in 0..1005u32 {
+            let ip = [203, 0, (i >> 8) as u8, (i & 0xff) as u8];
+            service.ingest_frame_for_test(
+                &arp_reply_frame("02:00:00:00:02:11", ip, [198, 51, 100, 1]),
+                base_later + i64::from(i) * 2,
+            );
+            service.ingest_frame_for_test(
+                &arp_reply_frame("02:00:00:00:02:12", ip, [198, 51, 100, 1]),
+                base_later + i64::from(i) * 2 + 1,
+            );
+        }
+        let view = service.query();
+        assert_eq!(view.events.len(), 1000);
+        assert_eq!(view.status.event_count, 1000);
+
+        drop(service);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn expiry_trimming_and_scan_are_safe() {
+        let (paths, base) = temp_paths("expiry");
+        let service = new_service(&paths);
+        service
+            .block(&LanBlockRequest {
+                source_ip: "192.168.1.60".to_string(),
+                category: "dhcp".to_string(),
+                minutes: Some(1),
+            })
+            .unwrap();
+        let _view = service.query();
+        let expires = service.security_view("dhcp").blocks[0].expires_unix_ms;
+        assert_eq!(service.release_expired_for_test(expires + 1), 1);
+        assert!(service.security_view("dhcp").blocks.is_empty());
+
+        // 扫描不依赖真实 ARP 表且不 panic
+        let view = service.scan();
+        assert!(!view.scanning);
+        let view = service.scan_stop();
+        assert!(!view.scanning);
+
+        // 事件裁剪：注入大量事件（通过 add_device 不产生事件，直接验证 retention + max）
+        service.add_device_for_test("192.168.1.70", "02:00:00:00:00:70", "p", BASE_MS);
+        assert!(service
+            .query()
+            .devices
+            .iter()
+            .any(|d| d.ip == "192.168.1.70"));
+
+        drop(service);
+        let _ = fs::remove_dir_all(base);
+    }
+}

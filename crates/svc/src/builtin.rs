@@ -345,6 +345,142 @@ impl ServiceModule for TrafficModule {
     }
 }
 
+/// 新程序临时阻止（order 70，不可重启）：按需使用动态 WFP 会话。
+pub struct NewProgramGuardModule {
+    service: Mutex<Option<Arc<crate::new_programs::NewProgramGuardService>>>,
+}
+
+impl NewProgramGuardModule {
+    pub fn new() -> Self {
+        Self {
+            service: Mutex::new(None),
+        }
+    }
+}
+
+impl Default for NewProgramGuardModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServiceModule for NewProgramGuardModule {
+    fn name(&self) -> &'static str {
+        "new-program-guard"
+    }
+
+    fn order(&self) -> u32 {
+        70
+    }
+
+    fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
+        *self.service.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(shared.new_program_guard.clone());
+        Ok("新程序隔离就绪（动态 WFP 会话按需创建）".to_string())
+    }
+
+    fn stop(&self) {
+        let service = self
+            .service
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(service) = service {
+            service.stop();
+        }
+    }
+}
+
+/// 反扫描服务（order 80，不可重启）。
+pub struct AntiScanModule {
+    service: Mutex<Option<Arc<crate::antiscan::AntiScanService>>>,
+}
+
+impl AntiScanModule {
+    pub fn new() -> Self {
+        Self {
+            service: Mutex::new(None),
+        }
+    }
+}
+
+impl Default for AntiScanModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServiceModule for AntiScanModule {
+    fn name(&self) -> &'static str {
+        "antiscan"
+    }
+
+    fn order(&self) -> u32 {
+        80
+    }
+
+    fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
+        *self.service.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared.antiscan.clone());
+        shared.antiscan.start()
+    }
+
+    fn stop(&self) {
+        let service = self
+            .service
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(service) = service {
+            service.stop();
+        }
+    }
+}
+
+/// 局域网安全服务（order 90，不可重启）。
+pub struct LanModule {
+    service: Mutex<Option<Arc<crate::lan::LanService>>>,
+}
+
+impl LanModule {
+    pub fn new() -> Self {
+        Self {
+            service: Mutex::new(None),
+        }
+    }
+}
+
+impl Default for LanModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServiceModule for LanModule {
+    fn name(&self) -> &'static str {
+        "lan"
+    }
+
+    fn order(&self) -> u32 {
+        90
+    }
+
+    fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
+        *self.service.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared.lan.clone());
+        shared.lan.start()
+    }
+
+    fn stop(&self) {
+        let service = self
+            .service
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(service) = service {
+            service.stop();
+        }
+    }
+}
+
 /// 控制面命名管道（order 120，最后启动、最先停止，不可重启）。
 pub struct ControlPlaneModule {
     pipe_name: String,
@@ -448,6 +584,9 @@ mod tests {
         let dns = DnsModule::new();
         let config = ConfigIntegrityModule::new();
         let traffic = TrafficModule::new();
+        let guard = NewProgramGuardModule::new();
+        let antiscan = AntiScanModule::new();
+        let lan = LanModule::new();
         assert_eq!(wfp.name(), "wfp");
         assert_eq!(wfp.order(), 10);
         assert_eq!(rules.name(), "rules");
@@ -460,6 +599,12 @@ mod tests {
         assert_eq!(config.order(), 50);
         assert_eq!(traffic.name(), "traffic");
         assert_eq!(traffic.order(), 60);
+        assert_eq!(guard.name(), "new-program-guard");
+        assert_eq!(guard.order(), 70);
+        assert_eq!(antiscan.name(), "antiscan");
+        assert_eq!(antiscan.order(), 80);
+        assert_eq!(lan.name(), "lan");
+        assert_eq!(lan.order(), 90);
         assert_eq!(control.name(), "control-plane");
         assert_eq!(control.order(), 120);
         assert!(StorageModule::new().order() < wfp.order());
@@ -468,7 +613,10 @@ mod tests {
         assert!(audit.order() < dns.order());
         assert!(dns.order() < config.order());
         assert!(config.order() < traffic.order());
-        assert!(traffic.order() < control.order());
+        assert!(traffic.order() < guard.order());
+        assert!(guard.order() < antiscan.order());
+        assert!(antiscan.order() < lan.order());
+        assert!(lan.order() < control.order());
 
         // 未启动时 stop 应为安全的空操作
         wfp.stop();
@@ -477,6 +625,9 @@ mod tests {
         dns.stop();
         config.stop();
         traffic.stop();
+        guard.stop();
+        antiscan.stop();
+        lan.stop();
         control.stop();
         let _ = std::fs::remove_dir_all(base);
     }
