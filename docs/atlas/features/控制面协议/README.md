@@ -30,6 +30,7 @@
 | `crates/contracts/src/policy.rs` | 权限等级与策略表 | `AccessLevel`、`ClientPermissions`、`CommandPolicyTable` | 唯一策略校验点，失败关闭 |
 | `crates/contracts/src/error.rs` | 错误码与展示 | `ErrorCode::as_str` | 字符串值属于线协议，不可随意改名；含 `not_elevated` |
 | `crates/contracts/src/rules.rs` | 规则与严格模式 DTO | `RuleDto`、`RulesView`、`RuleWriteResult`、`StrictStatusResult` | camelCase；请求与响应结构集中定义 |
+| `crates/contracts/src/records.rs` | 审计/DNS/配置完整性 DTO | `AuditEventDto`、`AuditQueryResult`、`DnsRecordDto`、`ConfigIntegrityView` | camelCase；请求默认值由 serde 提供 |
 | `crates/contracts/src/client.rs` | 同步管道客户端 | `PipeClient::request`、`PipeClient::status` | 依赖 Win32 `CreateFileW`/`ReadFile`/`WriteFile` |
 
 ## 4. 数据流 / 关键流程
@@ -42,7 +43,7 @@
 ## 5. 对外接口
 
 - IPC：本地命名管道 `\\.\pipe\WinAppGuard.Control.v5`，每连接一帧请求对应一帧响应，帧格式为 4 字节小端长度加 UTF-8 JSON。
-- 命令：P1 声明并注册 `ping`、`status`、`auth.challenge`、`rules.list`、`rules.export`、`write.rules.*` 与 `write.strict.*`；`auth.challenge` 防御性返回 `unauthorized`，`status` 附带规则计数、严格模式与锁网状态。命令名与 DTO 定义见 `crates/contracts/src/commands.rs`、`crates/contracts/src/rules.rs` 与 `crates/contracts/src/protocol.rs`。
+- 命令：P2 声明并注册 `ping`、`status`、`auth.challenge`、规则/严格模式命令，以及 `query.audit`、`write.audit.configure`、`write.audit.clear`、`query.dns`、`write.dns.clear`、`query.config-integrity`、`write.config-integrity.clear`、`write.config-integrity.rebaseline`；`auth.challenge` 防御性返回 `unauthorized`，`status` 附带规则计数、严格模式与锁网状态。命令名与 DTO 定义见 `crates/contracts/src/commands.rs`、`crates/contracts/src/rules.rs`、`crates/contracts/src/records.rs` 与 `crates/contracts/src/protocol.rs`。
 - 定时任务：无。
 
 ## 6. 配置与依赖
@@ -61,7 +62,7 @@
 
 - [INV-001](../../invariants.md) —— 命令声明、模块归属与 Handler 必须精确对账，未声明命令不得执行。
 - [INV-002](../../invariants.md) —— 权限判定失败关闭，未满足访问等级时拒绝命令。
-- [INV-008](../../invariants.md) —— 规则与严格模式写命令只允许提权客户端调用。
+- [INV-008](../../invariants.md) —— 规则、严格模式、审计、DNS 与配置完整性写命令只允许提权客户端调用。
 
 ## 9. 设计理由
 

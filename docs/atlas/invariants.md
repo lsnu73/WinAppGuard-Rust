@@ -44,11 +44,11 @@
   - 代码索引：见 [features/状态与日志存储/README.md](features/状态与日志存储/README.md)
   - 修订缘由：空 —— 未修订
 
-- **INV-008** 规则与严格模式写命令只允许提权客户端调用，服务端必须依据管道客户端进程令牌判定提权，不得信任客户端自报。
+- **INV-008** 规则、严格模式、审计、DNS 与配置完整性写命令只允许提权客户端调用，服务端必须依据管道客户端进程令牌判定提权，不得信任客户端自报。
   - 违反代价：普通权限进程可修改或清空防火墙规则、关闭严格模式，导致防护被任意绕过。
-  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `write.rules.*` 与 `write.strict.*` 标记为 `AccessLevel::Write`；`crates/svc/src/control_plane.rs:client_permissions` 通过 `GetNamedPipeClientProcessId`、`OpenProcessToken` 与 `TokenElevation` 生成权限；`crates/svc/src/router.rs:CommandRouter::dispatch_with_permissions` 对未提权返回 `ErrorCode::NotElevated`。
+  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `write.rules.*`、`write.strict.*`、`write.audit.*`、`write.dns.*`、`write.config-integrity.*` 标记为 `AccessLevel::Write`；`crates/svc/src/control_plane.rs:client_permissions` 通过 `GetNamedPipeClientProcessId`、`OpenProcessToken` 与 `TokenElevation` 生成权限；`crates/svc/src/router.rs:CommandRouter::dispatch_with_permissions` 对未提权返回 `ErrorCode::NotElevated`。
   - 代码索引：见 [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)
-  - 修订缘由：空 —— 未修订
+  - 修订缘由：P2 将写命令范围扩展至审计、DNS 与配置完整性。
 
 - **INV-009** 严格模式与临时锁网必须只存在于动态 WFP 会话且不写入持久化状态；服务停止或会话关闭必须自动撤销。
   - 违反代价：落盘的严格模式会在服务重启后意外断网，用户无法通过预期路径恢复；进程崩溃残留持久阻止规则会让系统无法上网。
@@ -60,4 +60,16 @@
   - 违反代价：非法或受保护目标进入 WFP 可导致系统断网或误拦自身；超大或坏文件导入会造成半导入状态或界面卡死。
   - 强制点：`crates/rules/src/model.rs:Rule::new_program` 调 `wfp::validate_program_path`；`crates/rules/src/folder.rs:scan_folder_exe` 与 `MAX_FOLDER_RULES`；`crates/rules/src/export.rs:parse_export_document` 与 `RuleBook::import` 先全量校验再提交；`crates/wfp/src/protection.rs:validate_program_path`。
   - 代码索引：见 [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-011** 历史数据库只允许服务进程读写，界面必须通过 IPC 查询；数据库损坏时必须把原文件改名为 `.corrupt-<timestamp>` 后重建，禁止静默覆盖。
+  - 违反代价：界面直连 SQLite 会造成多进程锁竞争、权限与路径越层；坏库被直接覆盖会永久丢失历史审计与 DNS 记录。
+  - 强制点：`crates/history/src/lib.rs:HistoryDb::open` 唯一打开入口与 `backup_corrupt` 改名逻辑；`crates/svc/src/module.rs:ServiceShared` 只在服务内打开数据库；`crates/ui/src/app.rs:logs_page` 与 `dns_page` 只调用 `query.audit`/`query.dns`。
+  - 代码索引：见 [features/审计与DNS记录/README.md](features/审计与DNS记录/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-012** 本机配置完整性只读采集系统配置并只告警，不得自动修改或回滚任何系统配置；基线只能由显式 `rebaseline` 命令更新。
+  - 违反代价：自动回滚可能覆盖用户或企业策略造成断网或配置损坏，且服务需要本不需要的系统写权限。
+  - 强制点：`crates/configguard/src/lib.rs:collect_snapshot` 只调用只读文件/注册表 API；`ConfigAnalyzer::compare` 只更新内存观察值与返回变化事件；`crates/svc/src/config_integrity.rs:ConfigIntegrityService::rebaseline` 是唯一调用 `set_baseline` 的命令入口。
+  - 代码索引：见 [features/本机配置完整性/README.md](features/本机配置完整性/README.md)
   - 修订缘由：空 —— 未修订

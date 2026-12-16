@@ -8,6 +8,7 @@ pub mod commands;
 pub mod error;
 pub mod policy;
 pub mod protocol;
+pub mod records;
 pub mod rules;
 
 pub use client::{ClientError, PipeClient};
@@ -17,6 +18,7 @@ pub use protocol::{
     read_frame, write_frame, AuthEnvelope, FrameError, ModuleState, ModuleStatus, ServiceRequest,
     ServiceResponse, StatusPayload,
 };
+pub use records::*;
 pub use rules::{
     RuleAddRequest, RuleClearRequest, RuleDeleteForGroupRequest, RuleDeleteForProgramRequest,
     RuleDeleteRequest, RuleDto, RuleExportRequest, RuleExportResult, RuleFolderRequest,

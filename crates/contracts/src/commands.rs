@@ -27,6 +27,16 @@ pub const RULES_SET_GROUP: &str = "write.rules.setGroup";
 pub const RULES_IMPORT: &str = "write.rules.import";
 pub const RULES_PURGE_EXPIRED: &str = "write.rules.purgeExpired";
 
+/// 审计、DNS 与本机配置完整性（P2）。
+pub const QUERY_AUDIT: &str = "query.audit";
+pub const AUDIT_CONFIGURE: &str = "write.audit.configure";
+pub const AUDIT_CLEAR: &str = "write.audit.clear";
+pub const QUERY_DNS: &str = "query.dns";
+pub const CLEAR_DNS: &str = "write.dns.clear";
+pub const QUERY_CONFIG_INTEGRITY: &str = "query.config-integrity";
+pub const CLEAR_CONFIG_INTEGRITY: &str = "write.config-integrity.clear";
+pub const REBASELINE_CONFIG_INTEGRITY: &str = "write.config-integrity.rebaseline";
+
 /// 严格模式与临时锁网。
 pub const STRICT_ENABLE: &str = "write.strict.enable";
 pub const STRICT_DISABLE: &str = "write.strict.disable";
@@ -57,6 +67,26 @@ pub const DECLARED_COMMANDS: &[CommandDecl] = &[
     CommandDecl::new(STRICT_DISABLE, "strict", AccessLevel::Write),
     CommandDecl::new(STRICT_REFRESH, "strict", AccessLevel::Write),
     CommandDecl::new(STRICT_LOCKDOWN, "strict", AccessLevel::Write),
+    CommandDecl::new(QUERY_AUDIT, "audit", AccessLevel::Read),
+    CommandDecl::new(AUDIT_CONFIGURE, "audit", AccessLevel::Write),
+    CommandDecl::new(AUDIT_CLEAR, "audit", AccessLevel::Write),
+    CommandDecl::new(QUERY_DNS, "dns", AccessLevel::Read),
+    CommandDecl::new(CLEAR_DNS, "dns", AccessLevel::Write),
+    CommandDecl::new(
+        QUERY_CONFIG_INTEGRITY,
+        "config-integrity",
+        AccessLevel::Read,
+    ),
+    CommandDecl::new(
+        CLEAR_CONFIG_INTEGRITY,
+        "config-integrity",
+        AccessLevel::Write,
+    ),
+    CommandDecl::new(
+        REBASELINE_CONFIG_INTEGRITY,
+        "config-integrity",
+        AccessLevel::Write,
+    ),
 ];
 
 pub fn declared_commands() -> &'static [CommandDecl] {
