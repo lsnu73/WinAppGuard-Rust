@@ -21,6 +21,7 @@
 | `crates/corelib/src/single_instance.rs` | [状态与日志存储](features/状态与日志存储/README.md) | 服务运行时、界面外壳与连接扫描 | 命名互斥体单实例守卫 |
 | `crates/corelib/src/clock.rs` | [状态与日志存储](features/状态与日志存储/README.md) | — | Unix 毫秒与本地时间格式化 |
 | `crates/corelib/src/tcp.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | TCP 表扫描、端口解码与进程路径缓存 |
+| `crates/corelib/src/file_info.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | 读取 PE 版本资源中的公司名称 |
 | `crates/wfp/src/lib.rs` | [WFP过滤封装](features/WFP过滤封装/README.md) | 服务运行时 | WFP 公共导出 |
 | `crates/wfp/src/engine.rs` | [WFP过滤封装](features/WFP过滤封装/README.md) | 服务运行时、反扫描、局域网安全 | WFP 会话、子层、过滤器事务、程序规则与入站 IP 封禁 |
 | `crates/wfp/src/dacl.rs` | [WFP过滤封装](features/WFP过滤封装/README.md) | 服务运行时 | 保护性 SDDL 解析与巡检 |

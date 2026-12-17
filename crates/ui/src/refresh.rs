@@ -1,5 +1,10 @@
 use std::collections::HashMap;
 
+/// 界面自动刷新统一间隔（5 秒）。
+pub const AUTO_REFRESH_INTERVAL_MS: u64 = 5000;
+/// 联网申请弹窗后台轮询间隔，不参与页面自动刷新。
+pub const PROMPT_POLL_INTERVAL_MS: u64 = 1000;
+
 /// 界面后台刷新任务。每个任务独立节流，且同一任务不会并发重叠。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RefreshTask {
@@ -23,21 +28,8 @@ pub enum RefreshTask {
 impl RefreshTask {
     pub const fn interval_ms(self) -> u64 {
         match self {
-            RefreshTask::ServiceStatus => 1500,
-            RefreshTask::Connections => 1000,
-            RefreshTask::Rules => 2000,
-            RefreshTask::Audit => 1500,
-            RefreshTask::Dns => 2000,
-            RefreshTask::ConfigIntegrity => 3000,
-            RefreshTask::Traffic => 2000,
-            RefreshTask::AntiScan => 1500,
-            RefreshTask::Lan => 2000,
-            RefreshTask::Ids => 2000,
-            RefreshTask::NetworkDetection => 2000,
-            RefreshTask::Incidents => 3000,
-            RefreshTask::FirstRequestPrompt => 1000,
-            RefreshTask::Profiles => 3000,
-            RefreshTask::DnsMonitor => 2000,
+            RefreshTask::FirstRequestPrompt => PROMPT_POLL_INTERVAL_MS,
+            _ => AUTO_REFRESH_INTERVAL_MS,
         }
     }
 }
@@ -144,8 +136,8 @@ mod tests {
         assert!(scheduler.try_start(RefreshTask::Connections, 0));
         scheduler.mark_finished(RefreshTask::Connections);
 
-        assert!(!scheduler.try_start(RefreshTask::Connections, 500));
-        assert!(scheduler.try_start(RefreshTask::Connections, 1000));
+        assert!(!scheduler.try_start(RefreshTask::Connections, 4999));
+        assert!(scheduler.try_start(RefreshTask::Connections, 5000));
     }
 
     #[test]
@@ -156,9 +148,10 @@ mod tests {
         scheduler.mark_finished(RefreshTask::ServiceStatus);
         scheduler.mark_finished(RefreshTask::Connections);
 
-        assert!(scheduler.try_start(RefreshTask::Connections, 1000));
-        assert!(!scheduler.try_start(RefreshTask::ServiceStatus, 1000));
-        assert!(scheduler.try_start(RefreshTask::ServiceStatus, 1500));
+        assert!(!scheduler.try_start(RefreshTask::Connections, 4999));
+        assert!(!scheduler.try_start(RefreshTask::ServiceStatus, 4999));
+        assert!(scheduler.try_start(RefreshTask::Connections, 5000));
+        assert!(scheduler.try_start(RefreshTask::ServiceStatus, 5000));
     }
 
     #[test]
@@ -192,17 +185,18 @@ mod tests {
         scheduler.set_auto_refresh(false);
         assert!(!scheduler.should_start(RefreshTask::ServiceStatus, 5000));
         scheduler.set_auto_refresh(true);
-        assert!(scheduler.should_start(RefreshTask::ServiceStatus, 1600));
+        assert!(!scheduler.should_start(RefreshTask::ServiceStatus, 5099));
+        assert!(scheduler.should_start(RefreshTask::ServiceStatus, 5100));
     }
 
     #[test]
     fn p2_tasks_have_expected_intervals_and_throttle() {
-        assert_eq!(RefreshTask::ServiceStatus.interval_ms(), 1500);
-        assert_eq!(RefreshTask::Connections.interval_ms(), 1000);
-        assert_eq!(RefreshTask::Rules.interval_ms(), 2000);
-        assert_eq!(RefreshTask::Audit.interval_ms(), 1500);
-        assert_eq!(RefreshTask::Dns.interval_ms(), 2000);
-        assert_eq!(RefreshTask::ConfigIntegrity.interval_ms(), 3000);
+        assert_eq!(RefreshTask::ServiceStatus.interval_ms(), 5000);
+        assert_eq!(RefreshTask::Connections.interval_ms(), 5000);
+        assert_eq!(RefreshTask::Rules.interval_ms(), 5000);
+        assert_eq!(RefreshTask::Audit.interval_ms(), 5000);
+        assert_eq!(RefreshTask::Dns.interval_ms(), 5000);
+        assert_eq!(RefreshTask::ConfigIntegrity.interval_ms(), 5000);
 
         let p2 = [
             RefreshTask::Audit,
@@ -224,7 +218,7 @@ mod tests {
             assert!(scheduler.try_start(task, task.interval_ms()));
         }
 
-        assert_eq!(RefreshTask::Traffic.interval_ms(), 2000);
+        assert_eq!(RefreshTask::Traffic.interval_ms(), 5000);
     }
 
     #[test]
@@ -236,8 +230,8 @@ mod tests {
         assert!(!scheduler.force_start(RefreshTask::Traffic, 1000));
 
         scheduler.mark_finished(RefreshTask::Traffic);
-        assert!(!scheduler.try_start(RefreshTask::Traffic, 1999));
-        assert!(scheduler.try_start(RefreshTask::Traffic, 2000));
+        assert!(!scheduler.try_start(RefreshTask::Traffic, 4999));
+        assert!(scheduler.try_start(RefreshTask::Traffic, 5000));
         scheduler.mark_finished(RefreshTask::Traffic);
 
         // 手动刷新不受自动刷新开关与节流限制，但在途时仍不重叠。
@@ -249,8 +243,8 @@ mod tests {
 
     #[test]
     fn p5_p6_tasks_have_expected_intervals_and_throttle() {
-        assert_eq!(RefreshTask::AntiScan.interval_ms(), 1500);
-        assert_eq!(RefreshTask::Lan.interval_ms(), 2000);
+        assert_eq!(RefreshTask::AntiScan.interval_ms(), 5000);
+        assert_eq!(RefreshTask::Lan.interval_ms(), 5000);
 
         let tasks = [RefreshTask::AntiScan, RefreshTask::Lan];
         let mut scheduler = UiRefreshScheduler::new(true);
@@ -267,12 +261,12 @@ mod tests {
 
     #[test]
     fn p7_p8_p9_tasks_have_expected_intervals_and_throttle() {
-        assert_eq!(RefreshTask::Ids.interval_ms(), 2000);
-        assert_eq!(RefreshTask::NetworkDetection.interval_ms(), 2000);
-        assert_eq!(RefreshTask::Incidents.interval_ms(), 3000);
+        assert_eq!(RefreshTask::Ids.interval_ms(), 5000);
+        assert_eq!(RefreshTask::NetworkDetection.interval_ms(), 5000);
+        assert_eq!(RefreshTask::Incidents.interval_ms(), 5000);
         assert_eq!(RefreshTask::FirstRequestPrompt.interval_ms(), 1000);
-        assert_eq!(RefreshTask::Profiles.interval_ms(), 3000);
-        assert_eq!(RefreshTask::DnsMonitor.interval_ms(), 2000);
+        assert_eq!(RefreshTask::Profiles.interval_ms(), 5000);
+        assert_eq!(RefreshTask::DnsMonitor.interval_ms(), 5000);
 
         let tasks = [
             RefreshTask::Ids,

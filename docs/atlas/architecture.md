@@ -41,7 +41,7 @@ corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、dns
 | 目录 | 职责 | 不该放什么 |
 |---|---|---|
 | `crates/contracts/` | IPC 帧格式、命令声明、权限策略表、响应 DTO、管道客户端 | Windows 服务逻辑、WFP 调用、UI 状态 |
-| `crates/corelib/` | 数据目录、原子状态文件、JSONL 事件日志、按天文件日志、单实例、时钟、TCP 连接扫描 | 协议命令语义、WFP 过滤器、界面控件 |
+| `crates/corelib/` | 数据目录、原子状态文件、JSONL 事件日志、按天文件日志、单实例、时钟、TCP 连接扫描、PE 版本资源公司名读取 | 协议命令语义、WFP 过滤器、界面控件 |
 | `crates/wfp/` | WFP 会话、子层、过滤器 CRUD、确定性键、描述前缀、IP/作用域过滤器（含入站 ALE_AUTH_RECV_ACCEPT V4/V6 临时封禁）、动态严格模式会话、DACL 检查、程序路径校验、拦截事件订阅、Smoke 诊断程序 | 服务模块生命周期、UI 与 IPC 路由 |
 | `crates/history/` | SQLite 审计/DNS/流量累计表结构、分页查询、清空、保留期裁剪、损坏库备份重建 | 界面直连、业务规则判断、WFP/ETW 调用 |
 | `crates/npcap/` | Npcap 定位与版本、动态加载 wpcap、设备枚举、可复用抓包会话、TCP/UDP 报文头解析 | 静态链接驱动、读取载荷、解析业务协议、UI 状态 |
@@ -57,7 +57,7 @@ corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、dns
 | `crates/protected/` | ECDSA P-256 CNG 密钥/签名/验签、DPAPI、所有者 ACL/SDDL、ProtectedStore 生命周期与旧版配置/PKCS#8 兼容 | 服务管道、SCM、规则/检测业务 |
 | `crates/rules/` | 程序/IP 规则模型、规则名、到期与作用域编码、分组清理、导入导出文档、文件夹 `.exe` 快照扫描、严格模式放行名单规划 | WFP 会话调用、服务持久化、UI 控件状态 |
 | `crates/svc/` | 服务入口与 SCM 集成、模块宿主（18 模块，含 order 45 dns-monitor）、控制面管道服务器（含受保护签名）、命令路由、规则/审计/DNS/独立 DNS 监控/配置/流量/新程序/反扫描/局域网/进程/网络封禁/首次请求/IDS/网络检测/事件链服务、受保护运行时、迁移、提权助手、自检 | UI 渲染、规则展示、界面直连数据库 |
-| `crates/ui/` | egui 应用外壳（14 页，含健康度/程序画像）、刷新调度、连接页筛选/汇总/签名/表头三角排序/铺满宽度、规则页、严格模式页、记录页、DNS 页、流量页、新程序提醒页与首次请求弹窗、防护配置完整性/反扫描/局域网安全子页、IDS/网络检测/事件链页、IP 归属后台查询与设置、CLI/doctor/诊断包、受保护签名器初始化、提权调用、开机自启、托盘（原版 app.ico）、主题三档跟随系统、本地化、设置持久化 | 直接调用 WFP、直接打开 SQLite 或服务端数据文件、直接加载 Npcap（IP 归属固定只连 whois.cymru.com:43 且默认关闭）、收集 protected-mode 私钥 |
+| `crates/ui/` | egui 应用外壳（13 页，含健康度/程序画像）、统一 5 秒刷新调度、顶部菜单无页名标题、连接页筛选/汇总/列显示/横向滚动/右键阻止菜单/公司名悬浮/签名缓存、白名单页与防火墙开关、独立视口联网申请弹窗（主窗口隐藏仍显示）、记录页、DNS 页、流量页、新程序提醒页、防护配置完整性/反扫描/局域网安全子页、IDS/网络检测/事件链页、IP 归属后台查询与设置、CLI/doctor/诊断包、受保护签名器初始化、提权调用、开机自启、托盘（原版 app.ico）、主题三档跟随系统、本地化、设置持久化 | 直接调用 WFP、直接打开 SQLite 或服务端数据文件、直接加载 Npcap（IP 归属固定只连 whois.cymru.com:43 且默认关闭）、收集 protected-mode 私钥 |
 | `docs/` | 重写分析与基线文档、本 atlas 项目地图 | 生成的 API 文档或临时草稿 |
 | `tools/` | PowerShell 内存测量脚本 | 业务运行时逻辑 |
 

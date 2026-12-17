@@ -21,18 +21,16 @@ use contracts::commands::{
     CLEAR_DNS, CLEAR_DNS_SECURITY, CLEAR_IPV6_SECURITY, CLEAR_LAN, CLEAR_NAME_RESOLUTION,
     CLEAR_TRAFFIC, CONFIGURE_ANTISCAN, CONFIGURE_DNS_MONITOR, CONFIGURE_FIRST_REQUEST_PROMPTS,
     CONFIGURE_IDS, CONFIGURE_INCIDENTS, CONFIGURE_LAN, CONFIGURE_NETWORK_DETECTION,
-    CONFIGURE_TRAFFIC, DECIDE_FIRST_REQUEST_PROMPT, GUARD_NEW_PROGRAM_BLOCK,
-    GUARD_NEW_PROGRAM_RELEASE, INCIDENT_VERDICT, QUERY_ANTISCAN, QUERY_AUDIT,
-    QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_DNS_MONITOR, QUERY_DNS_SECURITY,
-    QUERY_FIRST_REQUEST_PROMPTS, QUERY_IDS_ALERTS, QUERY_INCIDENT, QUERY_INCIDENTS,
-    QUERY_IPV6_SECURITY, QUERY_LAN, QUERY_NAME_RESOLUTION, QUERY_NETWORK_DETECTION,
-    QUERY_PROCESS_PROFILES, QUERY_TRAFFIC, REBASELINE_CONFIG_INTEGRITY, RELEASE_ALL_NETWORK_BLOCKS,
-    RELEASE_ANTISCAN_BLOCK, RELEASE_NETWORK_BLOCK, RESET_IPV6_BASELINE, RESET_LAN_BASELINE,
-    RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM, RULES_CLEAR_ALL, RULES_CLEAR_BLOCKLIST,
+    CONFIGURE_TRAFFIC, DECIDE_FIRST_REQUEST_PROMPT, GUARD_NEW_PROGRAM_BLOCK, INCIDENT_VERDICT,
+    QUERY_ANTISCAN, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_DNS_MONITOR,
+    QUERY_DNS_SECURITY, QUERY_FIRST_REQUEST_PROMPTS, QUERY_IDS_ALERTS, QUERY_INCIDENT,
+    QUERY_INCIDENTS, QUERY_IPV6_SECURITY, QUERY_LAN, QUERY_NAME_RESOLUTION,
+    QUERY_NETWORK_DETECTION, QUERY_PROCESS_PROFILES, QUERY_TRAFFIC, REBASELINE_CONFIG_INTEGRITY,
+    RELEASE_ALL_NETWORK_BLOCKS, RELEASE_ANTISCAN_BLOCK, RELEASE_NETWORK_BLOCK, RESET_IPV6_BASELINE,
+    RESET_LAN_BASELINE, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM, RULES_CLEAR_ALL,
     RULES_CLEAR_WHITELIST, RULES_DELETE, RULES_DELETE_FOR_GROUP, RULES_DELETE_FOR_PROGRAM,
-    RULES_EXPORT, RULES_IMPORT, RULES_LIST, RULES_SET_GROUP, SCAN_LAN, STOP_LAN_SCAN,
-    STRICT_DISABLE, STRICT_ENABLE, STRICT_LOCKDOWN, STRICT_REFRESH, TRUST_IPV6, TRUST_LAN,
-    UNTRUST_LAN,
+    RULES_EXPORT, RULES_IMPORT, RULES_LIST, RULES_SET_GROUP, SCAN_LAN, STOP_LAN_SCAN, TRUST_IPV6,
+    TRUST_LAN, UNTRUST_LAN,
 };
 use contracts::{
     AntiScanBlockDto, AntiScanView, AuditQueryResult, ConfigIntegrityView, DnsMonitorView,
@@ -46,12 +44,14 @@ use contracts::{
 };
 use corelib::{
     verify_authenticode, AppPaths, JsonStateFile, ProcessPathCache, SignatureStatus, TcpConnection,
+    TcpState,
 };
 use eframe::egui;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -96,7 +96,6 @@ enum UiPage {
     Profiles,
     Protection,
     NewPrograms,
-    Blocklist,
     StrictWhitelist,
     Logs,
     Dns,
@@ -107,14 +106,13 @@ enum UiPage {
 }
 
 impl UiPage {
-    const ALL: [UiPage; 14] = [
+    const ALL: [UiPage; 13] = [
         UiPage::Connections,
         UiPage::Traffic,
         UiPage::Health,
         UiPage::Profiles,
         UiPage::Protection,
         UiPage::NewPrograms,
-        UiPage::Blocklist,
         UiPage::StrictWhitelist,
         UiPage::Logs,
         UiPage::Dns,
@@ -133,7 +131,6 @@ impl UiPage {
                 UiPage::Health => Text::NavHealth,
                 UiPage::Profiles => Text::NavProfiles,
                 UiPage::Protection => Text::NavProtection,
-                UiPage::Blocklist => Text::NavBlocklist,
                 UiPage::StrictWhitelist => Text::NavStrictWhitelist,
                 UiPage::Logs => Text::NavLogs,
                 UiPage::Dns => Text::NavDns,
@@ -280,6 +277,7 @@ struct ConnMsg {
     result: Result<Vec<TcpConnection>, String>,
     cache: ProcessPathCache,
     signatures: HashMap<String, SignatureStatus>,
+    companies: HashMap<String, Option<String>>,
     elapsed_ms: u64,
 }
 
@@ -375,6 +373,183 @@ struct PendingAction {
     label: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ConnectionColumn {
+    Process,
+    Pid,
+    Local,
+    Connections,
+    Remote,
+    State,
+    Sign,
+    Path,
+}
+
+impl ConnectionColumn {
+    const RAW: [ConnectionColumn; 7] = [
+        ConnectionColumn::Process,
+        ConnectionColumn::Pid,
+        ConnectionColumn::Local,
+        ConnectionColumn::Remote,
+        ConnectionColumn::State,
+        ConnectionColumn::Sign,
+        ConnectionColumn::Path,
+    ];
+    const SUMMARY: [ConnectionColumn; 7] = [
+        ConnectionColumn::Process,
+        ConnectionColumn::Pid,
+        ConnectionColumn::Connections,
+        ConnectionColumn::Remote,
+        ConnectionColumn::State,
+        ConnectionColumn::Sign,
+        ConnectionColumn::Path,
+    ];
+
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            ConnectionColumn::Process => lang.text(Text::ColumnProcess),
+            ConnectionColumn::Pid => lang.text(Text::ColumnPid),
+            ConnectionColumn::Local => lang.text(Text::ColumnLocal),
+            ConnectionColumn::Connections => lang.text(Text::ConnectionsCount),
+            ConnectionColumn::Remote => lang.text(Text::ColumnRemote),
+            ConnectionColumn::State => lang.text(Text::ColumnState),
+            ConnectionColumn::Sign => lang.pick("签名", "Sign"),
+            ConnectionColumn::Path => lang.text(Text::ColumnPath),
+        }
+    }
+
+    fn default_width(self) -> f32 {
+        match self {
+            ConnectionColumn::Process => 120.0,
+            ConnectionColumn::Pid => 50.0,
+            ConnectionColumn::Local => 150.0,
+            ConnectionColumn::Connections => 80.0,
+            ConnectionColumn::Remote => 180.0,
+            ConnectionColumn::State => 150.0,
+            ConnectionColumn::Sign => 70.0,
+            ConnectionColumn::Path => 420.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ConnectionColumns {
+    process: bool,
+    pid: bool,
+    local: bool,
+    connections: bool,
+    remote: bool,
+    state: bool,
+    sign: bool,
+    path: bool,
+}
+
+impl Default for ConnectionColumns {
+    fn default() -> Self {
+        Self {
+            process: true,
+            pid: true,
+            local: true,
+            connections: true,
+            remote: true,
+            state: true,
+            sign: true,
+            path: true,
+        }
+    }
+}
+
+impl ConnectionColumns {
+    fn visible(self, column: ConnectionColumn) -> bool {
+        match column {
+            ConnectionColumn::Process => self.process,
+            ConnectionColumn::Pid => self.pid,
+            ConnectionColumn::Local => self.local,
+            ConnectionColumn::Connections => self.connections,
+            ConnectionColumn::Remote => self.remote,
+            ConnectionColumn::State => self.state,
+            ConnectionColumn::Sign => self.sign,
+            ConnectionColumn::Path => self.path,
+        }
+    }
+
+    fn set(&mut self, column: ConnectionColumn, visible: bool) {
+        match column {
+            ConnectionColumn::Process => self.process = visible,
+            ConnectionColumn::Pid => self.pid = visible,
+            ConnectionColumn::Local => self.local = visible,
+            ConnectionColumn::Connections => self.connections = visible,
+            ConnectionColumn::Remote => self.remote = visible,
+            ConnectionColumn::State => self.state = visible,
+            ConnectionColumn::Sign => self.sign = visible,
+            ConnectionColumn::Path => self.path = visible,
+        }
+    }
+}
+
+fn active_connection_columns(summary: bool, columns: ConnectionColumns) -> Vec<ConnectionColumn> {
+    let candidates = if summary {
+        ConnectionColumn::SUMMARY
+    } else {
+        ConnectionColumn::RAW
+    };
+    let mut active: Vec<ConnectionColumn> = candidates
+        .into_iter()
+        .filter(|column| columns.visible(*column))
+        .collect();
+    if active.is_empty() {
+        active.push(ConnectionColumn::Path);
+    }
+    active
+}
+
+fn connection_column_widths(
+    columns: &[ConnectionColumn],
+    view_width: f32,
+    cell_margin_x: f32,
+) -> Vec<(ConnectionColumn, f32)> {
+    let count = columns.len().max(1) as f32;
+    let spacing = cell_margin_x * count + count;
+    let mut widths: Vec<(ConnectionColumn, f32)> = columns
+        .iter()
+        .map(|column| (*column, column.default_width()))
+        .collect();
+    let total: f32 = widths.iter().map(|(_, width)| *width).sum::<f32>() + spacing;
+    if let Some((_, last_width)) = widths.last_mut() {
+        if total < view_width {
+            *last_width += view_width - total;
+        }
+    }
+    widths
+}
+
+fn connection_columns_menu(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    summary: bool,
+    columns: &mut ConnectionColumns,
+) {
+    ui.menu_button(lang.pick("列显示", "Columns"), |ui| {
+        let candidates = if summary {
+            ConnectionColumn::SUMMARY
+        } else {
+            ConnectionColumn::RAW
+        };
+        for column in candidates {
+            let mut visible = columns.visible(column);
+            if ui.checkbox(&mut visible, column.label(lang)).changed() {
+                columns.set(column, visible);
+            }
+        }
+        if candidates
+            .into_iter()
+            .all(|column| !columns.visible(column))
+        {
+            columns.path = true;
+        }
+    });
+}
+
 fn fetch_rules() -> Result<RulesView, String> {
     let request = ServiceRequest::new(RULES_LIST, Value::Null);
     let response = PipeClient::new()
@@ -451,6 +626,7 @@ pub struct WagApp {
     op_rx: Receiver<OpMsg>,
     path_cache: ProcessPathCache,
     signature_cache: HashMap<String, SignatureStatus>,
+    company_cache: HashMap<String, Option<String>>,
     connections: Vec<TcpConnection>,
     connections_error: Option<String>,
     connection_search: String,
@@ -459,6 +635,7 @@ pub struct WagApp {
     hide_listening: bool,
     hide_closed: bool,
     summary_by_program: bool,
+    connection_columns: ConnectionColumns,
     sort_column: Option<SortColumn>,
     sort_ascending: bool,
     summary_sort_column: Option<SummarySortColumn>,
@@ -555,7 +732,6 @@ pub struct WagApp {
     new_program_search: String,
     new_program_only_new: bool,
     new_program_confirm_clear: bool,
-    new_program_temp_blocked: HashSet<String>,
     new_program_toast: Option<NewProgramAlert>,
     toast_queue: VecDeque<NewProgramAlert>,
     toast_throttle: ToastThrottle,
@@ -635,7 +811,7 @@ pub struct WagApp {
     first_request_dismissed: HashSet<String>,
     first_request_search: String,
     first_request_busy: bool,
-    first_request_confirm_reset: bool,
+    first_request_window_prompt_id: Option<String>,
     profiles_tx: Sender<ProfilesMsg>,
     profiles_rx: Receiver<ProfilesMsg>,
     profiles_view: Option<ProcessProfilesView>,
@@ -657,6 +833,7 @@ pub struct WagApp {
     tray: Option<TrayHandle>,
     allow_quit: bool,
     hide_on_first_frame: bool,
+    main_window_hidden: bool,
 }
 
 impl WagApp {
@@ -679,7 +856,7 @@ impl WagApp {
         let theme_mode = loaded.theme_mode;
         let last_system_dark = theme::system_prefers_dark();
         let new_program_mode_enabled = loaded.new_program_mode_enabled;
-        let new_program_auto_block = loaded.new_program_auto_block;
+        let new_program_auto_block = false;
         let ip_ownership_enabled = loaded.ip_ownership_enabled;
         let ip_ownership_notice_shown = loaded.ip_ownership_notice_shown;
         let new_program_store =
@@ -735,6 +912,7 @@ impl WagApp {
             op_rx,
             path_cache: ProcessPathCache::new(),
             signature_cache: HashMap::new(),
+            company_cache: HashMap::new(),
             connections: Vec::new(),
             connections_error: None,
             connection_search: String::new(),
@@ -743,6 +921,7 @@ impl WagApp {
             hide_listening: true,
             hide_closed: true,
             summary_by_program: false,
+            connection_columns: ConnectionColumns::default(),
             sort_column: None,
             sort_ascending: true,
             summary_sort_column: None,
@@ -839,7 +1018,6 @@ impl WagApp {
             new_program_search: String::new(),
             new_program_only_new: false,
             new_program_confirm_clear: false,
-            new_program_temp_blocked: HashSet::new(),
             new_program_toast: None,
             toast_queue: VecDeque::new(),
             toast_throttle: ToastThrottle::new(),
@@ -919,7 +1097,7 @@ impl WagApp {
             first_request_dismissed: HashSet::new(),
             first_request_search: String::new(),
             first_request_busy: false,
-            first_request_confirm_reset: false,
+            first_request_window_prompt_id: None,
             profiles_tx,
             profiles_rx,
             profiles_view: None,
@@ -941,6 +1119,7 @@ impl WagApp {
             tray: TrayHandle::try_build(lang),
             allow_quit: false,
             hide_on_first_frame: start_hidden,
+            main_window_hidden: false,
         }
     }
 
@@ -977,6 +1156,7 @@ impl WagApp {
             self.scheduler.mark_finished(RefreshTask::Connections);
             self.path_cache = msg.cache;
             self.signature_cache = msg.signatures;
+            self.company_cache = msg.companies;
             self.last_scan_duration_ms = Some(msg.elapsed_ms);
             match msg.result {
                 Ok(connections) => {
@@ -1572,7 +1752,8 @@ impl WagApp {
     fn spawn_connections_scan(&mut self) {
         let tx = self.conn_tx.clone();
         let mut cache = std::mem::take(&mut self.path_cache);
-        let mut signatures = std::mem::take(&mut self.signature_cache);
+        let mut signatures = self.signature_cache.clone();
+        let mut companies = self.company_cache.clone();
         let spawned = std::thread::Builder::new()
             .name("ui-conn-scan".to_string())
             .spawn(move || {
@@ -1582,8 +1763,14 @@ impl WagApp {
                 if let Ok(connections) = &result {
                     for conn in connections {
                         let path = conn.process.path.as_str();
-                        if !path.is_empty() && !signatures.contains_key(path) {
+                        if path.is_empty() {
+                            continue;
+                        }
+                        if !signatures.contains_key(path) {
                             signatures.insert(path.to_string(), verify_authenticode(path));
+                        }
+                        if !companies.contains_key(path) {
+                            companies.insert(path.to_string(), corelib::file_company_name(path));
                         }
                     }
                 }
@@ -1592,6 +1779,7 @@ impl WagApp {
                     result,
                     cache,
                     signatures,
+                    companies,
                     elapsed_ms,
                 });
             })
@@ -2238,11 +2426,7 @@ impl WagApp {
                     ui.separator();
                     ui.label(status_uptime_text(payload.uptime_ms, self.lang));
                     ui.separator();
-                    ui.label(status_rule_counts_text(
-                        payload.block_rule_count,
-                        payload.allow_rule_count,
-                        self.lang,
-                    ));
+                    ui.label(status_rule_counts_text(payload.allow_rule_count, self.lang));
                     if payload.strict_mode_active {
                         ui.separator();
                         let text = if payload.strict_mode_lockdown_active {
@@ -2290,6 +2474,12 @@ impl WagApp {
                     );
                 }
             }
+            ui.separator();
+            ui.label(status_connections_text(
+                self.connections.len(),
+                self.last_scan_duration_ms,
+                self.lang,
+            ));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let refresh_label = self.t(Text::Refresh);
                 let auto_label = self.t(Text::AutoRefresh);
@@ -2376,7 +2566,6 @@ impl WagApp {
         self.new_program_confirm_clear = false;
         self.ids_confirm_clear = false;
         self.network_confirm_clear = false;
-        self.first_request_confirm_reset = false;
         if page == UiPage::NewPrograms
             && self.new_program_mode_enabled
             && self.connections.is_empty()
@@ -2392,7 +2581,6 @@ impl WagApp {
         match self.page {
             UiPage::Connections => self.connections_page(ui),
             UiPage::NewPrograms => self.new_programs_page(ui),
-            UiPage::Blocklist => self.blocklist_page(ui),
             UiPage::StrictWhitelist => self.whitelist_page(ui),
             UiPage::Logs => self.logs_page(ui),
             UiPage::Dns => self.dns_page(ui),
@@ -2412,31 +2600,13 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let rules = self.rules.clone();
         let signatures = self.signature_cache.clone();
+        let companies = self.company_cache.clone();
         let ip_ownership_enabled = self.ip_ownership_enabled;
         let ip_ownership = &self.ip_ownership;
+        let view_width = ui.available_width();
+        let cell_margin_x = ui.visuals().table.cell_margin.sum().x;
+
         ui.horizontal(|ui| {
-            ui.heading(lang.text(Text::NavConnections));
-            ui.separator();
-            ui.label(format!(
-                "{} {}",
-                lang.text(Text::ConnectionsCount),
-                self.connections.len()
-            ));
-            if let Some(elapsed_ms) = self.last_scan_duration_ms {
-                ui.separator();
-                ui.label(format!("{}: {elapsed_ms} ms", lang.text(Text::LastScan)));
-            }
-            if self.rules_error.is_some() {
-                ui.separator();
-                ui.colored_label(
-                    egui::Color32::from_rgb(0xd9, 0x3c, 0x3c),
-                    lang.pick("规则状态离线", "Rules offline"),
-                );
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(lang.text(Text::Search));
             ui.add(
                 egui::TextEdit::singleline(&mut self.connection_search)
                     .hint_text(lang.text(Text::SearchHint))
@@ -2458,6 +2628,16 @@ impl WagApp {
                 &mut self.summary_by_program,
                 lang.pick("按程序汇总", "Group by program"),
             );
+            let mut columns = self.connection_columns;
+            connection_columns_menu(ui, lang, self.summary_by_program, &mut columns);
+            self.connection_columns = columns;
+            if self.rules_error.is_some() {
+                ui.separator();
+                ui.colored_label(
+                    egui::Color32::from_rgb(0xd9, 0x3c, 0x3c),
+                    lang.pick("规则状态离线", "Rules offline"),
+                );
+            }
         });
         ui.add_space(6.0);
 
@@ -2494,7 +2674,11 @@ impl WagApp {
         let mut pending_raw_sort: Option<(SortColumn, bool)> = None;
         let mut pending_summary_sort: Option<(SummarySortColumn, bool)> = None;
 
-        if self.summary_by_program {
+        let summary_mode = self.summary_by_program;
+        let active_columns = active_connection_columns(summary_mode, self.connection_columns);
+        let column_widths = connection_column_widths(&active_columns, view_width, cell_margin_x);
+
+        if summary_mode {
             let mut summaries = summarize_connections(&filtered);
             sort_summaries(
                 &mut summaries,
@@ -2503,320 +2687,306 @@ impl WagApp {
                 |summary| summary_rule_sort_key(summary, &rules, lang),
                 |summary| summary_sign_sort_key(summary, &signatures, lang),
             );
-            // Path 列必须为非 resizable 的 remainder，才能随窗口宽度重新分配并铺满表格。
-            egui_extras::TableBuilder::new(ui)
-                .striped(true)
-                .resizable(true)
+            egui::ScrollArea::horizontal()
+                .id_salt("connections_summary_scroll")
                 .auto_shrink([false, false])
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(egui_extras::Column::initial(88.0).clip(true))
-                .column(egui_extras::Column::exact(40.0))
-                .column(egui_extras::Column::exact(80.0))
-                .column(egui_extras::Column::initial(84.0).clip(true))
-                .column(egui_extras::Column::initial(72.0).clip(true))
-                .column(egui_extras::Column::initial(56.0).clip(true))
-                .column(egui_extras::Column::exact(54.0))
-                .column(egui_extras::Column::remainder().clip(true).resizable(false))
-                .column(egui_extras::Column::exact(124.0))
-                .header(26.0, |mut header| {
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.text(Text::ColumnProcess),
-                            lang,
-                            SummarySortColumn::Process,
-                            summary_sort_column,
-                            summary_sort_ascending,
-                            &mut pending_summary_sort,
+                .show(ui, |ui| {
+                    let mut table = egui_extras::TableBuilder::new(ui)
+                        .id_salt("connections_summary_table")
+                        .striped(true)
+                        .resizable(true)
+                        .auto_shrink([false, false])
+                        .sense(egui::Sense::click())
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+                    for (_, width) in &column_widths {
+                        table = table.column(
+                            egui_extras::Column::initial(*width)
+                                .at_least(*width)
+                                .clip(true),
                         );
-                    });
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.text(Text::ColumnPid),
-                            lang,
-                            SummarySortColumn::Pid,
-                            summary_sort_column,
-                            summary_sort_ascending,
-                            &mut pending_summary_sort,
-                        );
-                    });
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.text(Text::ConnectionsCount),
-                            lang,
-                            SummarySortColumn::Connections,
-                            summary_sort_column,
-                            summary_sort_ascending,
-                            &mut pending_summary_sort,
-                        );
-                    });
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.text(Text::ColumnRemote),
-                            lang,
-                            SummarySortColumn::Remote,
-                            summary_sort_column,
-                            summary_sort_ascending,
-                            &mut pending_summary_sort,
-                        );
-                    });
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.text(Text::ColumnState),
-                            lang,
-                            SummarySortColumn::State,
-                            summary_sort_column,
-                            summary_sort_ascending,
-                            &mut pending_summary_sort,
-                        );
-                    });
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.pick("规则", "Rule"),
-                            lang,
-                            SummarySortColumn::Rule,
-                            summary_sort_column,
-                            summary_sort_ascending,
-                            &mut pending_summary_sort,
-                        );
-                    });
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.pick("签名", "Sign"),
-                            lang,
-                            SummarySortColumn::Sign,
-                            summary_sort_column,
-                            summary_sort_ascending,
-                            &mut pending_summary_sort,
-                        );
-                    });
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.text(Text::ColumnPath),
-                            lang,
-                            SummarySortColumn::Path,
-                            summary_sort_column,
-                            summary_sort_ascending,
-                            &mut pending_summary_sort,
-                        );
-                    });
-                    header.col(|ui| {
-                        ui.strong(lang.pick("操作", "Actions"));
-                    });
-                })
-                .body(|body| {
-                    body.rows(22.0, summaries.len(), |mut row| {
-                        let summary = &summaries[row.index()];
-                        let state = rule_state_for(&summary.path, &rules);
-                        row.col(|ui| {
-                            ui.label(&summary.process_name);
-                        });
-                        row.col(|ui| {
-                            ui.monospace(summary.pid_text());
-                        });
-                        row.col(|ui| {
-                            ui.monospace(summary.connection_count.to_string());
-                        });
-                        row.col(|ui| {
-                            let text = summary.remote_endpoints.join(", ");
-                            ui.label(if text.is_empty() {
-                                "—"
-                            } else {
-                                text.as_str()
+                    }
+                    table
+                        .header(26.0, |mut header| {
+                            for (column, _) in &column_widths {
+                                header.col(|ui| match column {
+                                    ConnectionColumn::Process => sortable_header(
+                                        ui,
+                                        lang.text(Text::ColumnProcess),
+                                        lang,
+                                        SummarySortColumn::Process,
+                                        summary_sort_column,
+                                        summary_sort_ascending,
+                                        &mut pending_summary_sort,
+                                    ),
+                                    ConnectionColumn::Pid => sortable_header(
+                                        ui,
+                                        lang.text(Text::ColumnPid),
+                                        lang,
+                                        SummarySortColumn::Pid,
+                                        summary_sort_column,
+                                        summary_sort_ascending,
+                                        &mut pending_summary_sort,
+                                    ),
+                                    ConnectionColumn::Connections => sortable_header(
+                                        ui,
+                                        lang.text(Text::ConnectionsCount),
+                                        lang,
+                                        SummarySortColumn::Connections,
+                                        summary_sort_column,
+                                        summary_sort_ascending,
+                                        &mut pending_summary_sort,
+                                    ),
+                                    ConnectionColumn::Remote => sortable_header(
+                                        ui,
+                                        lang.text(Text::ColumnRemote),
+                                        lang,
+                                        SummarySortColumn::Remote,
+                                        summary_sort_column,
+                                        summary_sort_ascending,
+                                        &mut pending_summary_sort,
+                                    ),
+                                    ConnectionColumn::State => sortable_header(
+                                        ui,
+                                        lang.text(Text::ColumnState),
+                                        lang,
+                                        SummarySortColumn::State,
+                                        summary_sort_column,
+                                        summary_sort_ascending,
+                                        &mut pending_summary_sort,
+                                    ),
+                                    ConnectionColumn::Sign => sortable_header(
+                                        ui,
+                                        lang.pick("签名", "Sign"),
+                                        lang,
+                                        SummarySortColumn::Sign,
+                                        summary_sort_column,
+                                        summary_sort_ascending,
+                                        &mut pending_summary_sort,
+                                    ),
+                                    ConnectionColumn::Path => sortable_header(
+                                        ui,
+                                        lang.text(Text::ColumnPath),
+                                        lang,
+                                        SummarySortColumn::Path,
+                                        summary_sort_column,
+                                        summary_sort_ascending,
+                                        &mut pending_summary_sort,
+                                    ),
+                                    ConnectionColumn::Local => {}
+                                });
+                            }
+                        })
+                        .body(|body| {
+                            body.rows(22.0, summaries.len(), |mut row| {
+                                let summary = &summaries[row.index()];
+                                for (column, _) in &column_widths {
+                                    match column {
+                                        ConnectionColumn::Process => row.col(|ui| {
+                                            let response = ui.label(&summary.process_name);
+                                            if let Some(company) =
+                                                company_tooltip(&summary.path, &companies)
+                                            {
+                                                response.on_hover_text(company);
+                                            }
+                                        }),
+                                        ConnectionColumn::Pid => row.col(|ui| {
+                                            ui.monospace(summary.pid_text());
+                                        }),
+                                        ConnectionColumn::Connections => row.col(|ui| {
+                                            ui.monospace(summary.connection_count.to_string());
+                                        }),
+                                        ConnectionColumn::Remote => row.col(|ui| {
+                                            let text = summary.remote_endpoints.join(", ");
+                                            ui.label(if text.is_empty() {
+                                                "—"
+                                            } else {
+                                                text.as_str()
+                                            });
+                                        }),
+                                        ConnectionColumn::State => row.col(|ui| {
+                                            ui.label(summary.state_text());
+                                        }),
+                                        ConnectionColumn::Sign => row.col(|ui| {
+                                            ui.label(signature_cell_text(
+                                                &signatures,
+                                                &summary.path,
+                                                lang,
+                                            ));
+                                        }),
+                                        ConnectionColumn::Path => row.col(|ui| {
+                                            let path = if summary.path.is_empty() {
+                                                "—"
+                                            } else {
+                                                summary.path.as_str()
+                                            };
+                                            ui.label(path).on_hover_text(path);
+                                        }),
+                                        ConnectionColumn::Local => row.col(|_ui| {}),
+                                    };
+                                }
+                                let response = row.response();
+                                connection_row_context_menu(
+                                    &response,
+                                    &summary.path,
+                                    summary_context_target_ip(summary).as_deref(),
+                                    lang,
+                                    &mut pending,
+                                );
                             });
                         });
-                        row.col(|ui| {
-                            ui.label(summary.state_text());
-                        });
-                        row.col(|ui| {
-                            ui.label(rule_state_label(state, lang));
-                        });
-                        row.col(|ui| {
-                            let status = signatures
-                                .get(&summary.path)
-                                .copied()
-                                .unwrap_or(SignatureStatus::Error(-1));
-                            ui.label(signature_label(status, lang));
-                        });
-                        row.col(|ui| {
-                            let path = if summary.path.is_empty() {
-                                "—"
-                            } else {
-                                summary.path.as_str()
-                            };
-                            ui.label(path).on_hover_text(path);
-                        });
-                        row.col(|ui| {
-                            connection_action_button_only(
-                                ui,
-                                &summary.path,
-                                state,
-                                lang,
-                                &mut pending,
-                            );
-                        });
-                    });
                 });
         } else {
-            // Path 列必须为非 resizable 的 remainder，才能随窗口宽度重新分配并铺满表格。
-            egui_extras::TableBuilder::new(ui)
-                .striped(true)
-                .resizable(true)
+            egui::ScrollArea::horizontal()
+                .id_salt("connections_raw_scroll")
                 .auto_shrink([false, false])
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(egui_extras::Column::initial(88.0).clip(true))
-                .column(egui_extras::Column::exact(42.0))
-                .column(egui_extras::Column::initial(92.0).clip(true))
-                .column(egui_extras::Column::initial(92.0).clip(true))
-                .column(egui_extras::Column::initial(66.0).clip(true))
-                .column(egui_extras::Column::exact(56.0))
-                .column(egui_extras::Column::exact(54.0))
-                .column(egui_extras::Column::remainder().clip(true).resizable(false))
-                .column(egui_extras::Column::exact(124.0))
-                .header(26.0, |mut header| {
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.text(Text::ColumnProcess),
-                            lang,
-                            SortColumn::Process,
-                            raw_sort_column,
-                            raw_sort_ascending,
-                            &mut pending_raw_sort,
+                .show(ui, |ui| {
+                    let mut table = egui_extras::TableBuilder::new(ui)
+                        .id_salt("connections_raw_table")
+                        .striped(true)
+                        .resizable(true)
+                        .auto_shrink([false, false])
+                        .sense(egui::Sense::click())
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+                    for (_, width) in &column_widths {
+                        table = table.column(
+                            egui_extras::Column::initial(*width)
+                                .at_least(*width)
+                                .clip(true),
                         );
-                    });
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.text(Text::ColumnPid),
-                            lang,
-                            SortColumn::Pid,
-                            raw_sort_column,
-                            raw_sort_ascending,
-                            &mut pending_raw_sort,
-                        );
-                    });
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.text(Text::ColumnLocal),
-                            lang,
-                            SortColumn::Local,
-                            raw_sort_column,
-                            raw_sort_ascending,
-                            &mut pending_raw_sort,
-                        );
-                    });
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.text(Text::ColumnRemote),
-                            lang,
-                            SortColumn::Remote,
-                            raw_sort_column,
-                            raw_sort_ascending,
-                            &mut pending_raw_sort,
-                        );
-                    });
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.text(Text::ColumnState),
-                            lang,
-                            SortColumn::State,
-                            raw_sort_column,
-                            raw_sort_ascending,
-                            &mut pending_raw_sort,
-                        );
-                    });
-                    header.col(|ui| {
-                        ui.strong(lang.pick("规则", "Rule"));
-                    });
-                    header.col(|ui| {
-                        ui.strong(lang.pick("签名", "Sign"));
-                    });
-                    header.col(|ui| {
-                        sortable_header(
-                            ui,
-                            lang.text(Text::ColumnPath),
-                            lang,
-                            SortColumn::Path,
-                            raw_sort_column,
-                            raw_sort_ascending,
-                            &mut pending_raw_sort,
-                        );
-                    });
-                    header.col(|ui| {
-                        ui.strong(lang.pick("操作", "Actions"));
-                    });
-                })
-                .body(|body| {
-                    body.rows(22.0, filtered.len(), |mut row| {
-                        let conn = filtered[row.index()];
-                        let state = rule_state_for(&conn.process.path, &rules);
-                        row.col(|ui| {
-                            let process_name = if conn.process.process_name.is_empty() {
-                                lang.text(Text::UnknownProcess)
-                            } else {
-                                conn.process.process_name.as_str()
-                            };
-                            let hover = if conn.process.path.is_empty() {
-                                "-"
-                            } else {
-                                conn.process.path.as_str()
-                            };
-                            ui.label(process_name).on_hover_text(hover);
-                        });
-                        row.col(|ui| {
-                            ui.monospace(conn.pid.to_string());
-                        });
-                        row.col(|ui| {
-                            ui.monospace(conn.local.to_string());
-                        });
-                        row.col(|ui| {
-                            let remote = conn.remote.to_string();
-                            let response = ui.monospace(&remote);
-                            if let Some(tip) = ownership_tooltip(
-                                lang,
-                                ip_ownership_enabled,
-                                ip_ownership,
-                                &conn.remote.ip().to_string(),
-                            ) {
-                                response.on_hover_text(tip);
+                    }
+                    table
+                        .header(26.0, |mut header| {
+                            for (column, _) in &column_widths {
+                                header.col(|ui| match column {
+                                    ConnectionColumn::Process => sortable_header(
+                                        ui,
+                                        lang.text(Text::ColumnProcess),
+                                        lang,
+                                        SortColumn::Process,
+                                        raw_sort_column,
+                                        raw_sort_ascending,
+                                        &mut pending_raw_sort,
+                                    ),
+                                    ConnectionColumn::Pid => sortable_header(
+                                        ui,
+                                        lang.text(Text::ColumnPid),
+                                        lang,
+                                        SortColumn::Pid,
+                                        raw_sort_column,
+                                        raw_sort_ascending,
+                                        &mut pending_raw_sort,
+                                    ),
+                                    ConnectionColumn::Local => sortable_header(
+                                        ui,
+                                        lang.text(Text::ColumnLocal),
+                                        lang,
+                                        SortColumn::Local,
+                                        raw_sort_column,
+                                        raw_sort_ascending,
+                                        &mut pending_raw_sort,
+                                    ),
+                                    ConnectionColumn::Remote => sortable_header(
+                                        ui,
+                                        lang.text(Text::ColumnRemote),
+                                        lang,
+                                        SortColumn::Remote,
+                                        raw_sort_column,
+                                        raw_sort_ascending,
+                                        &mut pending_raw_sort,
+                                    ),
+                                    ConnectionColumn::State => sortable_header(
+                                        ui,
+                                        lang.text(Text::ColumnState),
+                                        lang,
+                                        SortColumn::State,
+                                        raw_sort_column,
+                                        raw_sort_ascending,
+                                        &mut pending_raw_sort,
+                                    ),
+                                    ConnectionColumn::Sign => {
+                                        ui.strong(lang.pick("签名", "Sign"));
+                                    }
+                                    ConnectionColumn::Path => sortable_header(
+                                        ui,
+                                        lang.text(Text::ColumnPath),
+                                        lang,
+                                        SortColumn::Path,
+                                        raw_sort_column,
+                                        raw_sort_ascending,
+                                        &mut pending_raw_sort,
+                                    ),
+                                    ConnectionColumn::Connections => {}
+                                });
                             }
+                        })
+                        .body(|body| {
+                            body.rows(22.0, filtered.len(), |mut row| {
+                                let conn = filtered[row.index()];
+                                for (column, _) in &column_widths {
+                                    match column {
+                                        ConnectionColumn::Process => row.col(|ui| {
+                                            let process_name =
+                                                if conn.process.process_name.is_empty() {
+                                                    lang.text(Text::UnknownProcess)
+                                                } else {
+                                                    conn.process.process_name.as_str()
+                                                };
+                                            let response = ui.label(process_name);
+                                            if let Some(company) =
+                                                company_tooltip(&conn.process.path, &companies)
+                                            {
+                                                response.on_hover_text(company);
+                                            }
+                                        }),
+                                        ConnectionColumn::Pid => row.col(|ui| {
+                                            ui.monospace(conn.pid.to_string());
+                                        }),
+                                        ConnectionColumn::Local => row.col(|ui| {
+                                            ui.monospace(conn.local.to_string());
+                                        }),
+                                        ConnectionColumn::Remote => row.col(|ui| {
+                                            let remote = conn.remote.to_string();
+                                            let response = ui.monospace(&remote);
+                                            if let Some(tip) = ownership_tooltip(
+                                                lang,
+                                                ip_ownership_enabled,
+                                                ip_ownership,
+                                                &conn.remote.ip().to_string(),
+                                            ) {
+                                                response.on_hover_text(tip);
+                                            }
+                                        }),
+                                        ConnectionColumn::State => row.col(|ui| {
+                                            ui.label(tcp_state_label(conn.state, lang));
+                                        }),
+                                        ConnectionColumn::Sign => row.col(|ui| {
+                                            ui.label(signature_cell_text(
+                                                &signatures,
+                                                &conn.process.path,
+                                                lang,
+                                            ));
+                                        }),
+                                        ConnectionColumn::Path => row.col(|ui| {
+                                            let path = if conn.process.path.is_empty() {
+                                                "-"
+                                            } else {
+                                                conn.process.path.as_str()
+                                            };
+                                            ui.label(path).on_hover_text(path);
+                                        }),
+                                        ConnectionColumn::Connections => row.col(|_ui| {}),
+                                    };
+                                }
+                                let response = row.response();
+                                connection_row_context_menu(
+                                    &response,
+                                    &conn.process.path,
+                                    blockable_target_ip(conn.remote.ip()).as_deref(),
+                                    lang,
+                                    &mut pending,
+                                );
+                            });
                         });
-                        row.col(|ui| {
-                            ui.label(conn.state.as_str());
-                        });
-                        row.col(|ui| {
-                            ui.label(rule_state_label(state, lang));
-                        });
-                        row.col(|ui| {
-                            let status = signatures
-                                .get(&conn.process.path)
-                                .copied()
-                                .unwrap_or(SignatureStatus::Error(-1));
-                            ui.label(signature_label(status, lang));
-                        });
-                        row.col(|ui| {
-                            let path = if conn.process.path.is_empty() {
-                                "-"
-                            } else {
-                                conn.process.path.as_str()
-                            };
-                            ui.label(path).on_hover_text(path);
-                        });
-                        row.col(|ui| {
-                            connection_actions(ui, &conn.process.path, state, lang, &mut pending);
-                        });
-                    });
                 });
         }
         if let Some((column, ascending)) = pending_summary_sort {
@@ -3095,136 +3265,106 @@ impl WagApp {
         let _ = pending;
     }
 
-    fn blocklist_page(&mut self, ui: &mut egui::Ui) {
+    fn firewall_controls(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
-        let mut pending: Vec<PendingAction> = Vec::new();
-        let all_rules = self.rules.clone();
-        let block_rules: Vec<RuleDto> = all_rules
-            .iter()
-            .filter(|r| r.action == "block")
-            .cloned()
-            .collect();
-        let groups = collect_groups(&block_rules);
-
-        ui.horizontal(|ui| {
-            ui.heading(lang.text(Text::NavBlocklist));
-            ui.separator();
-            ui.label(format!(
-                "{} {}",
-                lang.pick("黑名单共", "Blocklist"),
-                block_rules.len()
-            ));
-            if let Some(err) = &self.rules_error {
-                ui.separator();
-                ui.colored_label(egui::Color32::from_rgb(0xd9, 0x3c, 0x3c), err);
-            }
-        });
-        ui.label(lang.pick(
-            "被阻止的程序不会出现在联网连接页，可随时在此解除。",
-            "Blocked programs disappear from Connections; unblock them here anytime.",
-        ));
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let mut filter = self.rule_group_filter.clone();
-            let selected_text = group_filter_label(&filter, lang);
-            egui::ComboBox::from_id_salt("block_group_filter")
-                .selected_text(selected_text)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut filter,
-                        GROUP_ALL.to_string(),
-                        lang.pick("全部分组", "All groups"),
-                    );
-                    ui.selectable_value(
-                        &mut filter,
-                        GROUP_UNGROUPED.to_string(),
-                        lang.pick("未分组", "Ungrouped"),
-                    );
-                    for group in &groups {
-                        ui.selectable_value(&mut filter, group.clone(), group);
-                    }
-                });
-            self.rule_group_filter = filter;
-
-            let filtered: Vec<RuleDto> = block_rules
-                .iter()
-                .filter(|r| group_matches(&r.group, &self.rule_group_filter))
-                .cloned()
-                .collect();
-            if !self.rule_group_filter.is_empty()
-                && self.rule_group_filter != GROUP_UNGROUPED
-                && ui
-                    .button(lang.pick("删除本组规则", "Delete group rules"))
-                    .clicked()
-            {
-                let group = self.rule_group_filter.clone();
-                pending.push(PendingAction {
-                    command: RULES_DELETE_FOR_GROUP,
-                    params: json!({"value": group, "action": "block"}),
-                    label: format!("{} {group}", lang.pick("删除分组规则", "Delete group")),
-                });
-            }
-            let _ = filtered;
+        let view = self.first_request_view.clone();
+        let busy = self.first_request_busy;
+        let current_enabled = view.as_ref().map(|view| view.enabled).unwrap_or(true);
+        let current_allow_lan = view.as_ref().map(|view| view.allow_lan).unwrap_or(false);
+        let mut enabled = current_enabled;
+        let mut allow_lan = current_allow_lan;
+        let mut update: Option<(Value, String)> = None;
+        ui.horizontal_wrapped(|ui| {
             if ui
-                .button(lang.pick("清空黑名单…", "Clear blocklist…"))
-                .clicked()
-            {
-                self.confirm_clear = Some("block");
-            }
-            ui.separator();
-            let _ = filtered;
-        });
-
-        if self.confirm_clear == Some("block") {
-            ui.horizontal(|ui| {
-                ui.colored_label(
-                    egui::Color32::from_rgb(0xd9, 0x3c, 0x3c),
-                    lang.pick(
-                        "确认清空全部阻止规则（程序与 IP）？此操作会立即恢复这些程序联网。",
-                        "Clear all block rules (program and IP)? Blocked programs will regain network.",
+                .add_enabled(
+                    !busy,
+                    egui::Checkbox::new(
+                        &mut enabled,
+                        lang.pick(
+                            "启用防火墙（白名单模式）",
+                            "Enable firewall (whitelist mode)",
+                        ),
                     ),
-                );
-                if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
-                    pending.push(PendingAction {
-                        command: RULES_CLEAR_BLOCKLIST,
-                        params: Value::Null,
-                        label: lang.pick("清空黑名单", "Clear blocklist").to_string(),
-                    });
-                    self.confirm_clear = None;
-                }
-                if ui.button(lang.pick("取消", "Cancel")).clicked() {
-                    self.confirm_clear = None;
-                }
-            });
+                )
+                .changed()
+            {
+                update = Some((
+                    json!({"enabled": enabled}),
+                    lang.pick("切换防火墙开关", "Toggle firewall").to_string(),
+                ));
+            }
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Checkbox::new(
+                        &mut allow_lan,
+                        lang.pick("允许局域网流量", "Allow LAN traffic"),
+                    ),
+                )
+                .changed()
+            {
+                update = Some((
+                    json!({"allowLan": allow_lan}),
+                    lang.pick("更新局域网流量设置", "Update LAN traffic policy")
+                        .to_string(),
+                ));
+            }
+        });
+        if let Some((params, label)) = update {
+            self.spawn_first_request_op(CONFIGURE_FIRST_REQUEST_PROMPTS, params, label, None);
         }
-
-        ui.add_space(4.0);
-        self.rule_add_form(ui, "block", lang, &mut pending);
-        ui.add_space(4.0);
-        self.rule_io_row(ui, "block", lang, &mut pending);
-        ui.add_space(6.0);
-        let filtered: Vec<RuleDto> = block_rules
-            .iter()
-            .filter(|r| group_matches(&r.group, &self.rule_group_filter))
-            .cloned()
-            .collect();
-        self.rule_list_table(ui, "block", lang, &filtered, &mut pending);
-        self.flush_actions(pending);
+        if let Some(view) = &view {
+            ui.horizontal_wrapped(|ui| {
+                if view.enabled {
+                    if view.active {
+                        ui.colored_label(
+                            TRAFFIC_OK_COLOR,
+                            lang.pick(
+                                "防火墙已开启，白名单生效",
+                                "Firewall on; whitelist enforced",
+                            ),
+                        );
+                    } else {
+                        ui.colored_label(
+                            TRAFFIC_CAUTION_COLOR,
+                            lang.pick("防火墙已开启但未激活", "Firewall on but inactive"),
+                        );
+                    }
+                } else {
+                    ui.colored_label(
+                        TRAFFIC_OK_COLOR,
+                        lang.pick(
+                            "防火墙已关闭，白名单不生效",
+                            "Firewall off; whitelist inactive",
+                        ),
+                    );
+                }
+                ui.separator();
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("局域网放行", "LAN allowed"),
+                    view.allow_lan
+                ));
+            });
+            if let Some(err) = view
+                .last_error
+                .as_deref()
+                .map(str::trim)
+                .filter(|err| !err.is_empty())
+            {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
+                );
+            }
+        } else {
+            ui.label(lang.pick("正在查询防火墙状态…", "Loading firewall status…"));
+        }
     }
 
     fn whitelist_page(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         let mut pending: Vec<PendingAction> = Vec::new();
-        let (online, strict_active, permitted, lockdown_active, remaining) = match &self.service {
-            ServiceState::Online(payload) => (
-                true,
-                payload.strict_mode_active,
-                payload.strict_mode_permitted_count,
-                payload.strict_mode_lockdown_active,
-                payload.strict_mode_lockdown_remaining_seconds,
-            ),
-            _ => (false, false, 0, false, 0),
-        };
         let all_rules = self.rules.clone();
         let allow_rules: Vec<RuleDto> = all_rules
             .iter()
@@ -3234,124 +3374,22 @@ impl WagApp {
         let groups = collect_groups(&allow_rules);
 
         ui.horizontal(|ui| {
-            ui.heading(lang.text(Text::NavStrictWhitelist));
-            ui.separator();
             ui.label(format!(
                 "{} {}",
                 lang.pick("白名单", "Whitelist"),
                 allow_rules.len()
             ));
-            if online {
-                let (text, color) = if strict_active {
-                    if lockdown_active {
-                        (
-                            format!(
-                                "{}({})",
-                                lang.pick("临时锁网进行中", "Lockdown active"),
-                                format_seconds(remaining)
-                            ),
-                            egui::Color32::from_rgb(0xd9, 0x7a, 0x1f),
-                        )
-                    } else {
-                        (
-                            format!(
-                                "{}（{}）",
-                                lang.pick("严格模式生效中", "Strict mode active"),
-                                permitted
-                            ),
-                            egui::Color32::from_rgb(0xd9, 0x3c, 0x3c),
-                        )
-                    }
-                } else {
-                    (
-                        lang.pick("严格模式未开启", "Strict mode off").to_string(),
-                        egui::Color32::from_rgb(0x2e, 0xa0, 0x43),
-                    )
-                };
+            if let Some(err) = &self.rules_error {
                 ui.separator();
-                ui.colored_label(color, text);
-            } else {
-                ui.separator();
-                ui.colored_label(
-                    egui::Color32::from_rgb(0xd9, 0x3c, 0x3c),
-                    lang.pick("服务离线，规则只读", "Service offline, read-only"),
-                );
+                ui.colored_label(egui::Color32::from_rgb(0xd9, 0x3c, 0x3c), err);
             }
         });
-        ui.label(
-            lang.pick(
-                "严格模式开启后只放行白名单程序、本程序与系统必需程序；关闭或服务停止后网络立即恢复。",
-                "Strict mode only permits whitelisted, self and essential system programs; stopping it or the service restores network immediately.",
-            ),
-        );
+        ui.label(lang.pick(
+            "防火墙开启后默认拦截全部出站流量，仅放行白名单程序、内置系统进程与已允许的目标；被拦截的软件会弹窗申请联网权限。关闭防火墙后白名单不再生效。",
+            "With the firewall enabled, all outbound traffic is blocked by default; only whitelisted programs, built-in system processes and explicitly allowed targets are permitted. Blocked programs prompt for network access. Turning the firewall off disables the whitelist.",
+        ));
         ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    online && !strict_active,
-                    egui::Button::new(lang.pick("开启严格模式", "Enable strict mode")),
-                )
-                .clicked()
-            {
-                pending.push(PendingAction {
-                    command: STRICT_ENABLE,
-                    params: Value::Null,
-                    label: lang.pick("开启严格模式", "Enable strict mode").to_string(),
-                });
-            }
-            if ui
-                .add_enabled(
-                    online && strict_active,
-                    egui::Button::new(lang.pick("关闭严格模式", "Disable strict mode")),
-                )
-                .clicked()
-            {
-                pending.push(PendingAction {
-                    command: STRICT_DISABLE,
-                    params: Value::Null,
-                    label: lang.pick("关闭严格模式", "Disable strict mode").to_string(),
-                });
-            }
-            if ui
-                .add_enabled(
-                    online && strict_active,
-                    egui::Button::new(lang.pick("刷新白名单会话", "Refresh session")),
-                )
-                .clicked()
-            {
-                pending.push(PendingAction {
-                    command: STRICT_REFRESH,
-                    params: Value::Null,
-                    label: lang.pick("刷新严格模式", "Refresh strict mode").to_string(),
-                });
-            }
-            if ui
-                .add_enabled(
-                    online && !strict_active,
-                    egui::Button::new(lang.pick("临时锁网 30 分钟", "Lockdown 30 min")),
-                )
-                .clicked()
-            {
-                pending.push(PendingAction {
-                    command: STRICT_LOCKDOWN,
-                    params: json!({"lockdownSeconds": 1800}),
-                    label: lang.pick("临时锁网 30 分钟", "Lockdown 30 min").to_string(),
-                });
-            }
-            if ui
-                .add_enabled(
-                    online && !strict_active,
-                    egui::Button::new(lang.pick("临时锁网 2 小时", "Lockdown 2 hours")),
-                )
-                .clicked()
-            {
-                pending.push(PendingAction {
-                    command: STRICT_LOCKDOWN,
-                    params: json!({"lockdownSeconds": 7200}),
-                    label: lang.pick("临时锁网 2 小时", "Lockdown 2 hours").to_string(),
-                });
-            }
-        });
+        self.firewall_controls(ui);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let mut filter = self.rule_group_filter.clone();
@@ -3399,8 +3437,8 @@ impl WagApp {
                 ui.colored_label(
                     egui::Color32::from_rgb(0xd9, 0x3c, 0x3c),
                     lang.pick(
-                        "确认清空全部白名单规则？严格模式生效时这些程序会立即断网。",
-                        "Clear all whitelist rules? Strict mode will immediately block these programs.",
+                        "确认清空全部白名单规则？防火墙生效时这些程序会立即断网。",
+                        "Clear all whitelist rules? With the firewall on these programs will lose network immediately.",
                     ),
                 );
                 if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
@@ -3428,10 +3466,7 @@ impl WagApp {
             .collect();
         self.rule_list_table(ui, "allow", lang, &filtered, &mut pending);
         if ui
-            .button(lang.pick(
-                "清空全部规则（黑名单+白名单）…",
-                "Clear all rules (block + allow)…",
-            ))
+            .button(lang.pick("清空全部规则…", "Clear all rules…"))
             .clicked()
         {
             self.confirm_clear = Some("all");
@@ -3473,8 +3508,6 @@ impl WagApp {
         let now_for_refresh = self.now_ms();
 
         ui.horizontal_wrapped(|ui| {
-            ui.heading(lang.pick("新程序联网提醒", "New Program Alerts"));
-            ui.separator();
             ui.label(format!(
                 "{} {}",
                 lang.pick("记录数", "Records"),
@@ -3510,20 +3543,12 @@ impl WagApp {
         ui.separator();
 
         let mut mode = self.new_program_mode_enabled;
-        let mut auto_block = self.new_program_auto_block;
         let mut mode_changed = false;
-        let mut auto_changed = false;
         ui.horizontal(|ui| {
             mode_changed = ui
                 .checkbox(
                     &mut mode,
                     lang.pick("启用新程序联网提醒", "Enable new program alerts"),
-                )
-                .changed();
-            auto_changed = ui
-                .checkbox(
-                    &mut auto_block,
-                    lang.pick("自动阻止新程序", "Auto-block new programs"),
                 )
                 .changed();
         });
@@ -3556,20 +3581,10 @@ impl WagApp {
                 self.pending_auto_blocks.clear();
             }
         }
-        if auto_changed {
-            self.new_program_auto_block = auto_block;
-            self.save_settings();
-            if !auto_block {
-                self.pending_auto_blocks.clear();
-            }
-        }
-        ui.colored_label(
-            TRAFFIC_WARN_COLOR,
-            lang.pick(
-                "自动阻止默认关闭。开启后，新发现联网的程序会立即经提权通道发送临时封禁命令（guard.new-program.block），可能弹出 UAC 授权窗口；受保护的系统进程或非管理员身份会被服务拒绝。",
-                "Auto-block is off by default. When enabled, newly seen programs are immediately blocked through the elevated command path (guard.new-program.block), which may show a UAC prompt; protected system processes or non-admin callers are rejected by the service.",
-            ),
-        );
+        ui.label(lang.pick(
+            "新程序联网由白名单防火墙默认拦截并弹窗申请权限；此处仅记录发现的程序，不会创建黑名单规则。",
+            "New program connections are blocked by the whitelist firewall and prompt for permission; this page only records discovered programs and creates no blocklist rules.",
+        ));
         ui.label(lang.pick(
             "仅在本机保存程序路径、进程名与首次/最近联网时间，不记录 IP、域名、端口或命令行。",
             "Only program paths, process names and first/last seen times are stored locally; no IPs, domains, ports or command lines are recorded.",
@@ -3672,7 +3687,6 @@ impl WagApp {
                 "No programs match the current filter.",
             ));
         } else {
-            let mut temp_blocked = std::mem::take(&mut self.new_program_temp_blocked);
             let mut mark_known_paths: Vec<String> = Vec::new();
             let mut delete_paths: Vec<String> = Vec::new();
             egui_extras::TableBuilder::new(ui)
@@ -3738,29 +3752,6 @@ impl WagApp {
                         });
                         row.col(|ui| {
                             ui.horizontal(|ui| {
-                                let blocked = temp_blocked.contains(&record.path);
-                                let block_label = if blocked {
-                                    lang.pick("释放阻止", "Unblock")
-                                } else {
-                                    lang.pick("阻止", "Block")
-                                };
-                                if ui.small_button(block_label).clicked() {
-                                    let command = if blocked {
-                                        GUARD_NEW_PROGRAM_RELEASE
-                                    } else {
-                                        GUARD_NEW_PROGRAM_BLOCK
-                                    };
-                                    pending.push(PendingAction {
-                                        command,
-                                        params: json!({ "value": record.path }),
-                                        label: format!("{block_label} {}", record.path),
-                                    });
-                                    if blocked {
-                                        temp_blocked.remove(&record.path);
-                                    } else {
-                                        temp_blocked.insert(record.path.clone());
-                                    }
-                                }
                                 let rule_state = rule_state_for(&record.path, &rules);
                                 let allow_label = if rule_state == RuleState::Allowed {
                                     lang.pick("移出白名单", "Unwhitelist")
@@ -3793,7 +3784,6 @@ impl WagApp {
                         });
                     });
                 });
-            self.new_program_temp_blocked = temp_blocked;
             let mut changed = false;
             for path in mark_known_paths {
                 changed |= self.new_program_store.mark_known(&path);
@@ -3810,7 +3800,6 @@ impl WagApp {
 
     fn health_page(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
-        ui.heading(lang.text(Text::NavHealth));
         ui.add_space(4.0);
         let mut manual_refresh = false;
         ui.horizontal_wrapped(|ui| {
@@ -4026,8 +4015,6 @@ impl WagApp {
         let lang = self.lang;
         let mut manual_refresh = false;
         ui.horizontal_wrapped(|ui| {
-            ui.heading(lang.text(Text::NavProfiles));
-            ui.separator();
             ui.label(lang.pick("搜索程序/路径/域名", "Search program/path/domain"));
             ui.add(egui::TextEdit::singleline(&mut self.profiles_search).desired_width(240.0));
             if ui.button(lang.text(Text::Refresh)).clicked() {
@@ -4176,8 +4163,6 @@ impl WagApp {
         let lang = self.lang;
         let mut switch_tab: Option<ProtectionTab> = None;
         ui.horizontal(|ui| {
-            ui.heading(lang.text(Text::NavProtection));
-            ui.separator();
             for tab in ProtectionTab::ALL {
                 if ui
                     .selectable_label(self.protection_tab == tab, tab.label(lang))
@@ -4462,7 +4447,7 @@ impl WagApp {
             if self.scheduler.is_in_flight(RefreshTask::AntiScan) {
                 ui.label(lang.pick("刷新中…", "Refreshing…"));
             } else {
-                ui.label(lang.pick("自动刷新（1.5 秒）", "Auto refresh (1.5s)"));
+                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
             }
             if ui.button(lang.text(Text::Refresh)).clicked() {
                 manual_refresh = true;
@@ -4890,7 +4875,7 @@ impl WagApp {
             if self.scheduler.is_in_flight(RefreshTask::Lan) {
                 ui.label(lang.pick("刷新中…", "Refreshing…"));
             } else {
-                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
             }
             if ui.button(lang.text(Text::Refresh)).clicked() {
                 manual_refresh = true;
@@ -5522,7 +5507,7 @@ impl WagApp {
             if self.scheduler.is_in_flight(RefreshTask::Lan) {
                 ui.label(lang.pick("刷新中…", "Refreshing…"));
             } else {
-                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
             }
             if ui.button(lang.text(Text::Refresh)).clicked() {
                 manual_refresh = true;
@@ -5676,7 +5661,7 @@ impl WagApp {
             if self.scheduler.is_in_flight(RefreshTask::Lan) {
                 ui.label(lang.pick("刷新中…", "Refreshing…"));
             } else {
-                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
             }
             if ui.button(lang.text(Text::Refresh)).clicked() {
                 manual_refresh = true;
@@ -5920,7 +5905,7 @@ impl WagApp {
             if self.scheduler.is_in_flight(RefreshTask::Lan) {
                 ui.label(lang.pick("刷新中…", "Refreshing…"));
             } else {
-                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
             }
             if ui.button(lang.text(Text::Refresh)).clicked() {
                 manual_refresh = true;
@@ -6020,8 +6005,6 @@ impl WagApp {
         let mut requery = false;
 
         ui.horizontal(|ui| {
-            ui.heading(lang.text(Text::NavLogs));
-            ui.separator();
             let total = view.as_ref().map_or(0, |v| v.total);
             ui.label(format!("{} {}", lang.pick("总条数", "Total"), total));
             if let Some(v) = &view {
@@ -6273,8 +6256,6 @@ impl WagApp {
         let mut requery = false;
 
         ui.horizontal(|ui| {
-            ui.heading(lang.text(Text::NavDns));
-            ui.separator();
             let total = view.as_ref().map_or(0, |v| v.total);
             ui.label(format!("{} {}", lang.pick("总条数", "Total"), total));
             if let Some(v) = &view {
@@ -6491,12 +6472,10 @@ impl WagApp {
         let mut manual_refresh = false;
 
         ui.horizontal(|ui| {
-            ui.heading(lang.text(Text::NavTraffic));
-            ui.separator();
             if self.scheduler.is_in_flight(RefreshTask::Traffic) {
                 ui.label(lang.pick("刷新中…", "Refreshing…"));
             } else if self.scheduler.auto_refresh() {
-                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
             } else {
                 ui.label(lang.pick("自动刷新已关闭", "Auto refresh off"));
             }
@@ -6989,12 +6968,10 @@ impl WagApp {
         let mut manual_refresh = false;
 
         ui.horizontal_wrapped(|ui| {
-            ui.heading(lang.text(Text::NavIds));
-            ui.separator();
             if self.scheduler.is_in_flight(RefreshTask::Ids) {
                 ui.label(lang.pick("刷新中…", "Refreshing…"));
             } else {
-                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
             }
             if ui.button(lang.text(Text::Refresh)).clicked() {
                 manual_refresh = true;
@@ -7664,12 +7641,10 @@ impl WagApp {
         let mut manual_refresh = false;
 
         ui.horizontal_wrapped(|ui| {
-            ui.heading(lang.text(Text::NavNetworkDetection));
-            ui.separator();
             if self.scheduler.is_in_flight(RefreshTask::NetworkDetection) {
                 ui.label(lang.pick("刷新中…", "Refreshing…"));
             } else {
-                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
             }
             if ui.button(lang.text(Text::Refresh)).clicked() {
                 manual_refresh = true;
@@ -8313,12 +8288,10 @@ impl WagApp {
         let mut manual_refresh = false;
 
         ui.horizontal_wrapped(|ui| {
-            ui.heading(lang.text(Text::NavIncidents));
-            ui.separator();
             if self.scheduler.is_in_flight(RefreshTask::Incidents) {
                 ui.label(lang.pick("刷新中…", "Refreshing…"));
             } else {
-                ui.label(lang.pick("自动刷新（3 秒）", "Auto refresh (3s)"));
+                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
             }
             if ui.button(lang.text(Text::Refresh)).clicked() {
                 manual_refresh = true;
@@ -8763,122 +8736,30 @@ impl WagApp {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(lang.pick(
-                    "首次联网拦截与询问",
-                    "First network request interception & prompts",
+                    "白名单防火墙与联网申请",
+                    "Whitelist firewall & network requests",
                 ));
                 ui.separator();
-                if let Some(view) = &view {
-                    if view.enabled {
-                        ui.colored_label(TRAFFIC_OK_COLOR, lang.pick("已启用", "Enabled"));
-                    } else {
-                        ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("未启用", "Disabled"));
-                    }
-                    ui.separator();
-                    ui.label(format!(
-                        "{}: {}",
-                        lang.pick("队列活跃", "Active"),
-                        view.active
-                    ));
-                    ui.separator();
-                    ui.label(format!(
-                        "{}: {}",
-                        lang.pick("基线程序数", "Baseline programs"),
-                        view.baseline_count
-                    ));
-                } else {
-                    ui.label(lang.pick("正在查询首次联网请求…", "Loading prompts…"));
-                }
-                ui.separator();
-                if ui.add_enabled(!busy, egui::Button::new(lang.text(Text::Refresh))).clicked() {
+                if ui
+                    .add_enabled(!busy, egui::Button::new(lang.text(Text::Refresh)))
+                    .clicked()
+                {
                     let now = self.now_ms();
                     if self.scheduler.force_start(RefreshTask::FirstRequestPrompt, now) {
                         self.spawn_first_request_query();
                     }
                 }
             });
+            self.firewall_controls(ui);
             ui.label(lang.pick(
-                "新程序首个出站请求会被拦截并弹窗询问，可选择允许/禁止联网，或仅允许/禁止该目标 IP；受保护进程与基线在线程序不会弹窗。",
-                "A new program's first outbound request is intercepted and prompts for a decision: allow/block network, or allow/block only the target IP. Protected processes and baseline online programs are not prompted.",
+                "防火墙开启后默认拦截全部出站流量；未在白名单的程序联网时会被拦截并弹窗申请权限，用户允许后才能联网。局域网流量由“允许局域网流量”开关决定。",
+                "With the firewall on, all outbound traffic is blocked by default; programs not on the whitelist are intercepted and prompt for permission in a popup, and can connect only after being allowed. LAN traffic follows the Allow LAN traffic switch.",
             ));
-            if let Some(err) = view
-                .as_ref()
-                .and_then(|view| view.last_error.as_deref())
-                .map(str::trim)
-                .filter(|err| !err.is_empty())
-            {
-                ui.colored_label(
-                    TRAFFIC_WARN_COLOR,
-                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
-                );
-            }
             if let Some(err) = &local_error {
                 ui.colored_label(
                     TRAFFIC_WARN_COLOR,
                     format!("{}: {err}", lang.pick("查询失败", "Query failed")),
                 );
-            }
-            let current_enabled = view.as_ref().map(|view| view.enabled).unwrap_or(false);
-            let mut enabled = current_enabled;
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        !busy,
-                        egui::Checkbox::new(
-                            &mut enabled,
-                            lang.pick("启用首次联网拦截与询问", "Enable first network request guard"),
-                        ),
-                    )
-                    .changed()
-                {
-                    self.spawn_first_request_op(
-                        CONFIGURE_FIRST_REQUEST_PROMPTS,
-                        json!({"enabled": enabled}),
-                        lang.pick("应用首次联网询问设置", "Apply first request settings")
-                            .to_string(),
-                        None,
-                    );
-                }
-                if ui
-                    .add_enabled(
-                        !busy,
-                        egui::Button::new(lang.pick("重置基线…", "Reset baseline…")),
-                    )
-                    .clicked()
-                {
-                    self.first_request_confirm_reset = true;
-                }
-            });
-            if self.first_request_confirm_reset {
-                let mut confirmed = false;
-                let mut cancelled = false;
-                ui.horizontal(|ui| {
-                    ui.colored_label(
-                        TRAFFIC_WARN_COLOR,
-                        lang.pick(
-                            "确认重置基线？重置后当前在线程序将作为基线，不再弹窗询问。",
-                            "Reset baseline? Currently online programs become the baseline and will not prompt.",
-                        ),
-                    );
-                    if ui.button(lang.pick("确认重置", "Confirm reset")).clicked() {
-                        confirmed = true;
-                    }
-                    if ui.button(lang.pick("取消", "Cancel")).clicked() {
-                        cancelled = true;
-                    }
-                });
-                if confirmed {
-                    self.spawn_first_request_op(
-                        CONFIGURE_FIRST_REQUEST_PROMPTS,
-                        json!({"resetBaseline": true}),
-                        lang.pick("重置首次联网基线", "Reset first request baseline")
-                            .to_string(),
-                        None,
-                    );
-                    self.first_request_confirm_reset = false;
-                }
-                if cancelled {
-                    self.first_request_confirm_reset = false;
-                }
             }
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -8904,8 +8785,8 @@ impl WagApp {
                     .collect();
                 if visible_pending.is_empty() {
                     ui.label(lang.pick(
-                        "当前没有匹配的待处理首次联网请求。",
-                        "No matching pending first network requests.",
+                        "当前没有匹配的待处理联网申请。",
+                        "No matching pending network requests.",
                     ));
                 } else {
                     for prompt in visible_pending {
@@ -8951,12 +8832,6 @@ impl WagApp {
                                     .clicked()
                                 {
                                     action = Some("allow_target");
-                                }
-                                if ui
-                                    .button(lang.pick("仅禁止该目标 IP", "Block target IP only"))
-                                    .clicked()
-                                {
-                                    action = Some("block_target");
                                 }
                             });
                         });
@@ -9063,20 +8938,40 @@ impl WagApp {
             .cloned()
     }
 
-    fn first_request_modal(&mut self, ctx: &egui::Context) {
+    fn first_request_window(&mut self, ctx: &egui::Context) {
         let Some(prompt) = self.first_request_pending_prompt() else {
+            self.first_request_window_prompt_id = None;
             return;
         };
+        let viewport_id = egui::ViewportId::from_hash_of("wag_first_request_prompt");
+        if self.first_request_window_prompt_id.as_deref() != Some(prompt.id.as_str()) {
+            self.first_request_window_prompt_id = Some(prompt.id.clone());
+            ctx.send_viewport_cmd_to(viewport_id, egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd_to(viewport_id, egui::ViewportCommand::Focus);
+        }
         let lang = self.lang;
         let busy = self.first_request_busy;
+        let title = lang.pick(
+            "WinAppGuard - 联网权限申请",
+            "WinAppGuard - Network Permission Request",
+        );
+        let builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size([460.0, 300.0])
+            .with_min_inner_size([380.0, 240.0])
+            .with_resizable(true)
+            .with_always_on_top()
+            .with_visible(true)
+            .with_active(true);
         let mut action: Option<&'static str> = None;
         let mut dismiss = false;
-        egui::Window::new(lang.pick("首次联网请求", "First network request"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
+        ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+            if ui.input(|i| i.viewport().close_requested()) {
+                dismiss = true;
+            }
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.heading(lang.pick("联网权限申请", "Network permission request"));
+                ui.add_space(4.0);
                 ui.strong(prompt_display_name(&prompt));
                 ui.label(format!(
                     "{}: {}",
@@ -9118,18 +9013,13 @@ impl WagApp {
                         {
                             action = Some("allow_target");
                         }
-                        if ui
-                            .button(lang.pick("仅禁止该目标 IP", "Block target IP only"))
-                            .clicked()
-                        {
-                            action = Some("block_target");
-                        }
                         if ui.button(lang.pick("稍后处理", "Decide later")).clicked() {
                             dismiss = true;
                         }
                     });
                 });
             });
+        });
         if let Some(action) = action {
             self.spawn_first_request_decision(&prompt, action);
         }
@@ -9143,7 +9033,6 @@ impl WagApp {
         let before_lang = self.lang;
         let before_theme = self.theme_mode;
 
-        ui.heading(self.t(Text::NavSettings));
         ui.add_space(8.0);
 
         let language_label = self.t(Text::Language);
@@ -9378,6 +9267,13 @@ impl WagApp {
 }
 
 impl eframe::App for WagApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.main_window_hidden {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if let Some(tray) = &self.tray {
             for action in tray.poll() {
@@ -9387,6 +9283,7 @@ impl eframe::App for WagApp {
                             .send_viewport_cmd(egui::ViewportCommand::Visible(true));
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
                         self.hide_on_first_frame = false;
+                        self.main_window_hidden = false;
                     }
                     TrayAction::Quit => {
                         self.allow_quit = true;
@@ -9397,6 +9294,7 @@ impl eframe::App for WagApp {
         }
         if self.hide_on_first_frame {
             self.hide_on_first_frame = false;
+            self.main_window_hidden = true;
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
@@ -9405,6 +9303,11 @@ impl eframe::App for WagApp {
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.main_window_hidden = true;
+        }
+        if self.main_window_hidden {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         }
         let now_ms = self.now_ms();
         self.poll_background();
@@ -9420,7 +9323,7 @@ impl eframe::App for WagApp {
         }
         egui::Panel::bottom("wag_status_bar").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| self.central_panel(ui));
-        self.first_request_modal(ui.ctx());
+        self.first_request_window(ui.ctx());
     }
 }
 
@@ -9509,7 +9412,6 @@ fn first_request_action_label(action: &str) -> (&'static str, &'static str) {
         "allow" => ("允许联网", "allow"),
         "block" => ("禁止联网", "block"),
         "allow_target" => ("仅允许目标 IP", "allow_target"),
-        "block_target" => ("仅禁止目标 IP", "block_target"),
         _ => ("处理", "decide"),
     }
 }
@@ -10239,11 +10141,7 @@ fn summary_sign_sort_key(
     signatures: &HashMap<String, SignatureStatus>,
     lang: Lang,
 ) -> String {
-    let status = signatures
-        .get(&summary.path)
-        .copied()
-        .unwrap_or(SignatureStatus::Error(-1));
-    signature_label(status, lang).to_string()
+    signature_cell_text(signatures, &summary.path, lang).to_string()
 }
 
 fn sortable_header<T: Copy + PartialEq>(
@@ -10305,81 +10203,128 @@ fn rule_state_label(state: RuleState, lang: Lang) -> &'static str {
     }
 }
 
-fn connection_actions(
-    ui: &mut egui::Ui,
+fn company_tooltip<'a>(
     path: &str,
-    state: RuleState,
-    lang: Lang,
-    pending: &mut Vec<PendingAction>,
-) {
-    if path.trim().is_empty() {
-        ui.label("—");
-        return;
-    }
-    ui.horizontal(|ui| {
-        let block_text = if state == RuleState::Blocked {
-            lang.pick("解除阻止", "Unblock")
-        } else {
-            lang.pick("阻止", "Block")
-        };
-        if ui.small_button(block_text).clicked() {
-            let action = if state == RuleState::Blocked {
-                RULES_DELETE_FOR_PROGRAM
-            } else {
-                RULES_ADD_PROGRAM
-            };
-            pending.push(PendingAction {
-                command: action,
-                params: json!({"value": path, "action": "block"}),
-                label: format!("{block_text} {path}"),
-            });
-        }
-        let allow_text = if state == RuleState::Allowed {
-            lang.pick("移出白名单", "Unwhitelist")
-        } else {
-            lang.pick("加白", "Whitelist")
-        };
-        if ui.small_button(allow_text).clicked() {
-            let action = if state == RuleState::Allowed {
-                RULES_DELETE_FOR_PROGRAM
-            } else {
-                RULES_ADD_PROGRAM
-            };
-            pending.push(PendingAction {
-                command: action,
-                params: json!({"value": path, "action": "allow"}),
-                label: format!("{allow_text} {path}"),
-            });
-        }
-    });
+    companies: &'a HashMap<String, Option<String>>,
+) -> Option<&'a str> {
+    companies
+        .get(path)
+        .and_then(|value| value.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
-fn connection_action_button_only(
-    ui: &mut egui::Ui,
+fn signature_cell_text(
+    signatures: &HashMap<String, SignatureStatus>,
     path: &str,
-    state: RuleState,
+    lang: Lang,
+) -> &'static str {
+    if path.trim().is_empty() {
+        return signature_label(SignatureStatus::Error(-1), lang);
+    }
+    match signatures.get(path) {
+        Some(status) => signature_label(*status, lang),
+        None => lang.pick("检查中…", "Checking…"),
+    }
+}
+
+fn tcp_state_label(state: TcpState, lang: Lang) -> &'static str {
+    match state {
+        TcpState::Closed => lang.pick("已关闭", "Closed"),
+        TcpState::Listen => lang.pick("监听", "Listen"),
+        TcpState::SynSent => lang.pick("同步已发送", "SYN sent"),
+        TcpState::SynReceived => lang.pick("同步已接收", "SYN received"),
+        TcpState::Established => lang.pick("已建立", "Established"),
+        TcpState::FinWait1 => lang.pick("等待关闭 1", "FIN wait 1"),
+        TcpState::FinWait2 => lang.pick("等待关闭 2", "FIN wait 2"),
+        TcpState::CloseWait => lang.pick("等待关闭", "Close wait"),
+        TcpState::Closing => lang.pick("关闭中", "Closing"),
+        TcpState::LastAck => lang.pick("最后确认", "Last ACK"),
+        TcpState::TimeWait => lang.pick("时间等待", "Time wait"),
+        TcpState::DeleteTcb => lang.pick("删除 TCB", "Delete TCB"),
+        TcpState::Unknown(_) => lang.pick("未知", "Unknown"),
+    }
+}
+
+fn blockable_target_ip(ip: IpAddr) -> Option<String> {
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        None
+    } else {
+        Some(ip.to_string())
+    }
+}
+
+fn summary_context_target_ip(summary: &crate::p1::ProgramSummary) -> Option<String> {
+    let mut ips: Vec<String> = Vec::new();
+    for endpoint in &summary.remote_endpoints {
+        let ip = endpoint
+            .parse::<SocketAddr>()
+            .ok()
+            .map(|addr| addr.ip())
+            .or_else(|| {
+                endpoint
+                    .trim()
+                    .trim_matches(|c| c == '[' || c == ']')
+                    .parse::<IpAddr>()
+                    .ok()
+            });
+        let Some(ip) = ip else {
+            continue;
+        };
+        let Some(target) = blockable_target_ip(ip) else {
+            continue;
+        };
+        if !ips.iter().any(|existing| existing == &target) {
+            ips.push(target);
+        }
+    }
+    if ips.len() == 1 {
+        ips.pop()
+    } else {
+        None
+    }
+}
+
+fn connection_row_context_menu(
+    response: &egui::Response,
+    path: &str,
+    target_ip: Option<&str>,
     lang: Lang,
     pending: &mut Vec<PendingAction>,
 ) {
-    if path.trim().is_empty() {
-        ui.label("—");
-        return;
-    }
-    if state == RuleState::Blocked {
-        if ui.small_button(lang.pick("解除阻止", "Unblock")).clicked() {
+    let path = path.trim();
+    response.container_context_menu(|ui| {
+        ui.set_min_width(180.0);
+        let block_app_label = lang.pick("禁止该软件联网", "Block this program");
+        let can_block_app = !path.is_empty();
+        if ui
+            .add_enabled(can_block_app, egui::Button::new(block_app_label))
+            .clicked()
+            && can_block_app
+        {
             pending.push(PendingAction {
-                command: RULES_DELETE_FOR_PROGRAM,
+                command: RULES_ADD_PROGRAM,
                 params: json!({"value": path, "action": "block"}),
-                label: format!("{} {path}", lang.pick("解除阻止", "Unblock")),
+                label: format!("{block_app_label} {path}"),
             });
+            ui.close();
         }
-    } else if ui.small_button(lang.pick("阻止", "Block")).clicked() {
-        pending.push(PendingAction {
-            command: RULES_ADD_PROGRAM,
-            params: json!({"value": path, "action": "block"}),
-            label: format!("{} {path}", lang.pick("阻止", "Block")),
-        });
-    }
+        let block_ip_label = lang.pick("禁止联网到该IP", "Block this IP");
+        let can_block_ip = can_block_app && target_ip.is_some();
+        if ui
+            .add_enabled(can_block_ip, egui::Button::new(block_ip_label))
+            .clicked()
+        {
+            if let Some(ip) = target_ip {
+                pending.push(PendingAction {
+                    command: RULES_ADD_PROGRAM,
+                    params: json!({"value": path, "action": "block", "remoteIp": ip}),
+                    label: format!("{block_ip_label} {ip}"),
+                });
+                ui.close();
+            }
+        }
+    });
 }
 
 fn collect_groups(rules: &[RuleDto]) -> Vec<String> {
@@ -10428,14 +10373,8 @@ fn status_uptime_text(uptime_ms: u64, lang: Lang) -> String {
     format!("{} {}", lang.text(Text::Uptime), format_uptime(uptime_ms))
 }
 
-fn status_rule_counts_text(blocked: u32, allowed: u32, lang: Lang) -> String {
-    format!(
-        "{} {} / {} {}",
-        lang.pick("阻止", "Blocked"),
-        blocked,
-        lang.pick("允许", "Allowed"),
-        allowed
-    )
+fn status_rule_counts_text(allowed: u32, lang: Lang) -> String {
+    format!("{} {}", lang.pick("白名单", "Whitelist"), allowed)
 }
 
 fn status_modules_text(running: usize, total: usize, failed: usize, lang: Lang) -> String {
@@ -10448,6 +10387,19 @@ fn status_modules_text(running: usize, total: usize, failed: usize, lang: Lang) 
     } else {
         format!("{} {running}/{total}", lang.text(Text::Modules))
     }
+}
+
+fn status_connections_text(count: usize, last_scan_ms: Option<u64>, lang: Lang) -> String {
+    let scan = last_scan_ms
+        .map(|ms| format!("{ms} ms"))
+        .unwrap_or_else(|| "-".to_string());
+    format!(
+        "{} {} · {}: {}",
+        lang.pick("连接数", "Connections"),
+        count,
+        lang.text(Text::LastScan),
+        scan
+    )
 }
 
 fn format_local_time(unix_ms: i64) -> String {
@@ -10796,7 +10748,7 @@ mod tests {
 
     #[test]
     fn pages_have_unique_non_empty_titles_in_both_languages() {
-        assert_eq!(UiPage::ALL.len(), 14);
+        assert_eq!(UiPage::ALL.len(), 13);
         for lang in Lang::ALL {
             let titles: Vec<&str> = UiPage::ALL.iter().map(|p| p.title(lang)).collect();
             assert!(titles.iter().all(|t| !t.is_empty()));
@@ -10815,6 +10767,128 @@ mod tests {
     }
 
     #[test]
+    fn connection_helpers_map_states_companies_and_targets() {
+        assert_eq!(tcp_state_label(TcpState::Established, Lang::Zh), "已建立");
+        assert_eq!(tcp_state_label(TcpState::Listen, Lang::Zh), "监听");
+        assert_eq!(tcp_state_label(TcpState::TimeWait, Lang::Zh), "时间等待");
+        assert_eq!(tcp_state_label(TcpState::Unknown(99), Lang::Zh), "未知");
+        assert_eq!(
+            tcp_state_label(TcpState::Established, Lang::En),
+            "Established"
+        );
+
+        let mut companies: HashMap<String, Option<String>> = HashMap::new();
+        companies.insert(
+            r"C:\Tools\App.exe".to_string(),
+            Some(" Acme Corp ".to_string()),
+        );
+        companies.insert(r"C:\Tools\Empty.exe".to_string(), Some("   ".to_string()));
+        companies.insert(r"C:\Tools\None.exe".to_string(), None);
+        assert_eq!(
+            company_tooltip(r"C:\Tools\App.exe", &companies),
+            Some("Acme Corp")
+        );
+        assert_eq!(company_tooltip(r"C:\Tools\Empty.exe", &companies), None);
+        assert_eq!(company_tooltip(r"C:\Tools\None.exe", &companies), None);
+        assert_eq!(company_tooltip(r"C:\Missing.exe", &companies), None);
+
+        assert_eq!(
+            blockable_target_ip("203.0.113.9".parse().unwrap()).as_deref(),
+            Some("203.0.113.9")
+        );
+        assert_eq!(blockable_target_ip("127.0.0.1".parse().unwrap()), None);
+        assert_eq!(blockable_target_ip("::1".parse().unwrap()), None);
+        assert_eq!(blockable_target_ip("224.0.0.1".parse().unwrap()), None);
+        assert_eq!(blockable_target_ip("0.0.0.0".parse().unwrap()), None);
+
+        let mut summary = crate::p1::ProgramSummary {
+            key: "k".to_string(),
+            process_name: "App.exe".to_string(),
+            path: r"C:\Tools\App.exe".to_string(),
+            pids: vec![1],
+            connection_count: 1,
+            remote_endpoints: vec!["203.0.113.5:443".to_string()],
+            established_count: 1,
+            listening_count: 0,
+        };
+        assert_eq!(
+            summary_context_target_ip(&summary).as_deref(),
+            Some("203.0.113.5")
+        );
+        summary.remote_endpoints =
+            vec!["203.0.113.5:443".to_string(), "203.0.113.6:443".to_string()];
+        assert_eq!(summary_context_target_ip(&summary), None);
+        summary.remote_endpoints = vec!["127.0.0.1:80".to_string()];
+        assert_eq!(summary_context_target_ip(&summary), None);
+
+        let mut signatures = HashMap::new();
+        signatures.insert(r"C:\Tools\App.exe".to_string(), SignatureStatus::Verified);
+        assert_eq!(
+            signature_cell_text(&signatures, r"C:\Tools\App.exe", Lang::Zh),
+            "已签名"
+        );
+        assert_eq!(
+            signature_cell_text(&signatures, r"C:\Tools\Other.exe", Lang::Zh),
+            "检查中…"
+        );
+        assert_eq!(
+            signature_cell_text(&signatures, r"C:\Tools\Other.exe", Lang::En),
+            "Checking…"
+        );
+        assert_eq!(signature_cell_text(&signatures, "", Lang::Zh), "无法检查");
+        assert_eq!(signature_cell_text(&signatures, "   ", Lang::En), "Error");
+    }
+
+    #[test]
+    fn connection_column_visibility_and_widths_fill_viewport() {
+        let all = ConnectionColumns::default();
+        assert_eq!(active_connection_columns(false, all).len(), 7);
+        assert_eq!(active_connection_columns(true, all).len(), 7);
+        assert!(active_connection_columns(false, all).contains(&ConnectionColumn::Local));
+        assert!(!active_connection_columns(true, all).contains(&ConnectionColumn::Local));
+        assert!(active_connection_columns(true, all).contains(&ConnectionColumn::Connections));
+
+        let mut hidden = all;
+        hidden.local = false;
+        hidden.sign = false;
+        let raw = active_connection_columns(false, hidden);
+        assert!(!raw.contains(&ConnectionColumn::Local));
+        assert!(!raw.contains(&ConnectionColumn::Sign));
+
+        let mut none = all;
+        for column in ConnectionColumn::RAW {
+            none.set(column, false);
+        }
+        assert_eq!(
+            active_connection_columns(false, none),
+            vec![ConnectionColumn::Path]
+        );
+
+        let widths = connection_column_widths(&ConnectionColumn::RAW, 1400.0, 8.0);
+        let spacing = 8.0 * widths.len() as f32 + widths.len() as f32;
+        let total: f32 = widths.iter().map(|(_, width)| *width).sum::<f32>() + spacing;
+        assert!(total >= 1400.0, "表格总宽度不应小于窗口宽度: {total}");
+        let narrow = connection_column_widths(&ConnectionColumn::RAW, 500.0, 8.0);
+        let narrow_total: f32 = narrow.iter().map(|(_, width)| *width).sum::<f32>() + spacing;
+        assert!(
+            narrow_total > 500.0,
+            "窄窗口允许超过窗口宽度: {narrow_total}"
+        );
+    }
+
+    #[test]
+    fn status_connections_text_includes_count_and_scan_time() {
+        assert_eq!(
+            status_connections_text(12, Some(45), Lang::Zh),
+            "连接数 12 · 上次扫描: 45 ms"
+        );
+        assert_eq!(
+            status_connections_text(3, None, Lang::En),
+            "Connections 3 · Last scan: -"
+        );
+    }
+
+    #[test]
     fn nav_menu_lists_all_pages_in_order() {
         for lang in Lang::ALL {
             let items = nav_menu_items(lang);
@@ -10830,11 +10904,8 @@ mod tests {
     fn status_bar_texts_omit_app_title_and_format_values() {
         assert_eq!(status_uptime_text(3_661_000, Lang::Zh), "运行时间 01:01:01");
         assert_eq!(status_uptime_text(3_661_000, Lang::En), "Uptime 01:01:01");
-        assert_eq!(status_rule_counts_text(3, 5, Lang::Zh), "阻止 3 / 允许 5");
-        assert_eq!(
-            status_rule_counts_text(3, 5, Lang::En),
-            "Blocked 3 / Allowed 5"
-        );
+        assert_eq!(status_rule_counts_text(5, Lang::Zh), "白名单 5");
+        assert_eq!(status_rule_counts_text(5, Lang::En), "Whitelist 5");
         assert_eq!(status_modules_text(2, 3, 0, Lang::Zh), "模块 2/3");
         assert_eq!(
             status_modules_text(2, 3, 1, Lang::En),
@@ -10846,7 +10917,7 @@ mod tests {
                 lang.text(Text::StatusOffline),
                 lang.text(Text::StatusConnecting),
                 status_uptime_text(0, lang).as_str(),
-                status_rule_counts_text(0, 0, lang).as_str(),
+                status_rule_counts_text(0, lang).as_str(),
                 status_modules_text(0, 0, 0, lang).as_str(),
             ] {
                 assert!(!text.contains("WinAppGuard"), "状态栏文案不应包含标题");
@@ -11608,7 +11679,8 @@ mod tests {
         assert_eq!(params["action"], "allow_target");
         assert_eq!(params["targetIp"], "203.0.113.4");
         assert_eq!(prompt_display_name(&prompt), "app.exe");
-        assert_eq!(first_request_action_label("block_target").1, "block_target");
+        assert_eq!(first_request_action_label("allow_target").1, "allow_target");
+        assert_eq!(first_request_action_label("unknown").1, "decide");
         assert!(first_request_prompt_matches(&prompt, ""));
         assert!(first_request_prompt_matches(&prompt, "APP.EXE"));
         assert!(first_request_prompt_matches(&prompt, "203.0.113.4"));

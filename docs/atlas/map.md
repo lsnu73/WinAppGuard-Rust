@@ -19,10 +19,10 @@
 ### corelib
 
 - 路径：`crates/corelib/`
-- 职责：提供路径、原子状态文件、JSONL/按天日志、单实例、时钟、TCP 连接扫描、Authenticode 签名校验、DNS 缓存读取与 DNS ETW 会话。
-- 对外暴露：`AppPaths`、`JsonStateFile`、`JsonlEventLog`、`FileLog`、`SingleInstance`、`scan_tcp_connections_with_cache`、`verify_authenticode`、`read_dns_cache_snapshot`、`DnsEtwMonitor`。
+- 职责：提供路径、原子状态文件、JSONL/按天日志、单实例、时钟、TCP 连接扫描、Authenticode 签名校验、PE 版本资源公司名读取、DNS 缓存读取与 DNS ETW 会话。
+- 对外暴露：`AppPaths`、`JsonStateFile`、`JsonlEventLog`、`FileLog`、`SingleInstance`、`scan_tcp_connections_with_cache`、`verify_authenticode`、`file_company_name`、`read_dns_cache_snapshot`、`DnsEtwMonitor`。
 - 关键依赖：`svc/ui` → `corelib`；`corelib` 不依赖 `contracts`、`wfp`、`svc`、`ui`。
-- 隐性牵连：修改 `AppPaths` 默认目录或环境变量名会改变服务日志、界面设置、rules-state.json、winappguard.db、audit-settings.json、config/ 与基线文档位置，需同步 [system-resources.md](system-resources.md) 与 `crates/corelib/src/paths.rs`；修改 `port_from_raw`、进程路径缓存或 `verify_authenticode` 语义会影响连接页展示；修改 `DnsQueryEvent` 字段或 `DnsEtwMonitor` 订阅接口会影响 DNS 服务与审计；修改 `query_process_path` 公开导出会影响连接页与流量端口归属；修改 `JsonStateFile` 外壳格式会影响设置/规则/配置状态兼容；修改 `boot_time_unix_ms` 会影响「下次重启」规则到期判断。
+- 隐性牵连：修改 `AppPaths` 默认目录或环境变量名会改变服务日志、界面设置、rules-state.json、winappguard.db、audit-settings.json、config/ 与基线文档位置，需同步 [system-resources.md](system-resources.md) 与 `crates/corelib/src/paths.rs`；修改 `port_from_raw`、进程路径缓存、`verify_authenticode` 或 `file_company_name` 语义会影响连接页展示与进程公司悬浮提示；修改 `DnsQueryEvent` 字段或 `DnsEtwMonitor` 订阅接口会影响 DNS 服务与审计；修改 `query_process_path` 公开导出会影响连接页与流量端口归属；修改 `JsonStateFile` 外壳格式会影响设置/规则/配置状态兼容；修改 `boot_time_unix_ms` 会影响「下次重启」规则到期判断。
 - 隐性牵连（兼容修复）：`JsonStateFile::load` 的 BOM 剥离与 envelope 防误读影响所有 JSON 状态；旧 C# SQLite 迁移只在 `history::HistoryDb::open` 内完成，新增旧表转换需同步 `legacy_table_names`/`migrate_legacy_csharp_schema` 与 `legacy_migration_tests.rs`；只读旧文件依赖各服务 `last_persisted` 比较跳过无效保存，见 [pitfalls/旧Csharp数据库与状态文件兼容.md](features/审计与DNS记录/pitfalls/旧Csharp数据库与状态文件兼容.md)。
 - 相关约束：[INV-007](invariants.md)
 - 代码索引：见 [features/状态与日志存储/README.md](features/状态与日志存储/README.md) 与 [features/界面外壳与连接扫描/README.md](features/界面外壳与连接扫描/README.md)
@@ -35,10 +35,10 @@
 - 职责：封装 Windows Filtering Platform，提供会话、子层、过滤器 CRUD、DACL 巡检和受保护进程校验。
 - 对外暴露：`WfpEngine`、`FilterSpec`、`FilterAction`、`SUBLAYER_KEY`、`OUTBOUND_LAYERS`、`INBOUND_LAYERS`、`build_filter_key`、`ip_filter_key`、`inbound_ip_filter_key`、`program_target_filter_key`、`WEIGHT_ALLOW_TARGET`、`add_program_target_filter_scoped`、`FirstRequestSession`、`validate_program_path`、`wfp-smoke` 二进制。
 - 关键依赖：`svc` 与 `rules` → `wfp`；`wfp` 只依赖 `windows-sys`、`sha2`、`thiserror`。
-- 隐性牵连：修改 `crates/wfp/src/guid.rs:SUBLAYER_KEY`、`SUBLAYER_WEIGHT`、`build_filter_key` 种子格式或 `crates/wfp/src/naming.rs:DESCRIPTION_ROOT` 会导致既有持久过滤器失联且清理不到；修改 `StrictSession` 的 `strict|allow`/`strict|blockall` 键种子或权重排序会影响严格模式放行与阻止全部；修改 `crates/wfp/src/engine.rs:validate_spec_fields`/`INBOUND_LAYERS`/`add_inbound_ip_block` 会影响反扫描与局域网入站临时封禁的地址族与层校验；修改 `program_target_filter_key`/目标过滤器权重/`FirstRequestSession` 会同时影响目标 IP 规则与首次请求拦截语义（见坑点文档）；修改 `crates/wfp/src/block_events.rs` 的事件解析或回调语义会影响审计拦截记录；修改 `PIPE_SDDL` 在 `svc` 而非本 crate，但 `wfp::dacl` 的 SDDL 解析被控制面复用。
-- 相关约束：[INV-004](invariants.md)、[INV-005](invariants.md)、[INV-006](invariants.md)
+- 隐性牵连：修改 `crates/wfp/src/guid.rs:SUBLAYER_KEY`、`SUBLAYER_WEIGHT`、`build_filter_key` 种子格式或 `crates/wfp/src/naming.rs:DESCRIPTION_ROOT` 会导致既有持久过滤器失联且清理不到；修改 `StrictSession` 的 `strict|allow`/`strict|blockall` 键种子或权重排序会影响严格模式放行与阻止全部；修改 `crates/wfp/src/engine.rs:validate_spec_fields`/`INBOUND_LAYERS`/`add_inbound_ip_block` 会影响反扫描与局域网入站临时封禁的地址族与层校验；修改 `program_target_filter_key`/目标过滤器权重/`FirstRequestSession` 会同时影响目标 IP 规则与首次请求拦截语义（见坑点文档）；修改 `crates/wfp/src/block_events.rs` 的事件解析、回调语义或网络事件收集选项会影响审计拦截记录与首次请求弹窗；修改 `FilterSpec::ip_range`/范围条件或 `FirstRequestSession` 的 LAN 范围列表会同时影响白名单局域网放行与环境判断；修改 `PIPE_SDDL` 在 `svc` 而非本 crate，但 `wfp::dacl` 的 SDDL 解析被控制面复用。
+- 相关约束：[INV-004](invariants.md)、[INV-005](invariants.md)、[INV-006](invariants.md)、[INV-031](invariants.md)
 - 代码索引：见 [features/WFP过滤封装/README.md](features/WFP过滤封装/README.md)、[features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)、[features/首次联网拦截询问/README.md](features/首次联网拦截询问/README.md)、[features/反扫描/README.md](features/反扫描/README.md)、[features/审计与DNS记录/README.md](features/审计与DNS记录/README.md)
-- 易错点：见 [pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md](pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md)、[pitfalls/入站IP封禁层与地址族校验.md](pitfalls/入站IP封禁层与地址族校验.md)
+- 易错点：见 [pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md](pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md)、[pitfalls/入站IP封禁层与地址族校验.md](pitfalls/入站IP封禁层与地址族校验.md)、[pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md](pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md)
 - 决策依据：见 [decisions/WFP过滤器使用确定性键与V4V6事务.md](features/WFP过滤封装/decisions/WFP过滤器使用确定性键与V4V6事务.md)
 
 ### rules
@@ -92,13 +92,13 @@
 ### ui
 
 - 路径：`crates/ui/`
-- 职责：egui 桌面外壳（14 页）、连接页、健康度/程序画像页、新程序提醒/首次请求弹窗、规则/严格模式页、记录/DNS/流量/防护（配置完整性/反扫描/局域网安全）页、IDS/网络检测/事件链页、IP 归属后台查询与设置、CLI/doctor/诊断包、受保护签名器初始化、状态栏、刷新调度、提权调用、托盘（原版 app.ico）、主题（跟随系统/浅/深）与本地化。
+- 职责：egui 桌面外壳（13 页）、连接页、健康度/程序画像页、新程序提醒/首次请求弹窗、规则/严格模式页、记录/DNS/流量/防护（配置完整性/反扫描/局域网安全）页、IDS/网络检测/事件链页、IP 归属后台查询与设置、CLI/doctor/诊断包、受保护签名器初始化、状态栏、刷新调度、提权调用、托盘（原版 app.ico）、主题（跟随系统/浅/深）与本地化。
 - 对外暴露：`ui.exe` 图形入口与 `--check` 无窗口自检。
 - 关键依赖：`ui` → `contracts` + `corelib`；后台调用控制面查询与提权写命令读取/修改 `svc` 状态；新程序记录本地读写 first-seen-programs.json，不直连服务端状态或 WFP；IP 归属查询（`ip_ownership.rs`）仅在设置显式开启后连接固定 `whois.cymru.com:43` 且只发送公网 IP。
-- 隐性牵连：修改 `WagApp` 的页面（新增 Health/Profiles 与首次请求卡片）、连接字段/表头排序/铺满列宽、`p1::filtered_connections`/`sort_summaries`、新程序页表单、规则页表单或记录/DNS/配置/流量/防护/事件链查询参数会同时影响渲染与纯逻辑测试；修改 `UiSettings` 字段（含 IP 归属默认关闭与旧 RawSettings 兼容）会改变 settings.json 语义；修改 `ThemeMode`/旧 dark 兼容与系统主题读取会影响设置 schema 与主题单测；修改 icon.rs 解码或 `assets/app.ico` 会影响窗口/托盘图标；修改 cli.rs 参数/退出码/JSON 信封/诊断包会影响 CLI 与集成测试；修改 `NewProgramStore`/`NewProgramRecord` 字段会改变 first-seen-programs.json schema 与提醒冷却语义；修改 `UiRefreshScheduler` 间隔（新增 Profiles 3000ms、DnsMonitor 2000ms）会影响各页刷新频率；修改 `ip_ownership.rs` 的 `is_queryable`/请求格式/缓存会影响隐私边界与 tooltip 测试；修改 `elevation::send_command`（含 forbidden/unauthorized 回退 UAC）会同时影响规则、新程序、首次请求、安全类写操作与 `svc --elevated-ipc` 请求文件格式；修改受保护签名器初始化会影响所有控制面请求；修改自启命令格式会影响 HKCU Run 项；修改 `theme` 字体候选或 `i18n` 文案键需要同步单测与语言表；界面 DTO 解析必须与 `crates/contracts/src/records.rs`、traffic.rs、security.rs、ids.rs、network.rs、incidents.rs、prompt.rs、protected.rs 保持同步（路径均位于 `crates/contracts/src/`）。
-- 相关约束：[INV-007](invariants.md)、[INV-015](invariants.md)
+- 隐性牵连：修改 `WagApp` 的页面（无页名标题、独立视口弹窗、隐藏主窗口重绘驱动）、连接字段/表头排序/列显示与最小宽度、`p1::filtered_connections`/`sort_summaries`、新程序页表单、规则页表单或记录/DNS/配置/流量/防护/事件链查询参数会同时影响渲染与纯逻辑测试；修改 `UiSettings` 字段（含 IP 归属默认关闭与旧 RawSettings 兼容）会改变 settings.json 语义；修改 `ThemeMode`/旧 dark 兼容与系统主题读取会影响设置 schema 与主题单测；修改 icon.rs 解码或 `assets/app.ico` 会影响窗口/托盘图标；修改 cli.rs 参数/退出码/JSON 信封/诊断包会影响 CLI 与集成测试；修改 `NewProgramStore`/`NewProgramRecord` 字段会改变 first-seen-programs.json schema 与提醒冷却语义；修改 `UiRefreshScheduler` 间隔（页面任务统一 5000ms、FirstRequestPrompt 1000ms）会影响各页刷新频率；修改 `ip_ownership.rs` 的 `is_queryable`/请求格式/缓存会影响隐私边界与 tooltip 测试；修改 `elevation::send_command`（含 forbidden/unauthorized 回退 UAC）会同时影响规则、新程序、首次请求、安全类写操作与 `svc --elevated-ipc` 请求文件格式；修改受保护签名器初始化会影响所有控制面请求；修改自启命令格式会影响 HKCU Run 项；修改 `theme` 字体候选或 `i18n` 文案键需要同步单测与语言表；界面 DTO 解析必须与 `crates/contracts/src/records.rs`、traffic.rs、security.rs、ids.rs、network.rs、incidents.rs、prompt.rs、protected.rs 保持同步（路径均位于 `crates/contracts/src/`）。
+- 相关约束：[INV-007](invariants.md)、[INV-015](invariants.md)、[INV-031](invariants.md)
 - 代码索引：见 [features/界面外壳与连接扫描/README.md](features/界面外壳与连接扫描/README.md)、[features/新程序联网提醒/README.md](features/新程序联网提醒/README.md)、[features/反扫描/README.md](features/反扫描/README.md)、[features/局域网安全/README.md](features/局域网安全/README.md)、[features/健康度与程序画像/README.md](features/健康度与程序画像/README.md)、[features/独立DNS监控/README.md](features/独立DNS监控/README.md)、[features/IP归属查询/README.md](features/IP归属查询/README.md)
-- 易错点：见 [pitfalls/界面连接搜索匹配不到大写状态.md](features/界面外壳与连接扫描/pitfalls/界面连接搜索匹配不到大写状态.md)
+- 易错点：见 [pitfalls/界面连接搜索匹配不到大写状态.md](features/界面外壳与连接扫描/pitfalls/界面连接搜索匹配不到大写状态.md)、[pitfalls/连接刷新清空签名缓存导致签名闪烁.md](features/界面外壳与连接扫描/pitfalls/连接刷新清空签名缓存导致签名闪烁.md)
 - 决策依据：见 [decisions/连接页本地扫描与统一刷新调度.md](features/界面外壳与连接扫描/decisions/连接页本地扫描与统一刷新调度.md)、[decisions/提权写命令通过UAC助手复用同一管道协议.md](decisions/提权写命令通过UAC助手复用同一管道协议.md)、[decisions/历史数据库统一服务端写入.md](decisions/历史数据库统一服务端写入.md)、[decisions/本机配置完整性只告警不回滚.md](decisions/本机配置完整性只告警不回滚.md)、[decisions/新程序临时阻止复用提权写路径.md](decisions/新程序临时阻止复用提权写路径.md)、[decisions/反扫描与局域网检测独立抓包会话且默认关闭.md](decisions/反扫描与局域网检测独立抓包会话且默认关闭.md)、[decisions/独立DNS监控默认关闭且与流量统计分离.md](features/独立DNS监控/decisions/独立DNS监控默认关闭且与流量统计分离.md)、[decisions/IP归属默认关闭且仅发送公网IP.md](features/IP归属查询/decisions/IP归属默认关闭且仅发送公网IP.md)、[decisions/局域网简化点主动扫描后台化与虚拟网卡过滤.md](features/局域网安全/decisions/局域网简化点主动扫描后台化与虚拟网卡过滤.md)
 
 ### netdetect
