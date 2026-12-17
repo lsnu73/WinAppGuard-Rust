@@ -38,7 +38,7 @@
 - 隐性牵连：修改 `crates/wfp/src/guid.rs:SUBLAYER_KEY`、`SUBLAYER_WEIGHT`、`build_filter_key` 种子格式或 `crates/wfp/src/naming.rs:DESCRIPTION_ROOT` 会导致既有持久过滤器失联且清理不到；修改 `StrictSession` 的 `strict|allow`/`strict|blockall` 键种子或权重排序会影响严格模式放行与阻止全部；修改 `crates/wfp/src/engine.rs:validate_spec_fields`/`INBOUND_LAYERS`/`add_inbound_ip_block` 会影响反扫描与局域网入站临时封禁的地址族与层校验；修改 `program_target_filter_key`/目标过滤器权重/`FirstRequestSession` 会同时影响目标 IP 规则与首次请求拦截语义（见坑点文档）；修改 `crates/wfp/src/block_events.rs` 的事件解析、回调语义或网络事件收集选项会影响审计拦截记录与首次请求弹窗；修改 `FilterSpec::ip_range`/范围条件或 `FirstRequestSession` 的 LAN 范围列表会同时影响白名单局域网放行与环境判断；修改 `PIPE_SDDL` 在 `svc` 而非本 crate，但 `wfp::dacl` 的 SDDL 解析被控制面复用。
 - 相关约束：[INV-004](invariants.md)、[INV-005](invariants.md)、[INV-006](invariants.md)、[INV-031](invariants.md)
 - 代码索引：见 [features/WFP过滤封装/README.md](features/WFP过滤封装/README.md)、[features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)、[features/首次联网拦截询问/README.md](features/首次联网拦截询问/README.md)、[features/反扫描/README.md](features/反扫描/README.md)、[features/审计与DNS记录/README.md](features/审计与DNS记录/README.md)
-- 易错点：见 [pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md](pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md)、[pitfalls/入站IP封禁层与地址族校验.md](pitfalls/入站IP封禁层与地址族校验.md)、[pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md](pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md)
+- 易错点：见 [pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md](pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md)、[pitfalls/入站IP封禁层与地址族校验.md](pitfalls/入站IP封禁层与地址族校验.md)、[pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md](pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md)、[pitfalls/WFP事件进程路径为NT设备路径需先转盘符.md](pitfalls/WFP事件进程路径为NT设备路径需先转盘符.md)
 - 决策依据：见 [decisions/WFP过滤器使用确定性键与V4V6事务.md](features/WFP过滤封装/decisions/WFP过滤器使用确定性键与V4V6事务.md)
 
 ### rules

@@ -53,7 +53,7 @@
 ## 6. 配置与依赖
 
 - 环境变量：`crates/wfp/src/bin/wfp-smoke.rs` 读取 `SystemRoot` 推导默认目标程序，其余模块无环境变量。
-- 第三方：无外部网络依赖；依赖 `windows-sys` 的 `Win32_NetworkManagement_WindowsFilteringPlatform`、`Win32_Security_Authorization`、`Win32_System_Rpc` 等 feature 与 `sha2`。
+- 第三方：无外部网络依赖；依赖 `windows-sys` 的 `Win32_NetworkManagement_WindowsFilteringPlatform`、`Win32_Security_Authorization`、`Win32_Storage_FileSystem`、`Win32_System_Rpc` 等 feature 与 `sha2`。
 - 数据表：无；持久 WFP 对象由系统 WFP 保存。
 
 ## 7. 已知限制与注意事项
@@ -84,4 +84,5 @@
 - [WFP 非管理员时引擎打开成功但枚举被拒绝](../../pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md) —— 不能假设非管理员一定在 `open` 阶段失败，测试需接受分步访问拒绝。
 - [入站IP封禁层与地址族校验](../../pitfalls/入站IP封禁层与地址族校验.md) —— 过滤规格校验必须允许同协议族的入站授权层，否则入站封禁写入被拒绝。
 - [WFP网络事件订阅未启用事件收集导致0x80320013](../../pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md) —— 订阅 CLASSIFY_DROP 前必须先调用 `FwpmEngineSetOption0` 启用 `FWPM_ENGINE_COLLECT_NET_EVENTS`。
+- [WFP事件进程路径为NT设备路径需先转盘符](../../pitfalls/WFP事件进程路径为NT设备路径需先转盘符.md) —— 事件 `appId` 为 `\Device\HarddiskVolumeN\...`，直接 `std::path::absolute` 会生成不存在的 `C:\device\...` 路径，解析时必须先经 `normalize_process_path`。
 - [目标IP规则需程序与远端地址双条件](../../pitfalls/目标IP规则需程序与远端地址双条件.md) —— 程序+目标需双条件过滤器，并依赖默认拦截会话阻止其余流量。

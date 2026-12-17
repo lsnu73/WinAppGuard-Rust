@@ -8,7 +8,7 @@
 - 隐性牵连：修改 `FirstRequestSession::start/refresh` 的 `allow_lan` 参数或 LAN 范围列表会同时影响 WFP 规格生成、`svc::first_request::refresh_session` 与局域网事件跳过判断；修改 `RuleManager::allows_program_any` 或 Allow 规则语义会影响提示去重；修改 `apply_first_request_decision` 的 allow/deny 语义会同时影响 `WfpBackend` 目标放行与前端弹窗按钮；事件订阅必须先启用 `FWPM_ENGINE_COLLECT_NET_EVENTS` 再启动动态会话，否则出现“阻断无提示”或 `0x80320013`；修改 `normalize_process_path` 或盘符映射会影响块事件路径与内置/规则白名单匹配。
 - 相关约束：[INV-016](../../invariants.md)、[INV-020](../../invariants.md)、[INV-031](../../invariants.md)
 - 代码索引：见 [README.md](README.md)
-- 易错点：见 [pitfalls/首次请求拦截必须先订阅阻断事件再启用会话.md](pitfalls/首次请求拦截必须先订阅阻断事件再启用会话.md)、[../../pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md](../../pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md)
+- 易错点：见 [pitfalls/首次请求拦截必须先订阅阻断事件再启用会话.md](pitfalls/首次请求拦截必须先订阅阻断事件再启用会话.md)、[../../pitfalls/WFP事件进程路径为NT设备路径需先转盘符.md](../../pitfalls/WFP事件进程路径为NT设备路径需先转盘符.md)、[../../pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md](../../pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md)
 - 决策依据：见 [decisions/白名单防火墙默认拦截与局域网放行.md](decisions/白名单防火墙默认拦截与局域网放行.md)
 
 ### 联网申请弹窗链路  `crates/ui/src/app.rs`、`crates/svc/src/first_request.rs`、`crates/contracts/src/prompt.rs`
