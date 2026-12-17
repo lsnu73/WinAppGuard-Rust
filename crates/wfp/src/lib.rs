@@ -10,7 +10,7 @@ pub mod naming;
 pub mod protection;
 pub mod strict;
 
-pub use block_events::{subscribe_block_events, BlockEvent, BlockSubscription};
+pub use block_events::{normalize_process_path, subscribe_block_events, BlockEvent, BlockSubscription};
 pub use engine::{
     inbound_ip_filter_key, ip_filter_key, program_filter_key, program_target_filter_key,
     FilterAction, FilterInfo, FilterSpec, SublayerInfo, WfpEngine, INBOUND_LAYERS, OUTBOUND_LAYERS,

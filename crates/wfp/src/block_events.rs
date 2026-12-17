@@ -5,6 +5,7 @@ use std::ffi::c_void;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
+use std::sync::OnceLock;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
@@ -163,9 +164,8 @@ fn parse_net_event(event: &FWPM_NET_EVENT5) -> Option<BlockEvent> {
                 .iter()
                 .map(|pair| u16::from_le_bytes(*pair))
                 .collect();
-            String::from_utf16_lossy(&units)
-                .trim_end_matches('\0')
-                .to_string()
+            let raw = String::from_utf16_lossy(&units);
+            normalize_process_path(&raw)
         } else {
             String::new()
         };
@@ -210,6 +210,120 @@ fn session_key() -> GUID {
     GUID::from_u128(value)
 }
 
+/// 盘符到 NT 设备路径的映射，例如 `\Device\HarddiskVolume3` -> `C:\`。
+fn dos_device_mapping() -> &'static [(String, String)] {
+    static MAPPING: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    MAPPING.get_or_init(|| {
+        use windows_sys::Win32::Storage::FileSystem::{GetLogicalDriveStringsW, QueryDosDeviceW};
+
+        let mut drives = vec![0u16; 512];
+        // SAFETY: drives 缓冲区可写且长度以 u16 个数传入。
+        let len = unsafe {
+            GetLogicalDriveStringsW(drives.len() as u32, drives.as_mut_ptr())
+        };
+        if len == 0 || len as usize >= drives.len() {
+            return Vec::new();
+        }
+        let mut mapping = Vec::new();
+        let mut cursor = 0usize;
+        while cursor < len as usize {
+            let start = cursor;
+            while cursor < len as usize && drives[cursor] != 0 {
+                cursor += 1;
+            }
+            if cursor == start {
+                break;
+            }
+            let root = String::from_utf16_lossy(&drives[start..cursor]);
+            cursor += 1;
+            let device_name = root.trim_end_matches('\\');
+            if device_name.is_empty() {
+                continue;
+            }
+            let wide: Vec<u16> = device_name
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut target = vec![0u16; 1024];
+            // SAFETY: wide 以 NUL 结尾，target 可写且容量以 u16 个数传入。
+            let written =
+                unsafe { QueryDosDeviceW(wide.as_ptr(), target.as_mut_ptr(), target.len() as u32) };
+            if written == 0 {
+                continue;
+            }
+            let first = &target[..written as usize];
+            let end = first.iter().position(|&c| c == 0).unwrap_or(first.len());
+            if end == 0 {
+                continue;
+            }
+            let device = String::from_utf16_lossy(&first[..end]);
+            mapping.push((device, root));
+        }
+        mapping
+    })
+}
+
+fn strip_drive_before_device(path: &str) -> Option<&str> {
+    let bytes = path.as_bytes();
+    if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
+        return None;
+    }
+    if bytes[2] != b'\\' && bytes[2] != b'/' {
+        return None;
+    }
+    let rest = &path[2..];
+    if rest.to_ascii_lowercase().starts_with(r"\device\") {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+/// 纯函数：按设备映射把 NT 设备路径转换为盘符路径；无法识别时返回 None。
+fn device_path_to_dos(path: &str, mapping: &[(String, String)]) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let prefixed = trimmed
+        .strip_prefix(r"\\?\GLOBALROOT")
+        .or_else(|| trimmed.strip_prefix(r"\??\"));
+    let candidate = prefixed.unwrap_or(trimmed);
+    // 兼容旧版本把 `\device\...` 交给 std::path::absolute 后得到的 `C:\device\...`。
+    let legacy_stripped = strip_drive_before_device(candidate);
+    let candidate = legacy_stripped.unwrap_or(candidate);
+    let lower = candidate.to_ascii_lowercase();
+    for (device, drive) in mapping {
+        let device_lower = device.trim_end_matches('\\').to_ascii_lowercase();
+        if device_lower.is_empty() {
+            continue;
+        }
+        let Some(rest_lower) = lower.strip_prefix(&device_lower) else {
+            continue;
+        };
+        if !rest_lower.is_empty() && !rest_lower.starts_with('\\') {
+            continue;
+        }
+        let rest = &candidate[device_lower.len()..];
+        let drive = drive.trim_end_matches('\\');
+        return Some(format!("{drive}{rest}"));
+    }
+    if prefixed.is_some() || legacy_stripped.is_some() {
+        return Some(candidate.to_string());
+    }
+    None
+}
+
+/// 将 WFP 事件中的 `appId` 路径规范化为盘符路径；已是盘符路径时原样保留。
+pub fn normalize_process_path(raw: &str) -> String {
+    let trimmed = raw.trim_end_matches('\0').trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    device_path_to_dos(trimmed, dos_device_mapping())
+        .unwrap_or_else(|| trimmed.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +349,63 @@ mod tests {
         assert_eq!(value.r#type, FWP_UINT32);
         // SAFETY: 刚刚构造的值类型为 FWP_UINT32。
         assert_eq!(unsafe { value.Anonymous.uint32 }, 1);
+    }
+
+    #[test]
+    fn device_paths_map_to_drive_letters() {
+        let mapping = vec![
+            (r"\Device\HarddiskVolume3".to_string(), r"C:\".to_string()),
+            (r"\Device\HarddiskVolume4".to_string(), r"D:\".to_string()),
+        ];
+        assert_eq!(
+            device_path_to_dos(
+                r"\device\harddiskvolume3\users\wang\appdata\local\programs\qoder cn\qoder cn.exe",
+                &mapping
+            )
+            .as_deref(),
+            Some(r"C:\users\wang\appdata\local\programs\qoder cn\qoder cn.exe")
+        );
+        assert_eq!(
+            device_path_to_dos(r"\Device\HarddiskVolume4\Apps\a.exe", &mapping).as_deref(),
+            Some(r"D:\Apps\a.exe")
+        );
+        assert_eq!(
+            device_path_to_dos(
+                r"\\?\GLOBALROOT\Device\HarddiskVolume3\Windows\lsass.exe",
+                &mapping
+            )
+            .as_deref(),
+            Some(r"C:\Windows\lsass.exe")
+        );
+        assert_eq!(
+            device_path_to_dos(r"\??\D:\Apps\b.exe", &mapping).as_deref(),
+            Some(r"D:\Apps\b.exe")
+        );
+        assert_eq!(
+            device_path_to_dos(
+                r"C:\device\harddiskvolume3\program files\keylink\resources\bin\keylinkcore.exe",
+                &mapping
+            )
+            .as_deref(),
+            Some(r"C:\program files\keylink\resources\bin\keylinkcore.exe")
+        );
+    }
+
+    #[test]
+    fn dos_paths_and_unknown_devices_are_left_unchanged() {
+        let mapping = vec![(r"\Device\HarddiskVolume3".to_string(), r"C:\".to_string())];
+        assert_eq!(device_path_to_dos(r"C:\Apps\app.exe", &mapping), None);
+        assert_eq!(
+            device_path_to_dos(r"\Device\HarddiskVolume9\app.exe", &mapping),
+            None
+        );
+        assert_eq!(
+            device_path_to_dos(r"\Device\HarddiskVolume30\app.exe", &mapping),
+            None
+        );
+        assert_eq!(device_path_to_dos("  ", &mapping), None);
+        assert_eq!(normalize_process_path(r"C:\Apps\app.exe"), r"C:\Apps\app.exe");
+        assert_eq!(normalize_process_path("  \0"), "");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # WFP过滤封装
 
-- 最后校验：2026-12-17（@ `master`）
+- 最后校验：2026-12-18（@ `master`）
 - 状态：开发中
 
 ## 1. 业务需求
@@ -19,7 +19,7 @@
 - IP 与入站封禁：`add_ip_block` 按地址族选出站层写 `RuleIp` 阻止；`add_inbound_ip_block` 按地址族选 `INBOUND_LAYERS` 写非持久入站阻止，键由 `inbound_ip_filter_key(feature, address, layer)` 生成。
 - 目标 IP 过滤器：`add_program_target_filter_scoped` 仅写目标 IP 所属协议族一层，键由 `program_target_filter_key` 生成；`delete_program_target_filter` 按 key 清理。
 - 严格模式：`crates/wfp/src/strict.rs:StrictSession::start` 打开动态引擎、确保子层后写入白名单放行与两条阻止全部过滤器；`refresh` 用 `replace_filters` 在同一事务替换旧过滤器，Drop 关闭动态引擎撤销全部会话过滤器。
-- 事件订阅：`crates/wfp/src/block_events.rs:subscribe_block_events` 打开独立引擎会话后先调用 `FwpmEngineSetOption0(engine, FWPM_ENGINE_COLLECT_NET_EVENTS, FWP_UINT32=1)`，失败关闭引擎返回错误；成功后调用 `FwpmNetEventSubscribe4` 注册回调，解析 `CLASSIFY_DROP` 的进程路径、远端地址/端口、协议、filterId 与时间戳，Drop 取消订阅并关闭引擎。
+- 事件订阅：`crates/wfp/src/block_events.rs:subscribe_block_events` 打开独立引擎会话后先调用 `FwpmEngineSetOption0(engine, FWPM_ENGINE_COLLECT_NET_EVENTS, FWP_UINT32=1)`，失败关闭引擎返回错误；成功后调用 `FwpmNetEventSubscribe4` 注册回调，解析 `CLASSIFY_DROP` 的进程路径、远端地址/端口、协议、filterId 与时间戳；`normalize_process_path` 通过 `QueryDosDeviceW` 逻辑盘映射把 NT 设备路径、`\??\` 与 `\?\GLOBALROOT` 路径转为盘符路径，并兼容旧 `C:\device\...` 形式，未知设备保持原样；Drop 取消订阅并关闭引擎。
 - 错误映射：`crates/wfp/src/error.rs:describe_error_code` 将 `0x80320013` 映射为 `FWP_E_NET_EVENTS_DISABLED`，与访问拒绝/已存在/未找到等一并映射为可读错误。
 
 ## 3. 涉及文件
@@ -28,7 +28,7 @@
 |---|---|---|---|
 | `crates/wfp/src/engine.rs` | WFP 会话、子层、过滤器与事务封装 | `WfpEngine`、`FilterSpec`、`with_ip_range`、`add_program_filter_scoped`、`add_program_target_filter_scoped`、`validate_spec_fields` | 依赖 Win32 WFP API、`guid`、`naming`、`protection`、`dacl` |
 | `crates/wfp/src/first_request.rs` | 白名单防火墙动态会话 | `FirstRequestSession`、`build_specs`、`lan_ipv4_ranges`、`lan_ipv6_ranges`、`is_lan_address` | 放行内置程序与可选局域网范围 + 双栈 block-all |
-| `crates/wfp/src/block_events.rs` | WFP 拦截事件订阅 | `subscribe_block_events`、`collect_net_events_value`、`BlockEvent`、`BlockSubscription` | 订阅前启用网络事件收集；独立引擎会话；需要管理员权限 |
+| `crates/wfp/src/block_events.rs` | WFP 拦截事件订阅与路径规范化 | `subscribe_block_events`、`collect_net_events_value`、`normalize_process_path`、`device_path_to_dos`、`BlockEvent`、`BlockSubscription` | 订阅前启用网络事件收集；独立引擎会话；盘符映射使用 OnceLock 缓存；需要管理员权限 |
 | `crates/wfp/src/error.rs` | WFP 错误映射 | `WfpError`、`map_error`、`describe_error_code` | 含 `FWP_E_NET_EVENTS_DISABLED` |
 | `crates/wfp/src/guid.rs` | 固定子层键、权重与确定性 FilterKey | `SUBLAYER_KEY`、`SUBLAYER_WEIGHT`、`WEIGHT_BLOCK`、`WEIGHT_ALLOW`、`WEIGHT_BLOCK_ALL`、`WEIGHT_ALLOW_TARGET`、`build_filter_key` | 确定性键格式属于兼容契约 |
 | `crates/wfp/src/naming.rs` | 描述前缀解析与显示名 | `DESCRIPTION_ROOT`、`filter_description`、`feature_of` | AppGuard 前缀与格式版本 1 |
@@ -46,7 +46,7 @@
 
 ## 5. 对外接口
 
-- Rust 库：`crates/wfp/src/lib.rs` 导出 `WfpEngine`、`FilterSpec`、`FilterAction`、`StrictSession`、`FirstRequestSession`、`program_filter_key`、`ip_filter_key`、`inbound_ip_filter_key`、`OUTBOUND_LAYERS`、`INBOUND_LAYERS`、`SUBLAYER_KEY`、`build_filter_key`、`validate_program_path`、`subscribe_block_events`、`BlockEvent`、`is_lan_address`、`lan_ipv4_ranges`、`lan_ipv6_ranges` 等。
+- Rust 库：`crates/wfp/src/lib.rs` 导出 `WfpEngine`、`FilterSpec`、`FilterAction`、`StrictSession`、`FirstRequestSession`、`program_filter_key`、`ip_filter_key`、`inbound_ip_filter_key`、`OUTBOUND_LAYERS`、`INBOUND_LAYERS`、`SUBLAYER_KEY`、`build_filter_key`、`validate_program_path`、`subscribe_block_events`、`normalize_process_path`、`BlockEvent`、`is_lan_address`、`lan_ipv4_ranges`、`lan_ipv6_ranges` 等。
 - 诊断 CLI：`crates/wfp/src/bin/wfp-smoke.rs`，默认目标系统目录 `notepad.exe`，需要管理员权限验证写入路径。
 - WFP 对象：子层 GUID `6b1f0d2a-8e34-4c77-9f5b-2a7d3c8e1b60`，权重 0xFFFF；过滤器描述前缀 `AppGuard|1|`。
 
@@ -59,7 +59,7 @@
 ## 7. 已知限制与注意事项
 
 - 真实写入、删除、IP、入站 IP、严格模式与拦截事件订阅测试需要管理员：`cargo test -p wfp --test admin_wfp -- --ignored --nocapture`；普通测试覆盖规格构建、范围分类、错误映射与非管理员降级。
-- `subscribe_block_events` 使用独立 WFP 引擎会话，订阅前启用 `FWPM_ENGINE_COLLECT_NET_EVENTS`；网络事件收集开关由系统保留，非管理员或设置/订阅失败返回 `AccessDenied`/API 错误，审计服务将其视为可降级来源。
+- `subscribe_block_events` 使用独立 WFP 引擎会话，订阅前启用 `FWPM_ENGINE_COLLECT_NET_EVENTS`；网络事件收集开关由系统保留，非管理员或设置/订阅失败返回 `AccessDenied`/API 错误，审计服务将其视为可降级来源。事件中的 `appId` 可能是 `\Device\HarddiskVolumeN\...`，必须先经 `normalize_process_path` 映射为盘符路径再用于规则匹配、提示去重与审计展示。
 - 非管理员下 `FwpmEngineOpen0` 可能成功，但枚举或写入返回 `AccessDenied`，调用方必须按操作结果处理而非只看 open。
 - 规则元数据与分组/到期由服务端 `RuleManager` 保存，WFP 只承载执行过滤器；旧 C# WFP 过滤器迁移与篡改自动重建尚未实现。
 - 修改子层 GUID、权重、描述前缀或过滤器键种子会导致既有持久过滤器无法识别和清理；新增 LAN 范围过滤器 key 使用 `first-request|lan-allow|...`，不得与程序放行 key 冲突，见 [map.md](../../map.md)。
