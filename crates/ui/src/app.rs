@@ -5672,7 +5672,12 @@ impl WagApp {
                     format_bytes(status.rate_in_bps)
                 ));
                 ui.separator();
-                ui.label(format!("PPS {}", status.pps));
+                let pps_text = if status.sampled {
+                    format!("PPS ~{}", status.pps)
+                } else {
+                    format!("PPS {}", status.pps)
+                };
+                ui.label(pps_text);
                 ui.separator();
                 ui.label(format!(
                     "{} {}",
@@ -5719,6 +5724,22 @@ impl WagApp {
                     adapter_resp.on_hover_text(hover);
                 }
             });
+
+            if status.sampled {
+                egui::Frame::group(ui.style())
+                    .stroke(egui::Stroke::new(1.0, TRAFFIC_CAUTION_COLOR))
+                    .show(ui, |ui| {
+                        ui.colored_label(
+                            TRAFFIC_CAUTION_COLOR,
+                            egui::RichText::new(lang.pick(
+                                "高流量采样估算中（1/N 估算，数值为近似值）",
+                                "High traffic sampling active (estimated values)",
+                            ))
+                            .strong(),
+                        );
+                    });
+                ui.add_space(4.0);
+            }
         }
         let last_error = view
             .as_ref()
@@ -6143,12 +6164,28 @@ impl WagApp {
                 ui.separator();
                 ui.label(format!(
                     "{}: {}",
+                    lang.pick("IOC 坏行", "IOC bad lines"),
+                    status.ioc_bad_lines
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{}: {}",
                     lang.pick("IOC 来源时间", "IOC source"),
                     status
                         .ioc_source_unix_ms
                         .map(format_local_time)
                         .unwrap_or_else(|| "-".to_string())
                 ));
+                if status.ioc_dataset_ip_count > 0 || status.ioc_dataset_domain_count > 0 {
+                    ui.separator();
+                    ui.label(format!(
+                        "{}: {} IP / {} {}",
+                        lang.pick("IOC 数据集", "IOC dataset"),
+                        status.ioc_dataset_ip_count,
+                        status.ioc_dataset_domain_count,
+                        lang.pick("域名", "domains")
+                    ));
+                }
                 if let Some(last_alert) = status.last_alert_unix_ms {
                     ui.separator();
                     ui.label(format!(
@@ -9966,6 +10003,7 @@ mod tests {
                 "rateInBps": 4096,
                 "rateOutBps": 1024,
                 "pps": 30,
+                "sampled": true,
                 "dropped": 2
             },
             "series": {
@@ -10004,6 +10042,7 @@ mod tests {
         assert_eq!(view.status.adapter_count, 2);
         assert_eq!(view.status.failed_adapter_count, 1);
         assert_eq!(view.status.rate_in_bps, 4096);
+        assert!(view.status.sampled);
         assert_eq!(view.series.interval_ms, 1000);
         assert_eq!(view.series.bytes_in, vec![0, 100, 200]);
         assert_eq!(view.series.bytes_out, vec![10, 20]);
@@ -10038,6 +10077,7 @@ mod tests {
         .unwrap();
         assert!(minimal.programs.is_empty());
         assert!(!minimal.status.npcap_available);
+        assert!(!minimal.status.sampled);
         assert_eq!(
             series_max(&minimal.series.bytes_in, &minimal.series.bytes_out),
             0

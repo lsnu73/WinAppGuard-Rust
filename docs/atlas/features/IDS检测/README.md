@@ -59,9 +59,11 @@
 - 告警保留期与 1000 条上限同时生效；抑制匹配基于规则/进程/目标，忽略已过期项；清空只清告警不删除抑制。
 - `alert.*` 权限在受保护模式所有者下免 UAC；未启用受保护模式的普通界面仍通过 UAC 助手。
 
+- ThreatFox 运维状态与界面：`ThreatFoxIocStore` 累计坏行 `bad_lines()`，域名与 URL host 统一过滤硬白名单，加载/重载失败保留旧库/旧阈值/旧坏行；`IdsStatusDto` 增加 `ioc_bad_lines/ioc_last_attempt_unix_ms/ioc_dataset_*`，IDS 页展示坏行与 dataset 计数；threatfox/datasets.json 读取生成时间与 IP/域名计数。
 ## 8. 业务规则
 
 - [INV-021](../../invariants.md) —— 检测默认关闭、只读取连接与协议元数据，缺组件/权限失败降级不崩溃。
+- [INV-025](../../invariants.md) —— IOC 加载失败保留旧库、白名单过滤与坏行计数、dataset 仅完整时追加。
 - [INV-008](../../invariants.md) —— IDS 写命令与告警元数据命令按令牌/所有者身份授权，失败关闭。
 - [INV-016](../../invariants.md) —— 告警封禁只使用动态 WFP 会话与非持久过滤器。
 
