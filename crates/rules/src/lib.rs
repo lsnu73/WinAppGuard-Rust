@@ -18,6 +18,8 @@ pub use folder::{scan_folder_exe, MAX_FOLDER_RULES};
 pub use model::{
     normalize_group, paths_equal, BatchOutcome, Rule, RuleAction, RuleBook, RuleError, RuleKind,
 };
-pub use naming::{build_ip_rule_name, build_program_rule_name, RULE_PREFIX};
+pub use naming::{
+    build_ip_rule_name, build_program_rule_name, build_program_rule_name_target, RULE_PREFIX,
+};
 pub use scope::{RuleProtocol, RuleScope};
 pub use strict::plan_strict_permitted;

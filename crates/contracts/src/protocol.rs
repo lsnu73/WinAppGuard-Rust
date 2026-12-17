@@ -136,6 +136,28 @@ pub struct StatusPayload {
     pub strict_mode_lockdown_active: bool,
     #[serde(default)]
     pub strict_mode_lockdown_remaining_seconds: u64,
+    #[serde(default)]
+    pub protected_mode: bool,
+    #[serde(default)]
+    pub owner_sid: Option<String>,
+    #[serde(default)]
+    pub key_fingerprint: Option<String>,
+    #[serde(default)]
+    pub auth_rejections: u64,
+    #[serde(default)]
+    pub ids_enabled: bool,
+    #[serde(default)]
+    pub ids_collecting: bool,
+    #[serde(default)]
+    pub ids_alerts_new: u32,
+    #[serde(default)]
+    pub network_detection_enabled: bool,
+    #[serde(default)]
+    pub network_detection_collecting: bool,
+    #[serde(default)]
+    pub network_alerts_new: u32,
+    #[serde(default)]
+    pub incidents_active: u32,
 }
 
 #[derive(Debug, Error)]

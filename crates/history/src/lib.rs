@@ -4,20 +4,21 @@
 //! `<file>.corrupt-<timestamp>` 后重建，不静默覆盖坏文件。
 
 use contracts::{
-    AuditEventDto, AuditQueryRequest, DnsQueryRequest, DnsRecordDto, TrafficAdapterDto,
-    TrafficProgramDto,
+    AuditEventDto, AuditQueryRequest, DnsQueryRequest, DnsRecordDto, IncidentDto, IncidentEdgeDto,
+    IncidentNodeDto, TrafficAdapterDto, TrafficProgramDto,
 };
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 pub const AUDIT_ROW_LIMIT: usize = 5000;
 pub const DNS_ROW_LIMIT: usize = 5000;
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Error)]
 pub enum HistoryError {
@@ -446,6 +447,277 @@ impl HistoryDb {
         Ok(programs)
     }
 
+    // ------------------------------------------------------------------
+    // 事件链（schema v2）
+    // ------------------------------------------------------------------
+
+    /// 事务内 upsert 事件链及其节点/边；保留 incident id，节点 id 映射为自增行 id。
+    pub fn upsert_incident(&self, incident: &IncidentDto) -> Result<(), HistoryError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO incidents(id, story, title, status, confidence, root_pid, root_start_unix_ms, \
+             first_unix_ms, last_unix_ms, truncated, dismiss_reason, updated_unix_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+             ON CONFLICT(id) DO UPDATE SET story = excluded.story, title = excluded.title, \
+             status = excluded.status, confidence = excluded.confidence, root_pid = excluded.root_pid, \
+             root_start_unix_ms = excluded.root_start_unix_ms, first_unix_ms = excluded.first_unix_ms, \
+             last_unix_ms = excluded.last_unix_ms, truncated = excluded.truncated, \
+             dismiss_reason = excluded.dismiss_reason, updated_unix_ms = excluded.updated_unix_ms",
+            rusqlite::params![
+                incident.id,
+                incident.story,
+                incident.title,
+                incident.status,
+                incident.confidence,
+                i64::from(incident.root_pid),
+                incident.root_start_unix_ms,
+                incident.first_unix_ms,
+                incident.last_unix_ms,
+                i64::from(incident.truncated),
+                incident.dismiss_reason,
+                now_unix_ms(),
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM incident_nodes WHERE incident_id = ?1",
+            [incident.id],
+        )?;
+        tx.execute(
+            "DELETE FROM incident_edges WHERE incident_id = ?1",
+            [incident.id],
+        )?;
+
+        let mut node_ids: HashMap<i64, i64> = HashMap::new();
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO incident_nodes(incident_id, node_index, kind, observed_unix_ms, \
+                 source_time_unix_ms, source, exe_path, pid, process_start_unix_ms, parent_pid, \
+                 parent_start_unix_ms, attribution_exact, lolbin_rule, remote, remote_port, protocol, \
+                 domain, signature_id, category, confidence, block_ref, verdict, uncertain) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+                 ?18, ?19, ?20, ?21, ?22, ?23)",
+            )?;
+            for (index, node) in incident.nodes.iter().enumerate() {
+                stmt.execute(rusqlite::params![
+                    incident.id,
+                    index as i64,
+                    node.kind,
+                    node.observed_unix_ms,
+                    node.source_time_unix_ms,
+                    node.source,
+                    node.exe_path,
+                    i64::from(node.pid),
+                    node.process_start_unix_ms,
+                    i64::from(node.parent_pid),
+                    node.parent_start_unix_ms,
+                    i64::from(node.attribution_exact),
+                    node.lolbin_rule,
+                    node.remote,
+                    i64::from(node.remote_port),
+                    node.protocol,
+                    node.domain,
+                    node.signature_id,
+                    node.category,
+                    node.confidence,
+                    node.block_ref,
+                    node.verdict,
+                    i64::from(node.uncertain),
+                ])?;
+                let row_id = tx.last_insert_rowid();
+                node_ids.insert(node.id, row_id);
+            }
+        }
+
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO incident_edges(incident_id, from_node_id, to_node_id, relation, \
+                 evidence_text, weight, uncertain, edge_time_unix_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for edge in &incident.edges {
+                let from_node_id = node_ids
+                    .get(&edge.from_node_id)
+                    .copied()
+                    .unwrap_or(edge.from_node_id);
+                let to_node_id = node_ids
+                    .get(&edge.to_node_id)
+                    .copied()
+                    .unwrap_or(edge.to_node_id);
+                stmt.execute(rusqlite::params![
+                    incident.id,
+                    from_node_id,
+                    to_node_id,
+                    edge.relation,
+                    edge.evidence_text,
+                    edge.weight,
+                    i64::from(edge.uncertain),
+                    edge.edge_time_unix_ms,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 读取单条事件链（含按 node_index/插入顺序排列的节点与边）。
+    pub fn get_incident(&self, id: i64) -> Result<Option<IncidentDto>, HistoryError> {
+        let conn = self.lock();
+        let mut incident = conn
+            .query_row(
+                "SELECT id, story, title, status, confidence, root_pid, root_start_unix_ms, \
+                 first_unix_ms, last_unix_ms, truncated, dismiss_reason \
+                 FROM incidents WHERE id = ?1",
+                [id],
+                read_incident_row,
+            )
+            .optional()?;
+        let Some(incident) = incident.as_mut() else {
+            return Ok(None);
+        };
+
+        {
+            let mut stmt = conn.prepare(
+                "SELECT id, kind, observed_unix_ms, source_time_unix_ms, source, exe_path, pid, \
+                 process_start_unix_ms, parent_pid, parent_start_unix_ms, attribution_exact, \
+                 lolbin_rule, remote, remote_port, protocol, domain, signature_id, category, \
+                 confidence, block_ref, verdict, uncertain \
+                 FROM incident_nodes WHERE incident_id = ?1 ORDER BY node_index ASC, id ASC",
+            )?;
+            let rows = stmt.query_map([id], read_node_row)?;
+            for row in rows {
+                incident.nodes.push(row?);
+            }
+        }
+        {
+            let mut stmt = conn.prepare(
+                "SELECT from_node_id, to_node_id, relation, evidence_text, weight, uncertain, \
+                 edge_time_unix_ms FROM incident_edges WHERE incident_id = ?1 ORDER BY id ASC",
+            )?;
+            let rows = stmt.query_map([id], read_edge_row)?;
+            for row in rows {
+                incident.edges.push(row?);
+            }
+        }
+        Ok(Some(incident.clone()))
+    }
+
+    /// 查询事件链摘要（nodes/edges 为空），按 last_unix_ms DESC、id DESC 排序。
+    pub fn query_incidents(
+        &self,
+        status: Option<&str>,
+        story: Option<&str>,
+        min_confidence: Option<i32>,
+        limit: usize,
+    ) -> Result<Vec<IncidentDto>, HistoryError> {
+        let limit = limit.clamp(1, 500) as i64;
+        let mut clauses: Vec<&str> = Vec::new();
+        let mut values: Vec<Value> = Vec::new();
+        if let Some(status) = status
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("all"))
+        {
+            clauses.push("status = ?");
+            values.push(Value::Text(status.to_string()));
+        }
+        if let Some(story) = story
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("all"))
+        {
+            clauses.push("story = ?");
+            values.push(Value::Text(story.to_string()));
+        }
+        if let Some(min_confidence) = min_confidence {
+            clauses.push("confidence >= ?");
+            values.push(Value::Integer(i64::from(min_confidence)));
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
+        };
+        values.push(Value::Integer(limit));
+        let sql = format!(
+            "SELECT id, story, title, status, confidence, root_pid, root_start_unix_ms, \
+             first_unix_ms, last_unix_ms, truncated, dismiss_reason FROM incidents{where_sql} \
+             ORDER BY last_unix_ms DESC, id DESC LIMIT ?"
+        );
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), read_incident_row)?;
+        let mut incidents = Vec::new();
+        for row in rows {
+            incidents.push(row?);
+        }
+        Ok(incidents)
+    }
+
+    /// 清空事件链表，返回删除的事件链条数。
+    pub fn clear_incidents(&self) -> Result<usize, HistoryError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM incident_edges", [])?;
+        tx.execute("DELETE FROM incident_nodes", [])?;
+        let deleted = tx.execute("DELETE FROM incidents", [])?;
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    /// 删除超期（retention_days 天）及超出 max_rows 的最旧事件链，返回删除条数。
+    pub fn prune_incidents(
+        &self,
+        retention_days: u32,
+        max_rows: usize,
+    ) -> Result<usize, HistoryError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let mut deleted = 0usize;
+
+        if retention_days > 0 {
+            let cutoff =
+                now_unix_ms().saturating_sub(i64::from(retention_days).saturating_mul(86_400_000));
+            tx.execute(
+                "DELETE FROM incident_edges WHERE incident_id IN \
+                 (SELECT id FROM incidents WHERE last_unix_ms < ?1)",
+                [cutoff],
+            )?;
+            tx.execute(
+                "DELETE FROM incident_nodes WHERE incident_id IN \
+                 (SELECT id FROM incidents WHERE last_unix_ms < ?1)",
+                [cutoff],
+            )?;
+            deleted += tx.execute("DELETE FROM incidents WHERE last_unix_ms < ?1", [cutoff])?;
+        }
+
+        if max_rows > 0 {
+            let max_rows = max_rows as i64;
+            tx.execute(
+                "DELETE FROM incident_edges WHERE incident_id NOT IN \
+                 (SELECT id FROM incidents ORDER BY last_unix_ms DESC, id DESC LIMIT ?1)",
+                [max_rows],
+            )?;
+            tx.execute(
+                "DELETE FROM incident_nodes WHERE incident_id NOT IN \
+                 (SELECT id FROM incidents ORDER BY last_unix_ms DESC, id DESC LIMIT ?1)",
+                [max_rows],
+            )?;
+            deleted += tx.execute(
+                "DELETE FROM incidents WHERE id NOT IN \
+                 (SELECT id FROM incidents ORDER BY last_unix_ms DESC, id DESC LIMIT ?1)",
+                [max_rows],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    pub fn incident_count(&self) -> Result<usize, HistoryError> {
+        let conn = self.lock();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM incidents", [], |row| row.get(0))?;
+        Ok(count.max(0) as usize)
+    }
+
     pub fn schema_version(&self) -> Result<Option<i64>, HistoryError> {
         let conn = self.lock();
         let value = conn
@@ -458,6 +730,191 @@ impl HistoryDb {
         Ok(value.and_then(|v| v.parse().ok()))
     }
 }
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn read_incident_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IncidentDto> {
+    Ok(IncidentDto {
+        id: row.get(0)?,
+        story: row.get(1)?,
+        title: row.get(2)?,
+        status: row.get(3)?,
+        confidence: row.get(4)?,
+        root_pid: row.get::<_, i64>(5)? as u32,
+        root_start_unix_ms: row.get(6)?,
+        first_unix_ms: row.get(7)?,
+        last_unix_ms: row.get(8)?,
+        truncated: row.get::<_, i64>(9)? != 0,
+        dismiss_reason: row.get(10)?,
+        nodes: Vec::new(),
+        edges: Vec::new(),
+    })
+}
+
+fn read_node_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IncidentNodeDto> {
+    Ok(IncidentNodeDto {
+        id: row.get(0)?,
+        kind: row.get(1)?,
+        observed_unix_ms: row.get(2)?,
+        source_time_unix_ms: row.get(3)?,
+        source: row.get(4)?,
+        exe_path: row.get(5)?,
+        pid: row.get::<_, i64>(6)? as u32,
+        process_start_unix_ms: row.get(7)?,
+        parent_pid: row.get::<_, i64>(8)? as u32,
+        parent_start_unix_ms: row.get(9)?,
+        attribution_exact: row.get::<_, i64>(10)? != 0,
+        lolbin_rule: row.get(11)?,
+        remote: row.get(12)?,
+        remote_port: row.get::<_, i64>(13)? as u32,
+        protocol: row.get(14)?,
+        domain: row.get(15)?,
+        signature_id: row.get(16)?,
+        category: row.get(17)?,
+        confidence: row.get(18)?,
+        block_ref: row.get(19)?,
+        verdict: row.get(20)?,
+        uncertain: row.get::<_, i64>(21)? != 0,
+    })
+}
+
+fn read_edge_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IncidentEdgeDto> {
+    Ok(IncidentEdgeDto {
+        from_node_id: row.get(0)?,
+        to_node_id: row.get(1)?,
+        relation: row.get(2)?,
+        evidence_text: row.get(3)?,
+        weight: row.get(4)?,
+        uncertain: row.get::<_, i64>(5)? != 0,
+        edge_time_unix_ms: row.get(6)?,
+    })
+}
+
+const SCHEMA_SQL: &str = "
+        CREATE TABLE IF NOT EXISTS meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS audit_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            time_unix_ms INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            process_path TEXT NOT NULL DEFAULT '',
+            remote_address TEXT NOT NULL DEFAULT '',
+            payload TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_events(time_unix_ms);
+        CREATE INDEX IF NOT EXISTS idx_audit_kind ON audit_events(kind);
+        CREATE TABLE IF NOT EXISTS dns_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            time_unix_ms INTEGER NOT NULL,
+            pid INTEGER NOT NULL,
+            process_path TEXT NOT NULL DEFAULT '',
+            process_name TEXT NOT NULL DEFAULT '',
+            query_name TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT '',
+            event_id INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_dns_time ON dns_events(time_unix_ms);
+        CREATE INDEX IF NOT EXISTS idx_dns_query ON dns_events(query_name);
+        CREATE TABLE IF NOT EXISTS traffic_programs (
+            key TEXT PRIMARY KEY,
+            path TEXT,
+            name TEXT NOT NULL DEFAULT '',
+            is_path_known INTEGER NOT NULL DEFAULT 0,
+            pids TEXT NOT NULL DEFAULT '[]',
+            bytes_in INTEGER NOT NULL DEFAULT 0,
+            bytes_out INTEGER NOT NULL DEFAULT 0,
+            tcp_bytes_in INTEGER NOT NULL DEFAULT 0,
+            tcp_bytes_out INTEGER NOT NULL DEFAULT 0,
+            udp_bytes_in INTEGER NOT NULL DEFAULT 0,
+            udp_bytes_out INTEGER NOT NULL DEFAULT 0,
+            packets_in INTEGER NOT NULL DEFAULT 0,
+            packets_out INTEGER NOT NULL DEFAULT 0,
+            last_seen_unix_ms INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS traffic_adapters (
+            device TEXT PRIMARY KEY,
+            name TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT 'stopped',
+            last_error TEXT,
+            bytes_in INTEGER NOT NULL DEFAULT 0,
+            bytes_out INTEGER NOT NULL DEFAULT 0,
+            tcp_bytes_in INTEGER NOT NULL DEFAULT 0,
+            tcp_bytes_out INTEGER NOT NULL DEFAULT 0,
+            udp_bytes_in INTEGER NOT NULL DEFAULT 0,
+            udp_bytes_out INTEGER NOT NULL DEFAULT 0,
+            tcp_packets INTEGER NOT NULL DEFAULT 0,
+            udp_packets INTEGER NOT NULL DEFAULT 0,
+            received INTEGER NOT NULL DEFAULT 0,
+            dropped INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS incidents (
+            id INTEGER PRIMARY KEY,
+            story TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active',
+            confidence INTEGER NOT NULL DEFAULT 0,
+            root_pid INTEGER NOT NULL DEFAULT 0,
+            root_start_unix_ms INTEGER NOT NULL DEFAULT 0,
+            first_unix_ms INTEGER NOT NULL DEFAULT 0,
+            last_unix_ms INTEGER NOT NULL DEFAULT 0,
+            truncated INTEGER NOT NULL DEFAULT 0,
+            dismiss_reason TEXT,
+            updated_unix_ms INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_incidents_last ON incidents(last_unix_ms DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status, last_unix_ms);
+        CREATE INDEX IF NOT EXISTS idx_incidents_story ON incidents(story, last_unix_ms);
+        CREATE TABLE IF NOT EXISTS incident_nodes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            incident_id INTEGER NOT NULL,
+            node_index INTEGER NOT NULL,
+            kind TEXT NOT NULL DEFAULT '',
+            observed_unix_ms INTEGER NOT NULL DEFAULT 0,
+            source_time_unix_ms INTEGER,
+            source TEXT NOT NULL DEFAULT '',
+            exe_path TEXT,
+            pid INTEGER NOT NULL DEFAULT 0,
+            process_start_unix_ms INTEGER NOT NULL DEFAULT 0,
+            parent_pid INTEGER NOT NULL DEFAULT 0,
+            parent_start_unix_ms INTEGER,
+            attribution_exact INTEGER NOT NULL DEFAULT 0,
+            lolbin_rule TEXT,
+            remote TEXT,
+            remote_port INTEGER NOT NULL DEFAULT 0,
+            protocol TEXT,
+            domain TEXT,
+            signature_id TEXT,
+            category TEXT,
+            confidence INTEGER NOT NULL DEFAULT 0,
+            block_ref TEXT,
+            verdict TEXT NOT NULL DEFAULT 'none',
+            uncertain INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(incident_id) REFERENCES incidents(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_incident_nodes_incident
+            ON incident_nodes(incident_id, node_index);
+        CREATE TABLE IF NOT EXISTS incident_edges (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            incident_id INTEGER NOT NULL,
+            from_node_id INTEGER NOT NULL DEFAULT 0,
+            to_node_id INTEGER NOT NULL DEFAULT 0,
+            relation TEXT NOT NULL DEFAULT '',
+            evidence_text TEXT NOT NULL DEFAULT '',
+            weight INTEGER NOT NULL DEFAULT 0,
+            uncertain INTEGER NOT NULL DEFAULT 0,
+            edge_time_unix_ms INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(incident_id) REFERENCES incidents(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_incident_edges_incident
+            ON incident_edges(incident_id, id);
+    ";
 
 fn prune_table(
     conn: &Connection,
@@ -523,66 +980,11 @@ fn connect_and_init(path: &Path) -> Result<Connection, HistoryError> {
 }
 
 fn init_schema(conn: &Connection) -> Result<(), HistoryError> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS meta (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS audit_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            time_unix_ms INTEGER NOT NULL,
-            kind TEXT NOT NULL,
-            process_path TEXT NOT NULL DEFAULT '',
-            remote_address TEXT NOT NULL DEFAULT '',
-            payload TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_events(time_unix_ms);
-        CREATE INDEX IF NOT EXISTS idx_audit_kind ON audit_events(kind);
-        CREATE TABLE IF NOT EXISTS dns_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            time_unix_ms INTEGER NOT NULL,
-            pid INTEGER NOT NULL,
-            process_path TEXT NOT NULL DEFAULT '',
-            process_name TEXT NOT NULL DEFAULT '',
-            query_name TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT '',
-            event_id INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE INDEX IF NOT EXISTS idx_dns_time ON dns_events(time_unix_ms);
-        CREATE INDEX IF NOT EXISTS idx_dns_query ON dns_events(query_name);
-        CREATE TABLE IF NOT EXISTS traffic_programs (
-            key TEXT PRIMARY KEY,
-            path TEXT,
-            name TEXT NOT NULL DEFAULT '',
-            is_path_known INTEGER NOT NULL DEFAULT 0,
-            pids TEXT NOT NULL DEFAULT '[]',
-            bytes_in INTEGER NOT NULL DEFAULT 0,
-            bytes_out INTEGER NOT NULL DEFAULT 0,
-            tcp_bytes_in INTEGER NOT NULL DEFAULT 0,
-            tcp_bytes_out INTEGER NOT NULL DEFAULT 0,
-            udp_bytes_in INTEGER NOT NULL DEFAULT 0,
-            udp_bytes_out INTEGER NOT NULL DEFAULT 0,
-            packets_in INTEGER NOT NULL DEFAULT 0,
-            packets_out INTEGER NOT NULL DEFAULT 0,
-            last_seen_unix_ms INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE TABLE IF NOT EXISTS traffic_adapters (
-            device TEXT PRIMARY KEY,
-            name TEXT NOT NULL DEFAULT '',
-            state TEXT NOT NULL DEFAULT 'stopped',
-            last_error TEXT,
-            bytes_in INTEGER NOT NULL DEFAULT 0,
-            bytes_out INTEGER NOT NULL DEFAULT 0,
-            tcp_bytes_in INTEGER NOT NULL DEFAULT 0,
-            tcp_bytes_out INTEGER NOT NULL DEFAULT 0,
-            udp_bytes_in INTEGER NOT NULL DEFAULT 0,
-            udp_bytes_out INTEGER NOT NULL DEFAULT 0,
-            tcp_packets INTEGER NOT NULL DEFAULT 0,
-            udp_packets INTEGER NOT NULL DEFAULT 0,
-            received INTEGER NOT NULL DEFAULT 0,
-            dropped INTEGER NOT NULL DEFAULT 0
-        );",
-    )?;
+    let user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if user_version > SCHEMA_VERSION {
+        return Err(HistoryError::Sqlite(rusqlite::Error::InvalidQuery));
+    }
+    conn.execute_batch(SCHEMA_SQL)?;
     let existing: Option<String> = conn
         .query_row(
             "SELECT value FROM meta WHERE key = 'schema_version'",
@@ -590,17 +992,19 @@ fn init_schema(conn: &Connection) -> Result<(), HistoryError> {
             |row| row.get(0),
         )
         .optional()?;
-    match existing.and_then(|v| v.parse::<i64>().ok()) {
-        Some(version) if version > SCHEMA_VERSION => {
-            return Err(HistoryError::Sqlite(rusqlite::Error::InvalidQuery));
-        }
-        Some(_) => {}
-        None => {
-            conn.execute(
-                "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?1)",
-                rusqlite::params![SCHEMA_VERSION.to_string()],
-            )?;
-        }
+    let existing_version = existing
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(0);
+    if existing_version > SCHEMA_VERSION {
+        return Err(HistoryError::Sqlite(rusqlite::Error::InvalidQuery));
+    }
+    // 幂等迁移：新库与旧 v1 库都补齐 v2 表并统一版本标记。
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?1)",
+        rusqlite::params![SCHEMA_VERSION.to_string()],
+    )?;
+    if user_version != SCHEMA_VERSION {
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     Ok(())
 }
@@ -982,3 +1386,6 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(test)]
+mod schema_v2_tests;

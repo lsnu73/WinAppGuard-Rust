@@ -1,0 +1,847 @@
+//! ThreatFox 本地 IOC 库（只读 CSV 快照，离线匹配 IP / 域名 / 哈希）。
+
+use std::collections::HashMap;
+use std::net::Ipv4Addr;
+
+/// 一条 IOC 命中结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IocMatch {
+    pub ioc: String,
+    pub threat_type: String,
+    pub confidence: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IocEntry {
+    ioc: String,
+    threat_type: String,
+    confidence: i32,
+}
+
+impl IocEntry {
+    fn to_match(&self) -> IocMatch {
+        IocMatch {
+            ioc: self.ioc.clone(),
+            threat_type: self.threat_type.clone(),
+            confidence: self.confidence,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum IocError {
+    #[error("failed to read IOC data: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("IOC data contains no usable entries")]
+    NoEntries,
+    #[error("no IOC data has been loaded")]
+    NotLoaded,
+}
+
+/// 硬白名单：操作系统更新、证书吊销、代码托管等基础设施，避免正常域名命中 IOC。
+const ALLOWLISTED_SUFFIXES: &[&str] = &[
+    "microsoft.com",
+    "windows.com",
+    "windowsupdate.com",
+    "microsoftonline.com",
+    "msedge.net",
+    "azureedge.net",
+    "live.com",
+    "msn.com",
+    "bing.com",
+    "office.com",
+    "office365.com",
+    "sharepoint.com",
+    "apple.com",
+    "icloud.com",
+    "mzstatic.com",
+    "google.com",
+    "gstatic.com",
+    "googleapis.com",
+    "gvt1.com",
+    "gvt2.com",
+    "mozilla.org",
+    "mozilla.net",
+    "digicert.com",
+    "letsencrypt.org",
+    "globalsign.com",
+    "sectigo.com",
+    "verisign.com",
+    "symantec.com",
+    "adobe.com",
+    "java.com",
+    "github.com",
+    "githubusercontent.com",
+    "github.io",
+    "gitlab.com",
+    "bitbucket.org",
+    "gitee.com",
+    "sourceforge.net",
+    "jsdelivr.net",
+    "unpkg.com",
+    "npmjs.com",
+    "pypi.org",
+    "pythonhosted.org",
+    "nuget.org",
+    "crates.io",
+    "docker.io",
+    "ghcr.io",
+    "t.me",
+    "telegram.me",
+    "telegram.org",
+    "pastebin.com",
+    "discord.com",
+    "discordapp.com",
+    "discord.gg",
+    "steamcommunity.com",
+    "steampowered.com",
+    "steamstatic.com",
+    "dropbox.com",
+    "dropboxusercontent.com",
+    "mediafire.com",
+    "mega.nz",
+    "1drv.ms",
+    "bit.ly",
+    "tinyurl.com",
+];
+
+fn is_allowlisted(domain: &str) -> bool {
+    ALLOWLISTED_SUFFIXES.iter().any(|suffix| {
+        if domain.eq_ignore_ascii_case(suffix) {
+            return true;
+        }
+        if domain.len() <= suffix.len() {
+            return false;
+        }
+        let start = domain.len() - suffix.len();
+        start > 0
+            && domain.is_char_boundary(start)
+            && domain.is_char_boundary(start - 1)
+            && domain.as_bytes()[start - 1] == b'.'
+            && domain[start..].eq_ignore_ascii_case(suffix)
+    })
+}
+
+/// 固定列布局（无表头时）：ioc_id, ioc_value, ioc_type, threat_type, ..., malware_printable, ..., confidence_level。
+const FIXED_VALUE: usize = 2;
+const FIXED_TYPE: usize = 3;
+const FIXED_THREAT: usize = 4;
+const FIXED_CONFIDENCE: usize = 9;
+
+#[derive(Debug, Clone)]
+struct Columns {
+    value: usize,
+    ioc_type: usize,
+    threat: Option<usize>,
+    confidence: usize,
+    dynamic: bool,
+}
+
+impl Columns {
+    fn fixed() -> Self {
+        Self {
+            value: FIXED_VALUE,
+            ioc_type: FIXED_TYPE,
+            threat: Some(FIXED_THREAT),
+            confidence: FIXED_CONFIDENCE,
+            dynamic: false,
+        }
+    }
+}
+
+fn detect_header(fields: &[String]) -> Option<Columns> {
+    let lower: Vec<String> = fields
+        .iter()
+        .map(|f| f.trim().to_ascii_lowercase())
+        .collect();
+    let find = |names: &[&str]| lower.iter().position(|f| names.contains(&f.as_str()));
+    let value = find(&["ioc_value", "ioc", "value", "indicator"])?;
+    let ioc_type = find(&["ioc_type", "type"])?;
+    let confidence = find(&["confidence_level", "confidence"])?;
+    let threat = find(&["threat_type", "threat"]);
+    Some(Columns {
+        value,
+        ioc_type,
+        threat,
+        confidence,
+        dynamic: true,
+    })
+}
+
+#[derive(Debug, Clone)]
+struct ParsedStore {
+    ip: HashMap<Ipv4Addr, IocEntry>,
+    domain: HashMap<String, IocEntry>,
+    hash: HashMap<String, IocEntry>,
+    source_unix_ms: Option<i64>,
+}
+
+impl ParsedStore {
+    fn total(&self) -> usize {
+        self.ip.len() + self.domain.len() + self.hash.len()
+    }
+}
+
+/// ThreatFox IOC 库。
+#[derive(Debug, Clone)]
+pub struct ThreatFoxIocStore {
+    ip: HashMap<Ipv4Addr, IocEntry>,
+    domain: HashMap<String, IocEntry>,
+    hash: HashMap<String, IocEntry>,
+    min_confidence: i32,
+    source_unix_ms: Option<i64>,
+    last_text: Option<String>,
+}
+
+impl Default for ThreatFoxIocStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ThreatFoxIocStore {
+    pub fn new() -> Self {
+        Self {
+            ip: HashMap::new(),
+            domain: HashMap::new(),
+            hash: HashMap::new(),
+            min_confidence: 75,
+            source_unix_ms: None,
+            last_text: None,
+        }
+    }
+
+    /// 从文件加载 CSV 快照；读取或解析失败时保留旧库与旧阈值。
+    pub fn load_csv(
+        &mut self,
+        path: &std::path::Path,
+        min_confidence: i32,
+    ) -> Result<usize, IocError> {
+        let text = std::fs::read_to_string(path)?;
+        self.install_text(text, min_confidence)
+    }
+
+    /// 从内存 CSV 文本加载（测试/合成快照）；失败时保留旧库。
+    pub fn load_csv_str(&mut self, csv: &str, min_confidence: i32) -> Result<usize, IocError> {
+        self.install_text(csv.to_string(), min_confidence)
+    }
+
+    fn install_text(&mut self, text: String, min_confidence: i32) -> Result<usize, IocError> {
+        let parsed = parse_csv_text(&text, min_confidence)?;
+        let count = parsed.total();
+        self.ip = parsed.ip;
+        self.domain = parsed.domain;
+        self.hash = parsed.hash;
+        self.source_unix_ms = parsed.source_unix_ms;
+        self.min_confidence = min_confidence;
+        self.last_text = Some(text);
+        Ok(count)
+    }
+
+    /// 按上次加载的文本与新阈值重新过滤；失败时保留旧库与旧阈值。
+    pub fn reload(&mut self, min_confidence: i32) -> Result<usize, IocError> {
+        let Some(text) = self.last_text.clone() else {
+            return Err(IocError::NotLoaded);
+        };
+        let parsed = parse_csv_text(&text, min_confidence)?;
+        let count = parsed.total();
+        self.ip = parsed.ip;
+        self.domain = parsed.domain;
+        self.hash = parsed.hash;
+        self.source_unix_ms = parsed.source_unix_ms;
+        self.min_confidence = min_confidence;
+        Ok(count)
+    }
+
+    pub fn len(&self) -> usize {
+        self.ip.len() + self.domain.len() + self.hash.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn min_confidence(&self) -> i32 {
+        self.min_confidence
+    }
+
+    /// CSV header 中的生成时间（若有），毫秒时间戳。
+    pub fn source_unix_ms(&self) -> Option<i64> {
+        self.source_unix_ms
+    }
+
+    /// 精确匹配 IPv4（也接受 `ip:port` 形式的查询，但只取 IP 部分）。
+    pub fn match_ip(&self, ip: &str) -> Option<IocMatch> {
+        let addr = parse_query_ip(ip)?;
+        self.ip.get(&addr).map(IocEntry::to_match)
+    }
+
+    /// 匹配域名：精确匹配或子域匹配（`host == ioc` 或 `host.ends_with(".ioc")`）。
+    pub fn match_domain(&self, domain: &str) -> Option<IocMatch> {
+        let host = normalize_query_domain(domain)?;
+        if let Some(entry) = self.domain.get(&host) {
+            return Some(entry.to_match());
+        }
+        let mut search = host.as_str();
+        while let Some(pos) = search.find('.') {
+            let suffix = &search[pos + 1..];
+            if suffix.is_empty() {
+                break;
+            }
+            if let Some(entry) = self.domain.get(suffix) {
+                return Some(entry.to_match());
+            }
+            search = suffix;
+        }
+        None
+    }
+}
+
+fn parse_csv_text(csv: &str, min_confidence: i32) -> Result<ParsedStore, IocError> {
+    let csv = csv.strip_prefix('\u{feff}').unwrap_or(csv);
+    let mut store = ParsedStore {
+        ip: HashMap::new(),
+        domain: HashMap::new(),
+        hash: HashMap::new(),
+        source_unix_ms: None,
+    };
+    let mut columns: Option<Columns> = None;
+
+    for raw_line in csv.lines() {
+        if raw_line.trim().is_empty() {
+            continue;
+        }
+        if raw_line.trim_start().starts_with('#') {
+            if store.source_unix_ms.is_none() {
+                store.source_unix_ms = try_parse_source_time(raw_line);
+            }
+            continue;
+        }
+
+        let fields = parse_csv_line(raw_line);
+
+        if columns.is_none() {
+            if let Some(detected) = detect_header(&fields) {
+                columns = Some(detected);
+                continue;
+            }
+        }
+
+        let cols = columns.clone().unwrap_or_else(Columns::fixed);
+
+        if !cols.dynamic && fields.len() < 10 {
+            continue;
+        }
+        let get = |idx: Option<usize>| -> &str {
+            idx.and_then(|i| fields.get(i))
+                .map(String::as_str)
+                .unwrap_or("")
+        };
+
+        let ioc_type = get(Some(cols.ioc_type)).trim().to_ascii_lowercase();
+        if ioc_type.is_empty() || ioc_type == "ioc_type" {
+            continue;
+        }
+
+        let value = get(Some(cols.value)).trim();
+        if value.is_empty() {
+            continue;
+        }
+
+        let Ok(confidence) = get(Some(cols.confidence)).trim().parse::<i32>() else {
+            continue;
+        };
+        if confidence < min_confidence {
+            continue;
+        }
+
+        let raw_threat = get(cols.threat).trim().to_ascii_lowercase();
+        let threat_type = if raw_threat.is_empty() {
+            "unknown".to_string()
+        } else {
+            raw_threat
+        };
+
+        let entry_for = |ioc: String| IocEntry {
+            ioc,
+            threat_type: threat_type.clone(),
+            confidence,
+        };
+
+        match ioc_type.as_str() {
+            "ip:port" | "ip" => {
+                if let Some(addr) = parse_ioc_ip_host(value) {
+                    if is_public_ipv4(addr) {
+                        upsert(&mut store.ip, addr, entry_for(addr.to_string()));
+                    }
+                }
+            }
+            "domain" => {
+                if let Some(domain) = normalize_domain(value) {
+                    if !is_allowlisted(&domain) {
+                        upsert(&mut store.domain, domain.clone(), entry_for(domain));
+                    }
+                }
+            }
+            "url" => {
+                if let Some(host) = extract_url_host(value) {
+                    if let Ok(addr) = host.parse::<Ipv4Addr>() {
+                        if is_public_ipv4(addr) {
+                            upsert(&mut store.ip, addr, entry_for(addr.to_string()));
+                        }
+                    } else if let Some(domain) = normalize_domain(&host) {
+                        if !is_allowlisted(&domain) {
+                            upsert(&mut store.domain, domain.clone(), entry_for(domain));
+                        }
+                    }
+                }
+            }
+            "md5_hash" | "sha1_hash" | "sha256_hash" => {
+                let digest = value.trim().to_ascii_lowercase();
+                if is_hex_digest(&digest) {
+                    upsert(&mut store.hash, digest.clone(), entry_for(digest));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if store.total() == 0 {
+        return Err(IocError::NoEntries);
+    }
+
+    Ok(store)
+}
+
+fn parse_csv_line(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut chars = line.chars().peekable();
+    let mut quoted = false;
+
+    while let Some(c) = chars.next() {
+        if quoted {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    current.push('"');
+                    chars.next();
+                } else {
+                    quoted = false;
+                }
+            } else {
+                current.push(c);
+            }
+            continue;
+        }
+        match c {
+            '"' => quoted = true,
+            ',' => {
+                fields.push(current.trim().to_string());
+                current.clear();
+            }
+            _ => current.push(c),
+        }
+    }
+    fields.push(current.trim().to_string());
+    fields
+}
+
+fn normalize_domain(value: &str) -> Option<String> {
+    let mut text = value.trim();
+    if let Some(rest) = text.strip_prefix("*.") {
+        text = rest;
+    }
+    let text = text.trim_end_matches('.').to_ascii_lowercase();
+    if text.is_empty()
+        || text.len() > 253
+        || text.contains('/')
+        || text.contains(' ')
+        || text.contains(':')
+        || text.contains('\\')
+        || text.contains(',')
+    {
+        return None;
+    }
+    Some(text)
+}
+
+fn normalize_query_domain(value: &str) -> Option<String> {
+    let text = value.trim().trim_end_matches('.').to_ascii_lowercase();
+    if text.is_empty()
+        || text.len() > 253
+        || text.contains('/')
+        || text.contains(' ')
+        || text.contains(':')
+    {
+        return None;
+    }
+    Some(text)
+}
+
+fn extract_url_host(value: &str) -> Option<String> {
+    let text = value.trim();
+    let scheme_end = text.find("://")?;
+    let after = &text[scheme_end + 3..];
+    let authority = after.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() {
+        return None;
+    }
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if host_port.starts_with('[') {
+        let end = host_port.find(']')?;
+        &host_port[1..end]
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    };
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
+fn parse_ioc_ip_host(value: &str) -> Option<Ipv4Addr> {
+    let text = value.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let host = if let Some(rest) = text.strip_prefix('[') {
+        let end = rest.find(']')?;
+        &rest[..end]
+    } else {
+        let colon_count = text.matches(':').count();
+        match colon_count {
+            0 => text,
+            1 => text.split_once(':').map(|(h, _)| h)?,
+            _ => return None,
+        }
+    };
+    host.trim().parse::<Ipv4Addr>().ok()
+}
+
+fn parse_query_ip(value: &str) -> Option<Ipv4Addr> {
+    let text = value.trim();
+    if let Ok(addr) = text.parse::<Ipv4Addr>() {
+        return Some(addr);
+    }
+    let host = if let Some(rest) = text.strip_prefix('[') {
+        let end = rest.find(']')?;
+        &rest[..end]
+    } else if text.matches(':').count() == 1 {
+        text.split_once(':').map(|(h, _)| h)?
+    } else {
+        return None;
+    };
+    host.trim().parse::<Ipv4Addr>().ok()
+}
+
+fn is_public_ipv4(addr: Ipv4Addr) -> bool {
+    let b = addr.octets();
+    !(b[0] == 0
+        || b[0] == 10
+        || b[0] == 127
+        || (b[0] == 172 && (16..=31).contains(&b[1]))
+        || (b[0] == 192 && b[1] == 168)
+        || (b[0] == 169 && b[1] == 254)
+        || b[0] >= 224)
+}
+
+fn is_hex_digest(value: &str) -> bool {
+    matches!(value.len(), 32 | 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn upsert<K: std::hash::Hash + Eq>(map: &mut HashMap<K, IocEntry>, key: K, entry: IocEntry) {
+    if let Some(current) = map.get(&key) {
+        if current.confidence >= entry.confidence {
+            return;
+        }
+    }
+    map.insert(key, entry);
+}
+
+fn try_parse_source_time(line: &str) -> Option<i64> {
+    let lower = line.to_ascii_lowercase();
+    let marker = "last updated:";
+    let idx = lower.find(marker)?;
+    let text = line[idx + marker.len()..]
+        .trim()
+        .trim_end_matches('#')
+        .trim();
+    parse_datetime_ms(text)
+}
+
+/// 解析 `YYYY-MM-DD[ T]HH:MM:SS[.fff][ UTC|Z|±HH:MM]` 为 UTC 毫秒时间戳。
+pub(crate) fn parse_datetime_ms(input: &str) -> Option<i64> {
+    let s = input.trim();
+    if s.len() < 10 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year = parse_digits(&s[0..4])?;
+    let month = parse_digits(&s[5..7])?;
+    let day = parse_digits(&s[8..10])?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+
+    let mut hour = 0i64;
+    let mut minute = 0i64;
+    let mut second = 0i64;
+    let mut millis = 0i64;
+    let mut rest = "";
+    if s.len() > 10 {
+        let sep = bytes[10];
+        if sep != b'T' && sep != b't' && sep != b' ' {
+            return None;
+        }
+        let time_part = &s[11..];
+        if time_part.len() < 8 {
+            return None;
+        }
+        hour = parse_digits(&time_part[0..2])?;
+        if time_part.as_bytes()[2] != b':' || time_part.as_bytes()[5] != b':' {
+            return None;
+        }
+        minute = parse_digits(&time_part[3..5])?;
+        second = parse_digits(&time_part[6..8])?;
+        if hour > 23 || minute > 59 || second > 60 {
+            return None;
+        }
+        let mut after_time = &time_part[8..];
+        if let Some(frac) = after_time.strip_prefix('.') {
+            let digit_count = frac.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digit_count == 0 {
+                return None;
+            }
+            let frac_digits = &frac[..digit_count];
+            let mut value = 0i64;
+            for i in 0..3 {
+                let d = frac_digits
+                    .as_bytes()
+                    .get(i)
+                    .map(|b| (b - b'0') as i64)
+                    .unwrap_or(0);
+                value = value * 10 + d;
+            }
+            millis = value;
+            after_time = &frac[digit_count..];
+        }
+        rest = after_time.trim();
+    }
+
+    let offset_minutes = if rest.is_empty()
+        || rest.eq_ignore_ascii_case("UTC")
+        || rest.eq_ignore_ascii_case("GMT")
+        || rest.eq_ignore_ascii_case("Z")
+    {
+        0i64
+    } else {
+        let stripped = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-'))?;
+        let sign = if rest.starts_with('-') { -1 } else { 1 };
+        let (hh, mm) = if let Some((h, m)) = stripped.split_once(':') {
+            (parse_digits(h)?, parse_digits(m)?)
+        } else if stripped.len() == 4 {
+            (
+                parse_digits(&stripped[0..2])?,
+                parse_digits(&stripped[2..4])?,
+            )
+        } else {
+            return None;
+        };
+        if hh > 23 || mm > 59 {
+            return None;
+        }
+        sign * (hh * 60 + mm)
+    };
+
+    let days = days_from_civil(year, month, day);
+    let utc_ms = days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1_000 + millis
+        - offset_minutes * 60_000;
+    Some(utc_ms)
+}
+
+fn parse_digits(s: &str) -> Option<i64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i64>().ok()
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_HEADER: &str = "\"first_seen_utc\",\"ioc_id\",\"ioc_value\",\"ioc_type\",\"threat_type\",\"fk_malware\",\"malware_alias\",\"malware_printable\",\"last_seen_utc\",\"confidence_level\",\"is_compromised\",\"reference\",\"tags\",\"anonymous\",\"reporter\"";
+
+    fn sample_csv() -> String {
+        [
+            "# ThreatFox IOCs: additions - CSV format (full dump)",
+            "# Last updated: 2026-11-28 13:05:07 UTC",
+            "#",
+            SAMPLE_HEADER,
+            "\"2026-11-28 13:05:07\", \"1001\", \"203.0.113.10:8443\", \"ip:port\", \"botnet_cc\", \"win.cobalt_strike\", \"None\", \"Cobalt Strike\", \"\", \"100\", \"True\", \"None\", \"cobaltstrike\", \"1\", \"anonymous\"",
+            "\"2026-11-28 13:05:06\", \"1002\", \"evil.example.com\", \"domain\", \"botnet_cc\", \"win.asyncrat\", \"None\", \"AsyncRAT\", \"\", \"90\", \"True\", \"None\", \"asyncrat\", \"1\", \"anonymous\"",
+            "\"2026-11-28 13:05:05\", \"1003\", \"http://cdn.evil.example.com/payload\", \"url\", \"payload_delivery\", \"win.vidar\", \"None\", \"Vidar\", \"\", \"85\", \"True\", \"None\", \"vidar\", \"1\", \"anonymous\"",
+            "\"2026-11-28 13:05:04\", \"1004\", \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sha256_hash\", \"payload\", \"win.remcos\", \"None\", \"Remcos\", \"\", \"100\", \"True\", \"None\", \"remcos\", \"1\", \"anonymous\"",
+            "\"2026-11-28 13:05:03\", \"1005\", \"198.51.100.7:80\", \"ip:port\", \"botnet_cc\", \"win.mirai\", \"None\", \"Mirai\", \"\", \"50\", \"True\", \"None\", \"mirai\", \"1\", \"anonymous\"",
+            "\"2026-11-28 13:05:02\", \"1006\", \"update.microsoft.com\", \"domain\", \"botnet_cc\", \"win.fake\", \"None\", \"Fake\", \"\", \"100\", \"True\", \"None\", \"fake\", \"1\", \"anonymous\"",
+            "\"2026-11-28 13:05:01\", \"1007\", \"https://github.com/attacker/repo\", \"url\", \"botnet_cc\", \"unknown\", \"None\", \"Unknown malware\", \"\", \"100\", \"False\", \"None\", \"c2\", \"0\", \"tester\"",
+            "\"2026-11-28 13:05:00\", \"1008\", \"10.0.0.5:443\", \"ip:port\", \"botnet_cc\", \"win.priv\", \"None\", \"Private\", \"\", \"100\", \"True\", \"None\", \"priv\", \"1\", \"tester\"",
+            "this is a malformed row",
+            "",
+        ]
+        .join("\n")
+    }
+
+    #[test]
+    fn loads_filters_private_and_allowlisted_and_parses_source_time() {
+        let mut store = ThreatFoxIocStore::new();
+        assert!(store.is_empty());
+        let count = store.load_csv_str(&sample_csv(), 75).unwrap();
+        assert_eq!(count, 4); // 1 ip + 2 domains (domain + url host) + 1 hash
+        assert_eq!(store.len(), 4);
+        assert!(!store.is_empty());
+        assert_eq!(store.min_confidence(), 75);
+        assert_eq!(store.source_unix_ms(), Some(1_795_871_107_000));
+
+        let ip = store.match_ip("203.0.113.10").unwrap();
+        assert_eq!(ip.ioc, "203.0.113.10");
+        assert_eq!(ip.threat_type, "botnet_cc");
+        assert_eq!(ip.confidence, 100);
+        assert_eq!(
+            store.match_ip("203.0.113.10:8443").unwrap().ioc,
+            "203.0.113.10"
+        );
+        assert!(store.match_ip("198.51.100.7").is_none()); // confidence 50
+        assert!(store.match_ip("10.0.0.5").is_none()); // private
+        assert!(store.match_ip("not-an-ip").is_none());
+
+        assert_eq!(
+            store.match_domain("evil.example.com").unwrap().ioc,
+            "evil.example.com"
+        );
+        assert_eq!(
+            store.match_domain("EVIL.EXAMPLE.COM.").unwrap().ioc,
+            "evil.example.com"
+        );
+        assert_eq!(
+            store.match_domain("sub.evil.example.com").unwrap().ioc,
+            "evil.example.com"
+        );
+        assert_eq!(
+            store.match_domain("a.b.evil.example.com").unwrap().ioc,
+            "evil.example.com"
+        );
+        assert_eq!(
+            store.match_domain("cdn.evil.example.com").unwrap().ioc,
+            "cdn.evil.example.com"
+        );
+        assert!(store.match_domain("evil.example.com.evil.org").is_none());
+        assert!(store.match_domain("update.microsoft.com").is_none());
+        assert!(store.match_domain("api.github.com").is_none());
+        assert!(store.match_domain("").is_none());
+    }
+
+    #[test]
+    fn reload_refilters_and_failed_loads_keep_previous_store() {
+        let csv = sample_csv();
+        let mut store = ThreatFoxIocStore::new();
+        store.load_csv_str(&csv, 75).unwrap();
+        assert_eq!(store.len(), 4);
+
+        // 放宽阈值后 198.51.100.7（50）也进入。
+        assert_eq!(store.reload(50).unwrap(), 5);
+        assert_eq!(store.min_confidence(), 50);
+        assert!(store.match_ip("198.51.100.7").is_some());
+
+        // 收紧阈值，丢弃 85/90/50，只留 2 条 confidence=100。
+        assert_eq!(store.reload(95).unwrap(), 2);
+        assert_eq!(store.min_confidence(), 95);
+        assert!(store.match_ip("203.0.113.10").is_some());
+        assert!(store.match_domain("evil.example.com").is_none());
+
+        // 失败加载保留旧库与旧阈值。
+        assert!(store.load_csv_str("not,a,valid,threatfox,csv", 50).is_err());
+        assert_eq!(store.min_confidence(), 95);
+        assert!(store.match_ip("203.0.113.10").is_some());
+
+        assert!(store.load_csv_str("", 50).is_err());
+        assert!(store.match_ip("203.0.113.10").is_some());
+    }
+
+    #[test]
+    fn reload_without_loaded_source_errors() {
+        let mut store = ThreatFoxIocStore::new();
+        assert!(matches!(store.reload(75), Err(IocError::NotLoaded)));
+    }
+
+    #[test]
+    fn supports_standard_minimal_header_and_quoted_commas() {
+        let csv = [
+            "first_seen,threat_type,ioc_type,ioc,confidence_level",
+            "2026-01-01,botnet_cc,ip:port,198.51.100.20:443,90",
+            "2026-01-01,malware_download,domain,\"bad,example.org\",80",
+            "2026-01-01,botnet_cc,domain,foo.example.net,74",
+        ]
+        .join("\n");
+        let mut store = ThreatFoxIocStore::new();
+        let count = store.load_csv_str(&csv, 75).unwrap();
+        assert_eq!(count, 1);
+        let m = store.match_ip("198.51.100.20").unwrap();
+        assert_eq!(m.threat_type, "botnet_cc");
+        assert_eq!(m.confidence, 90);
+        assert!(store.match_domain("foo.example.net").is_none());
+    }
+
+    #[test]
+    fn load_csv_reads_file_and_missing_file_errors() {
+        let dir = std::env::temp_dir().join(format!("wag-ids-ioc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ioc.csv");
+        std::fs::write(&path, sample_csv()).unwrap();
+
+        let mut store = ThreatFoxIocStore::new();
+        assert_eq!(store.load_csv(&path, 75).unwrap(), 4);
+
+        let missing = dir.join("missing.csv");
+        assert!(store.load_csv(&missing, 75).is_err());
+        assert_eq!(store.len(), 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_datetime_variants() {
+        assert_eq!(
+            parse_datetime_ms("2026-11-28 13:05:07 UTC"),
+            Some(1_795_871_107_000)
+        );
+        assert_eq!(
+            parse_datetime_ms("2026-11-28T13:05:07Z"),
+            Some(1_795_871_107_000)
+        );
+        assert_eq!(
+            parse_datetime_ms("2026-11-28T13:05:07.5+00:00"),
+            Some(1_795_871_107_500)
+        );
+        assert_eq!(
+            parse_datetime_ms("2026-11-28T21:05:07+08:00"),
+            Some(1_795_871_107_000)
+        );
+        assert_eq!(parse_datetime_ms("invalid"), None);
+    }
+}

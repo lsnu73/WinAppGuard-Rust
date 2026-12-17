@@ -19,6 +19,9 @@ pub struct RuleExportEntry {
     pub expiry: String,
     pub group: String,
     pub scope: String,
+    /// 可选目标 IP；旧导出文件没有该字段时默认为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_ip: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +50,7 @@ pub fn build_export_document(
             expiry: r.expiry.encode(),
             group: r.group.clone(),
             scope: r.scope.encode(),
+            remote_ip: r.remote_ip.clone(),
         })
         .collect();
     RuleExportDocument {
@@ -138,7 +142,13 @@ pub fn parse_export_document(
                         "{position}的程序路径不是完整路径：{value}"
                     )));
                 }
-                match Rule::new_program(value, action, expiry, scope, &group) {
+                let parsed = match entry.remote_ip.as_deref() {
+                    Some(remote_ip) => {
+                        Rule::new_program_target(value, action, remote_ip, expiry, scope, &group)
+                    }
+                    None => Rule::new_program(value, action, expiry, scope, &group),
+                };
+                match parsed {
                     Ok(rule) => rules.push(rule),
                     Err(RuleError::Protected(_)) => skipped_protected += 1,
                     Err(err) => return Err(RuleError::Invalid(format!("{position}：{err}"))),
@@ -148,6 +158,11 @@ pub fn parse_export_document(
                 if action != RuleAction::Block {
                     return Err(RuleError::Invalid(format!(
                         "{position}的 IP 规则只支持 block 动作。"
+                    )));
+                }
+                if entry.remote_ip.is_some() {
+                    return Err(RuleError::Invalid(format!(
+                        "{position}的 IP 规则不支持目标 IP。"
                     )));
                 }
                 if value.parse::<IpAddr>().is_err() {
@@ -284,6 +299,7 @@ mod tests {
                 expiry: String::new(),
                 group: String::new(),
                 scope: String::new(),
+                remote_ip: None,
             }],
         };
         let json = serde_json::to_string(&allow_doc).unwrap();
@@ -317,6 +333,7 @@ mod tests {
             expiry: String::new(),
             group: String::new(),
             scope: String::new(),
+            remote_ip: None,
         };
 
         let mut bad_format = doc(vec![base.clone()]);
@@ -357,11 +374,136 @@ mod tests {
             expiry: String::new(),
             group: "g".to_string(),
             scope: String::new(),
+            remote_ip: None,
         };
         let (rules, skipped) =
             parse_export_document(&doc(vec![base, protected]), RuleAction::Block).unwrap();
         assert_eq!(rules.len(), 1);
         assert_eq!(skipped, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn export_roundtrips_target_rules_and_omits_empty_field() {
+        let (dir, path) = temp_exe("target", "Target.exe");
+        let mut book = RuleBook::new();
+        let target = book
+            .add_program_target(
+                &path,
+                RuleAction::Allow,
+                "203.0.113.9",
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "grp",
+            )
+            .unwrap();
+        book.add_program(
+            &path,
+            RuleAction::Allow,
+            RuleExpiry::Never,
+            RuleScope::ANY,
+            "",
+        )
+        .unwrap();
+
+        let json = book
+            .export(RuleAction::Allow, "2026-12-17T00:00:00Z")
+            .unwrap();
+        assert!(json.contains("\"RemoteIp\": \"203.0.113.9\""));
+        // 普通规则不输出 RemoteIp（兼容旧文件）
+        let doc: RuleExportDocument = serde_json::from_str(&json).unwrap();
+        let plain_entry = doc
+            .rules
+            .iter()
+            .find(|entry| entry.remote_ip.is_none())
+            .unwrap();
+        assert!(!serde_json::to_string(plain_entry)
+            .unwrap()
+            .contains("RemoteIp"));
+
+        let mut imported = RuleBook::new();
+        let outcome = imported.import(RuleAction::Allow, &json).unwrap();
+        assert_eq!(outcome.added.len(), 2);
+        let restored = imported.find(&target.name).unwrap();
+        assert_eq!(restored.remote_ip.as_deref(), Some("203.0.113.9"));
+        assert_eq!(restored.name, target.name);
+
+        // 旧格式（无 RemoteIp 字段）仍可导入为普通规则
+        let mut legacy_doc = doc.clone();
+        for entry in &mut legacy_doc.rules {
+            entry.remote_ip = None;
+        }
+        let legacy_json = serialize_export(&legacy_doc).unwrap();
+        assert!(!legacy_json.contains("RemoteIp"));
+        let mut legacy = RuleBook::new();
+        let outcome = legacy.import(RuleAction::Allow, &legacy_json).unwrap();
+        // 去掉目标 IP 后与普通 allow 规则同名，合并为一条、另一条跳过
+        assert_eq!(outcome.added.len(), 1);
+        assert_eq!(outcome.skipped, 1);
+        assert!(legacy.list().iter().all(|r| r.remote_ip.is_none()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn import_rejects_bad_remote_ip_and_ip_rule_with_remote_ip() {
+        let (dir, path) = temp_exe("bad-target", "Tool.exe");
+        let doc = |entries: Vec<RuleExportEntry>| {
+            serde_json::to_string(&RuleExportDocument {
+                format: FORMAT_NAME.to_string(),
+                version: 1,
+                scope: "allow".to_string(),
+                exported_utc: "2026-12-17T00:00:00Z".to_string(),
+                rules: entries,
+            })
+            .unwrap()
+        };
+        let base = RuleExportEntry {
+            kind: "program".to_string(),
+            value: path.clone(),
+            action: "allow".to_string(),
+            expiry: String::new(),
+            group: String::new(),
+            scope: String::new(),
+            remote_ip: Some("not-an-ip".to_string()),
+        };
+        assert!(matches!(
+            parse_export_document(&doc(vec![base.clone()]), RuleAction::Allow),
+            Err(RuleError::Invalid(_))
+        ));
+
+        for bad in ["127.0.0.1", "::1", "224.0.0.1", "0.0.0.0"] {
+            let mut entry = base.clone();
+            entry.remote_ip = Some(bad.to_string());
+            assert!(
+                matches!(
+                    parse_export_document(&doc(vec![entry]), RuleAction::Allow),
+                    Err(RuleError::Invalid(_))
+                ),
+                "expected bad target ip {bad} rejection"
+            );
+        }
+
+        let ip_rule = RuleExportEntry {
+            kind: "ip".to_string(),
+            value: "203.0.113.9".to_string(),
+            action: "block".to_string(),
+            expiry: String::new(),
+            group: String::new(),
+            scope: String::new(),
+            remote_ip: Some("203.0.113.10".to_string()),
+        };
+        let block_doc = serde_json::to_string(&RuleExportDocument {
+            format: FORMAT_NAME.to_string(),
+            version: 1,
+            scope: "block".to_string(),
+            exported_utc: "2026-12-17T00:00:00Z".to_string(),
+            rules: vec![ip_rule],
+        })
+        .unwrap();
+        assert!(matches!(
+            parse_export_document(&block_doc, RuleAction::Block),
+            Err(RuleError::Invalid(_))
+        ));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

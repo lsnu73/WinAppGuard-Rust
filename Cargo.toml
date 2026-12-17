@@ -11,6 +11,11 @@ members = [
     "crates/traffic",
     "crates/antiscan",
     "crates/lan",
+    "crates/protected",
+    "crates/ids",
+    "crates/netdetect",
+    "crates/processmon",
+    "crates/incidents",
     "crates/svc",
     "crates/ui",
 ]
@@ -25,6 +30,8 @@ repository = "https://github.com/lovercyh/winappguard"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+base64 = "0.22"
+rand = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sha2 = "0.10"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -47,6 +54,11 @@ npcap = { path = "crates/npcap" }
 traffic = { path = "crates/traffic" }
 antiscan = { path = "crates/antiscan" }
 lan = { path = "crates/lan" }
+protected = { path = "crates/protected" }
+ids = { path = "crates/ids" }
+netdetect = { path = "crates/netdetect" }
+processmon = { path = "crates/processmon" }
+incidents = { path = "crates/incidents" }
 
 [profile.release]
 lto = "thin"

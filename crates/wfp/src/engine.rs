@@ -846,6 +846,76 @@ impl WfpEngine {
         })
     }
 
+    /// 添加“程序路径 + 远端目标 IP”的出站过滤器：只写目标 IP 协议族对应的一层。
+    /// 返回 `(filter_id, layer_key)`。
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_program_target_filter_scoped(
+        &self,
+        feature: &str,
+        program_path: &str,
+        remote_ip: &str,
+        action: FilterAction,
+        weight: u64,
+        persistent: bool,
+        detail: &str,
+        protocol: Option<u8>,
+        port_range: Option<(u16, u16)>,
+    ) -> WfpResult<(u64, GUID)> {
+        if feature.trim().is_empty() {
+            return Err(WfpError::InvalidFilter("特性名不能为空".to_string()));
+        }
+        let full_path = validate_program_path(program_path, action == FilterAction::Block)?;
+        let ip = parse_target_ip(remote_ip)?;
+        let layer = if ip.is_ipv4() {
+            OUTBOUND_LAYERS[0]
+        } else {
+            OUTBOUND_LAYERS[1]
+        };
+        let ip_text = ip.to_string();
+        let base_payload = if detail.trim().is_empty() {
+            full_path.clone()
+        } else {
+            format!("{detail}|{full_path}")
+        };
+        let payload = format!("{base_payload}|{ip_text}");
+        let key = program_target_filter_key(feature, &full_path, &ip_text, &layer);
+        let spec = FilterSpec::new(key, display_name(feature), layer, action, weight)
+            .with_description(filter_description(feature, &payload))
+            .with_app_path(full_path)
+            .with_ip_address(ip)
+            .with_scope(protocol, port_range)
+            .with_persistent(persistent);
+        validate_spec_fields(&spec)?;
+        if persistent {
+            self.ensure_persistent_allowed(true)?;
+        }
+        self.run_in_transaction(|engine| {
+            let _ = engine.delete_filter_by_key(&spec.key)?;
+            let id = engine.add_filter_raw(&spec)?;
+            Ok((id, layer))
+        })
+    }
+
+    /// 删除“程序路径 + 远端目标 IP”的出站过滤器（按目标 IP 协议族选层）。
+    pub fn delete_program_target_filter(
+        &self,
+        feature: &str,
+        program_path: &str,
+        remote_ip: &str,
+    ) -> WfpResult<bool> {
+        let ip: IpAddr = remote_ip
+            .trim()
+            .parse()
+            .map_err(|_| WfpError::InvalidFilter(format!("目标 IP 地址不合法: {remote_ip}")))?;
+        let layer = if ip.is_ipv4() {
+            OUTBOUND_LAYERS[0]
+        } else {
+            OUTBOUND_LAYERS[1]
+        };
+        let key = program_target_filter_key(feature, program_path, &ip.to_string(), &layer);
+        self.delete_filter_by_key(&key)
+    }
+
     /// 临时/普通程序阻断便捷入口：V4+V6、权重 `WEIGHT_BLOCK`。
     pub fn add_program_block(
         &self,
@@ -925,6 +995,38 @@ pub fn program_filter_key(feature: &str, full_path: &str, layer: &GUID) -> GUID 
     build_filter_key(&format!("{feature}|{full_path}|{}", format_guid(layer)))
 }
 
+/// 程序 + 目标 IP 规则过滤器的确定性 key：`feature|规范化路径|规范化 IP|层 GUID`。
+pub fn program_target_filter_key(
+    feature: &str,
+    program_path: &str,
+    remote_ip: &str,
+    layer: &GUID,
+) -> GUID {
+    let normalized_path = program_path.trim().to_ascii_lowercase();
+    let normalized_ip = match remote_ip.trim().parse::<IpAddr>() {
+        Ok(ip) => ip.to_string(),
+        Err(_) => remote_ip.trim().to_ascii_lowercase(),
+    };
+    build_filter_key(&format!(
+        "{feature}|{normalized_path}|{normalized_ip}|{}",
+        format_guid(layer)
+    ))
+}
+
+/// 解析并校验目标 IP：拒绝回环、组播与未指定地址。
+fn parse_target_ip(raw: &str) -> WfpResult<IpAddr> {
+    let ip: IpAddr = raw
+        .trim()
+        .parse()
+        .map_err(|_| WfpError::InvalidFilter(format!("目标 IP 地址不合法: {raw}")))?;
+    if ip.is_loopback() || ip.is_multicast() || ip.is_unspecified() {
+        return Err(WfpError::InvalidFilter(format!(
+            "目标 IP 不能是回环、组播或未指定地址: {ip}"
+        )));
+    }
+    Ok(ip)
+}
+
 /// IP 规则的确定性 key：`feature|地址|层 GUID`。
 pub fn ip_filter_key(feature: &str, address: &str, layer: &GUID) -> GUID {
     build_filter_key(&format!("{feature}|{address}|{}", format_guid(layer)))
@@ -952,11 +1054,6 @@ fn validate_spec_fields(spec: &FilterSpec) -> WfpResult<()> {
         if path.trim().is_empty() {
             return Err(WfpError::InvalidFilter("程序路径不能为空".to_string()));
         }
-    }
-    if spec.app_path.is_some() && spec.ip_address.is_some() {
-        return Err(WfpError::InvalidFilter(
-            "过滤器不能同时指定程序路径与 IP 地址".to_string(),
-        ));
     }
     if let Some(ip) = spec.ip_address {
         if !ip_layer_matches_family(ip, &spec.layer_key) {
@@ -1415,10 +1512,216 @@ mod tests {
         )
         .with_app_path(r"C:\Tools\a.exe")
         .with_ip_address(v4);
+        assert!(
+            validate_spec_fields(&both).is_ok(),
+            "允许同时指定程序路径与同协议族远端 IP"
+        );
+
+        // 同时指定程序路径与跨协议族 IP 仍被拒绝
+        let both_mismatch = FilterSpec::new(
+            build_filter_key("both-mismatch"),
+            "AppGuard_Test",
+            INBOUND_LAYERS[1],
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+        )
+        .with_app_path(r"C:\Tools\a.exe")
+        .with_ip_address(v4);
         assert!(matches!(
-            validate_spec_fields(&both),
+            validate_spec_fields(&both_mismatch),
             Err(WfpError::InvalidFilter(_))
         ));
+
+        // 端口范围仍要求同时指定协议
+        let port_without_protocol = FilterSpec::new(
+            build_filter_key("port-no-proto"),
+            "AppGuard_Test",
+            OUTBOUND_LAYERS[0],
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+        )
+        .with_app_path(r"C:\Tools\a.exe")
+        .with_ip_address(v4)
+        .with_scope(None, Some((443, 443)));
+        assert!(matches!(
+            validate_spec_fields(&port_without_protocol),
+            Err(WfpError::InvalidFilter(_))
+        ));
+    }
+
+    #[test]
+    fn program_target_filter_key_is_deterministic_and_scoped() {
+        let path = r"C:\Tools\App.exe";
+        let layer_v4 = OUTBOUND_LAYERS[0];
+        let layer_v6 = OUTBOUND_LAYERS[1];
+
+        let base = program_target_filter_key("RuleAllow", path, "203.0.113.9", &layer_v4);
+        let again =
+            program_target_filter_key("ruleallow", r"c:\tools\app.exe", " 203.0.113.9 ", &layer_v4);
+        assert!(guid_eq(&base, &again), "feature/路径大小写与 IP 空白应稳定");
+
+        let other_ip = program_target_filter_key("RuleAllow", path, "203.0.113.10", &layer_v4);
+        assert!(!guid_eq(&base, &other_ip));
+
+        let other_layer = program_target_filter_key("RuleAllow", path, "203.0.113.9", &layer_v6);
+        assert!(!guid_eq(&base, &other_layer));
+
+        let plain = program_filter_key("RuleAllow", path, &layer_v4);
+        assert!(!guid_eq(&base, &plain), "不得与普通程序规则 key 冲突");
+
+        let v6_lower = program_target_filter_key("RuleBlock", path, "2001:db8::1", &layer_v6);
+        let v6_upper = program_target_filter_key("RuleBlock", path, "2001:DB8::1", &layer_v6);
+        assert!(guid_eq(&v6_lower, &v6_upper), "IPv6 大小写规范化后应一致");
+        let v6_other = program_target_filter_key("RuleBlock", path, "2001:db8::2", &layer_v6);
+        assert!(!guid_eq(&v6_lower, &v6_other));
+    }
+
+    #[test]
+    fn program_target_filter_validates_inputs_before_writing() {
+        let dir = temp_dir("target-invalid");
+        let exe = dir.join("Tool.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let raw = exe.to_str().unwrap().to_string();
+        let engine = match WfpEngine::open(true) {
+            Ok(engine) => engine,
+            Err(err) if err.is_access_denied() => return,
+            Err(err) => panic!("unexpected open error: {err}"),
+        };
+
+        assert!(matches!(
+            engine.add_program_target_filter_scoped(
+                "  ",
+                &raw,
+                "203.0.113.9",
+                FilterAction::Permit,
+                0,
+                false,
+                "",
+                None,
+                None
+            ),
+            Err(WfpError::InvalidFilter(_))
+        ));
+        assert!(matches!(
+            engine.add_program_target_filter_scoped(
+                "RuleAllow",
+                dir.join("missing.exe").to_str().unwrap(),
+                "203.0.113.9",
+                FilterAction::Permit,
+                0,
+                false,
+                "",
+                None,
+                None
+            ),
+            Err(WfpError::InvalidProgramPath(_))
+        ));
+        for bad in [
+            "not-an-ip",
+            "127.0.0.1",
+            "::1",
+            "224.0.0.1",
+            "0.0.0.0",
+            "::",
+        ] {
+            assert!(
+                matches!(
+                    engine.add_program_target_filter_scoped(
+                        "RuleAllow",
+                        &raw,
+                        bad,
+                        FilterAction::Permit,
+                        0,
+                        false,
+                        "",
+                        None,
+                        None
+                    ),
+                    Err(WfpError::InvalidFilter(_))
+                ),
+                "expected rejection for target ip {bad}"
+            );
+        }
+        assert!(matches!(
+            engine.delete_program_target_filter("RuleAllow", &raw, "not-an-ip"),
+            Err(WfpError::InvalidFilter(_))
+        ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn program_target_filter_writes_single_matching_family_layer() {
+        let dir = temp_dir("target-layer");
+        let exe = dir.join("Tool.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let raw = exe.to_str().unwrap().to_string();
+        let engine = match WfpEngine::open(false) {
+            Ok(engine) => engine,
+            Err(err) if err.is_access_denied() => return,
+            Err(err) => panic!("unexpected open error: {err}"),
+        };
+        let sublayer = match engine.ensure_sublayer(false) {
+            Ok(info) => info,
+            Err(err) if err.is_access_denied() => return,
+            Err(err) => panic!("unexpected ensure sublayer error: {err}"),
+        };
+        // 持久化请求在非持久子层上应直接被拒绝（不会写入）
+        if !sublayer.persistent {
+            assert!(matches!(
+                engine.add_program_target_filter_scoped(
+                    "RuleAllowTarget",
+                    &raw,
+                    "203.0.113.9",
+                    FilterAction::Permit,
+                    0x3000,
+                    true,
+                    "detail",
+                    Some(6),
+                    Some((443, 443))
+                ),
+                Err(WfpError::InvalidFilter(_))
+            ));
+        }
+        match engine.add_program_target_filter_scoped(
+            "RuleAllowTarget",
+            &raw,
+            "203.0.113.9",
+            FilterAction::Permit,
+            0x3000,
+            false,
+            "detail",
+            Some(6),
+            Some((443, 443)),
+        ) {
+            Ok((filter_id, layer)) => {
+                assert_ne!(filter_id, 0);
+                assert!(crate::guid::guid_eq(&layer, &OUTBOUND_LAYERS[0]));
+                let full_path = validate_program_path(&raw, false).unwrap();
+                let v4_key = program_target_filter_key(
+                    "RuleAllowTarget",
+                    &full_path,
+                    "203.0.113.9",
+                    &OUTBOUND_LAYERS[0],
+                );
+                let v6_key = program_target_filter_key(
+                    "RuleAllowTarget",
+                    &full_path,
+                    "203.0.113.9",
+                    &OUTBOUND_LAYERS[1],
+                );
+                assert!(engine.filter_exists(&v4_key).unwrap());
+                assert!(!engine.filter_exists(&v6_key).unwrap());
+                assert!(engine
+                    .delete_program_target_filter("RuleAllowTarget", &raw, "203.0.113.9")
+                    .unwrap());
+                assert!(!engine.filter_exists(&v4_key).unwrap());
+            }
+            Err(err) => assert!(
+                err.is_access_denied(),
+                "unexpected add target filter error: {err}"
+            ),
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

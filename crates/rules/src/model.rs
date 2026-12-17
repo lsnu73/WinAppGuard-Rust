@@ -1,5 +1,5 @@
 use crate::expiry::RuleExpiry;
-use crate::naming::{build_ip_rule_name, build_program_rule_name};
+use crate::naming::{build_ip_rule_name, build_program_rule_name, build_program_rule_name_target};
 use crate::scope::RuleScope;
 use contracts::RuleDto;
 use serde::{Deserialize, Serialize};
@@ -89,6 +89,22 @@ pub struct Rule {
     pub scope: RuleScope,
     pub group: String,
     pub enabled: bool,
+    /// 可选目标 IP：仅对该远端 IP 生效。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_ip: Option<String>,
+}
+
+fn normalize_target_ip(remote_ip: &str) -> Result<String, RuleError> {
+    let ip: IpAddr = remote_ip
+        .trim()
+        .parse()
+        .map_err(|_| RuleError::Invalid(format!("目标 IP 地址不合法: {remote_ip}")))?;
+    if ip.is_loopback() || ip.is_multicast() || ip.is_unspecified() {
+        return Err(RuleError::Invalid(format!(
+            "目标 IP 不能是回环、组播或未指定地址: {ip}"
+        )));
+    }
+    Ok(ip.to_string())
 }
 
 impl Rule {
@@ -116,6 +132,37 @@ impl Rule {
             scope,
             group: normalize_group(group),
             enabled: true,
+            remote_ip: None,
+        })
+    }
+
+    pub fn new_program_target(
+        path: &str,
+        action: RuleAction,
+        remote_ip: &str,
+        expiry: RuleExpiry,
+        scope: RuleScope,
+        group: &str,
+    ) -> Result<Self, RuleError> {
+        scope.validate().map_err(RuleError::Invalid)?;
+        let normalized = wfp::validate_program_path(path, action == RuleAction::Block).map_err(
+            |err| match err {
+                WfpError::ProtectedProcess(msg) => RuleError::Protected(msg),
+                other => RuleError::Invalid(other.to_string()),
+            },
+        )?;
+        let ip = normalize_target_ip(remote_ip)?;
+        let name = build_program_rule_name_target(action, &normalized, scope, &ip);
+        Ok(Self {
+            name,
+            kind: RuleKind::Program,
+            value: normalized,
+            action,
+            expiry,
+            scope,
+            group: normalize_group(group),
+            enabled: true,
+            remote_ip: Some(ip),
         })
     }
 
@@ -134,6 +181,7 @@ impl Rule {
             scope: RuleScope::ANY,
             group: normalize_group(group),
             enabled: true,
+            remote_ip: None,
         })
     }
 
@@ -147,6 +195,7 @@ impl Rule {
             scope: self.scope.encode(),
             group: self.group.clone(),
             enabled: self.enabled,
+            remote_ip: self.remote_ip.clone(),
         }
     }
 
@@ -157,13 +206,23 @@ impl Rule {
         let scope = RuleScope::parse(&dto.scope).map_err(RuleError::Invalid)?;
         match kind {
             RuleKind::Program => {
-                let mut rule = Self::new_program(&dto.value, action, expiry, scope, &dto.group)?;
+                let mut rule = match dto.remote_ip.as_deref() {
+                    Some(remote_ip) => Self::new_program_target(
+                        &dto.value, action, remote_ip, expiry, scope, &dto.group,
+                    )?,
+                    None => Self::new_program(&dto.value, action, expiry, scope, &dto.group)?,
+                };
                 rule.enabled = dto.enabled;
                 Ok(rule)
             }
             RuleKind::Ip => {
                 if action != RuleAction::Block {
                     return Err(RuleError::Invalid("IP 规则只支持阻止动作。".to_string()));
+                }
+                if dto.remote_ip.is_some() {
+                    return Err(RuleError::Invalid(
+                        "IP 规则不支持目标 IP 条件。".to_string(),
+                    ));
                 }
                 let mut rule = Self::new_ip(&dto.value, expiry, &dto.group)?;
                 rule.enabled = dto.enabled;
@@ -270,6 +329,27 @@ impl RuleBook {
             return Err(RuleError::Invalid("没有提供程序路径。".to_string()));
         }
         let rule = Rule::new_program(path, action, expiry, scope, group)?;
+        self.upsert(rule.clone());
+        Ok(rule)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_program_target(
+        &mut self,
+        path: &str,
+        action: RuleAction,
+        remote_ip: &str,
+        expiry: RuleExpiry,
+        scope: RuleScope,
+        group: &str,
+    ) -> Result<Rule, RuleError> {
+        if path.trim().is_empty() {
+            return Err(RuleError::Invalid("没有提供程序路径。".to_string()));
+        }
+        if remote_ip.trim().is_empty() {
+            return self.add_program(path, action, expiry, scope, group);
+        }
+        let rule = Rule::new_program_target(path, action, remote_ip, expiry, scope, group)?;
         self.upsert(rule.clone());
         Ok(rule)
     }
@@ -676,6 +756,206 @@ mod tests {
         assert_eq!(RuleKind::parse("Program").unwrap(), RuleKind::Program);
         let key = build_filter_key("test");
         assert!(!wfp::guid_is_zero(&key));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn target_program_rules_add_upsert_and_validate() {
+        let (dir, path) = temp_exe("target", "App.exe");
+        let mut book = RuleBook::new();
+        let allow_a = book
+            .add_program_target(
+                &path,
+                RuleAction::Allow,
+                "203.0.113.9",
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "g1",
+            )
+            .unwrap();
+        assert_eq!(allow_a.kind, RuleKind::Program);
+        assert_eq!(allow_a.remote_ip.as_deref(), Some("203.0.113.9"));
+        assert!(allow_a.name.ends_with("_to_203.0.113.9"));
+        assert_eq!(book.list().len(), 1);
+
+        // 同路径/动作/scope、不同目标 IP 生成不同规则
+        let allow_b = book
+            .add_program_target(
+                &path,
+                RuleAction::Allow,
+                " 203.0.113.10 ",
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "g1",
+            )
+            .unwrap();
+        assert_ne!(allow_a.name, allow_b.name);
+        assert_eq!(allow_b.remote_ip.as_deref(), Some("203.0.113.10"));
+        assert_eq!(book.list().len(), 2);
+
+        // 同目标 IP upsert 覆盖而不新增
+        let again = book
+            .add_program_target(
+                &path,
+                RuleAction::Allow,
+                "203.0.113.9",
+                RuleExpiry::at(1_000_000),
+                RuleScope::ANY,
+                "g2",
+            )
+            .unwrap();
+        assert_eq!(again.name, allow_a.name);
+        assert_eq!(book.list().len(), 2);
+        assert_eq!(book.find(&allow_a.name).unwrap().group, "g2");
+
+        // 普通规则与 target 规则并存
+        let plain = book
+            .add_program(
+                &path,
+                RuleAction::Allow,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+        assert_eq!(plain.remote_ip, None);
+        assert_ne!(plain.name, allow_a.name);
+        assert_eq!(book.list().len(), 3);
+
+        // IPv6 规范化为小写
+        let v6 = book
+            .add_program_target(
+                &path,
+                RuleAction::Block,
+                " 2001:DB8::1 ",
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+        assert_eq!(v6.remote_ip.as_deref(), Some("2001:db8::1"));
+        assert!(!v6.name.contains(':'));
+        assert!(v6.name.ends_with("_to_2001-db8--1"));
+
+        // delete_for_program 删除该路径该动作的全部规则（含不同 remote_ip）
+        let removed = book
+            .delete_for_program(&path.to_uppercase(), RuleAction::Allow)
+            .unwrap();
+        assert_eq!(removed.len(), 3);
+        assert!(book.list().len() == 1);
+        assert_eq!(book.list()[0].remote_ip.as_deref(), Some("2001:db8::1"));
+
+        // 拒绝坏 IP 与 loopback / 组播 / 未指定地址
+        for bad in [
+            "not-an-ip",
+            "127.0.0.1",
+            "127.1.2.3",
+            "::1",
+            "224.0.0.1",
+            "ff02::1",
+            "0.0.0.0",
+            "::",
+            "",
+        ] {
+            assert!(
+                matches!(
+                    Rule::new_program_target(
+                        &path,
+                        RuleAction::Allow,
+                        bad,
+                        RuleExpiry::Never,
+                        RuleScope::ANY,
+                        ""
+                    ),
+                    Err(RuleError::Invalid(_))
+                ),
+                "expected rejection for target ip {bad:?}"
+            );
+        }
+
+        // 受保护进程只拒绝阻止规则
+        let lsass = dir.join("lsass.exe");
+        std::fs::write(&lsass, b"MZ").unwrap();
+        assert!(matches!(
+            Rule::new_program_target(
+                lsass.to_str().unwrap(),
+                RuleAction::Block,
+                "203.0.113.9",
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                ""
+            ),
+            Err(RuleError::Protected(_))
+        ));
+        assert!(Rule::new_program_target(
+            lsass.to_str().unwrap(),
+            RuleAction::Allow,
+            "203.0.113.9",
+            RuleExpiry::Never,
+            RuleScope::ANY,
+            ""
+        )
+        .is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn target_rule_dto_roundtrip_and_compat_serde() {
+        let (dir, path) = temp_exe("target-dto", "D.exe");
+        let rule = Rule::new_program_target(
+            &path,
+            RuleAction::Allow,
+            "203.0.113.9",
+            RuleExpiry::at(1_700_000_000_000),
+            RuleScope::new(crate::scope::RuleProtocol::Tcp, 443, 443),
+            "grp",
+        )
+        .unwrap();
+
+        let mut dto = rule.to_dto();
+        assert_eq!(dto.remote_ip.as_deref(), Some("203.0.113.9"));
+        let json = serde_json::to_string(&dto).unwrap();
+        assert!(json.contains("\"remoteIp\":\"203.0.113.9\""));
+        let decoded: RuleDto = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, dto);
+        dto.enabled = false;
+        let back = Rule::from_dto(&dto).unwrap();
+        assert_eq!(back.remote_ip, rule.remote_ip);
+        assert_eq!(back.name, rule.name);
+        assert!(!back.enabled);
+
+        // 普通规则 DTO 不输出 remoteIp，旧 JSON 也能反序列化为 None
+        let plain = Rule::new_program(
+            &path,
+            RuleAction::Block,
+            RuleExpiry::Never,
+            RuleScope::ANY,
+            "",
+        )
+        .unwrap();
+        let plain_dto = plain.to_dto();
+        assert_eq!(plain_dto.remote_ip, None);
+        assert!(!serde_json::to_string(&plain_dto)
+            .unwrap()
+            .contains("remoteIp"));
+        let old_json = r#"{"name":"old","kind":"program","value":"x","action":"block","expiry":"","scope":"","group":"","enabled":true}"#;
+        let old_dto: RuleDto = serde_json::from_str(old_json).unwrap();
+        assert_eq!(old_dto.remote_ip, None);
+
+        // Rule 自身 serde 也对 None 省略 remote_ip
+        assert!(!serde_json::to_string(&plain).unwrap().contains("remote_ip"));
+        let rule_back: Rule = serde_json::from_str(&serde_json::to_string(&rule).unwrap()).unwrap();
+        assert_eq!(rule_back, rule);
+
+        // IP 规则不接受 remote_ip
+        let mut ip_dto = plain_dto;
+        ip_dto.kind = "ip".to_string();
+        ip_dto.value = "203.0.113.9".to_string();
+        ip_dto.remote_ip = Some("203.0.113.10".to_string());
+        assert!(matches!(
+            Rule::from_dto(&ip_dto),
+            Err(RuleError::Invalid(_))
+        ));
         let _ = std::fs::remove_dir_all(dir);
     }
 

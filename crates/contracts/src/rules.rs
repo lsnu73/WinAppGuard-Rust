@@ -16,6 +16,9 @@ pub struct RuleDto {
     pub scope: String,
     pub group: String,
     pub enabled: bool,
+    /// 可选目标 IP：仅对该远端 IP 生效（allow 表示只允许该目标，block 表示仅阻止该目标）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_ip: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +53,9 @@ pub struct RuleAddRequest {
     pub scope: Option<String>,
     #[serde(default)]
     pub group: Option<String>,
+    /// 可选目标 IP：仅对该远端 IP 生效。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_ip: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

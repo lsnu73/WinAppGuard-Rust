@@ -39,6 +39,39 @@ pub fn build_program_rule_name(action: RuleAction, program_path: &str, scope: Ru
     }
 }
 
+/// 带目标 IP 的程序规则名：无目标 IP 时与原 `build_program_rule_name` 完全一致，
+/// 有目标 IP 时追加稳定的 `_to_<规范化 IP>` 后缀。
+pub fn build_program_rule_name_target(
+    action: RuleAction,
+    program_path: &str,
+    scope: RuleScope,
+    remote_ip: &str,
+) -> String {
+    let base = build_program_rule_name(action, program_path, scope);
+    let trimmed = remote_ip.trim();
+    if trimmed.is_empty() {
+        return base;
+    }
+    let normalized = match trimmed.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.to_string(),
+        Err(_) => trimmed.to_ascii_lowercase(),
+    };
+    let mut safe: String = normalized
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if safe.chars().count() > 45 {
+        safe = safe.chars().take(45).collect();
+    }
+    format!("{base}_to_{safe}")
+}
+
 pub fn build_ip_rule_name(address: &str) -> String {
     format!("{RULE_PREFIX_BLOCK_IP}{address}")
 }
@@ -102,5 +135,58 @@ mod tests {
             .next()
             .unwrap();
         assert!(file_part.chars().count() <= 40);
+    }
+
+    #[test]
+    fn target_names_extend_base_only_when_remote_ip_present() {
+        let path = r"C:\Program Files\Chrome\chrome.exe";
+        let base = build_program_rule_name(RuleAction::Block, path, RuleScope::ANY);
+        assert_eq!(
+            build_program_rule_name_target(RuleAction::Block, path, RuleScope::ANY, ""),
+            base
+        );
+        assert_eq!(
+            build_program_rule_name_target(RuleAction::Block, path, RuleScope::ANY, "   "),
+            base
+        );
+
+        let target =
+            build_program_rule_name_target(RuleAction::Block, path, RuleScope::ANY, "203.0.113.9");
+        assert!(target.starts_with(&base));
+        assert!(target.ends_with("_to_203.0.113.9"));
+    }
+
+    #[test]
+    fn target_names_are_stable_and_distinguish_ips_and_scopes() {
+        let path = r"C:\Tools\a.exe";
+        let v4_a =
+            build_program_rule_name_target(RuleAction::Allow, path, RuleScope::ANY, "203.0.113.9");
+        let v4_b = build_program_rule_name_target(
+            RuleAction::Allow,
+            path,
+            RuleScope::ANY,
+            " 203.0.113.10 ",
+        );
+        assert_ne!(v4_a, v4_b);
+        assert_eq!(
+            v4_a,
+            build_program_rule_name_target(RuleAction::Allow, path, RuleScope::ANY, "203.0.113.9")
+        );
+
+        let v6_lower =
+            build_program_rule_name_target(RuleAction::Block, path, RuleScope::ANY, "2001:db8::1");
+        let v6_upper =
+            build_program_rule_name_target(RuleAction::Block, path, RuleScope::ANY, "2001:DB8::1");
+        assert_eq!(v6_lower, v6_upper, "IPv6 大小写应规范化为同名");
+        assert!(!v6_lower.contains(':'), "IPv6 冒号应替换为连字符");
+        assert!(v6_lower.ends_with("_to_2001-db8--1"));
+        assert_ne!(v6_lower, v4_a);
+
+        let scope = RuleScope::new(RuleProtocol::Tcp, 443, 443);
+        let scoped_v6 =
+            build_program_rule_name_target(RuleAction::Allow, path, scope, "2001:db8::1");
+        let any_v6 =
+            build_program_rule_name_target(RuleAction::Allow, path, RuleScope::ANY, "2001:db8::1");
+        assert_ne!(scoped_v6, any_v6);
     }
 }

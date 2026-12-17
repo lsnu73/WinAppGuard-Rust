@@ -12,6 +12,8 @@ pub const WEIGHT_BLOCK_ALL: u64 = 0;
 pub const WEIGHT_ALLOW: u64 = 0x1000;
 /// 普通阻止规则的权重（高于允许）。
 pub const WEIGHT_BLOCK: u64 = 0x2000;
+/// 程序 + 目标 IP 的允许规则权重（高于普通阻止，用于放行指定目标）。
+pub const WEIGHT_ALLOW_TARGET: u64 = 0x3000;
 
 /// 由文本种子生成确定性过滤器 key：小写 UTF-8 的 SHA-256 前 16 字节。
 /// 字节序与原版 .NET `new Guid(byte[16])` 一致（data1/data2/data3 小端）。

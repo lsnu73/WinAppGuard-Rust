@@ -1,7 +1,14 @@
-use crate::protocol::{
-    read_frame, write_frame, FrameError, ServiceRequest, ServiceResponse, StatusPayload,
+use crate::commands::AUTH_CHALLENGE;
+use crate::protected::{
+    global_signer, request_signing_bytes, AuthChallengeResponse, RequestSigner,
 };
+use crate::protocol::{
+    read_frame, write_frame, AuthEnvelope, FrameError, ServiceRequest, ServiceResponse,
+    StatusPayload,
+};
+use base64::Engine as _;
 use std::io::{Read, Write};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use windows_sys::Win32::Foundation::{
@@ -27,6 +34,8 @@ pub enum ClientError {
     IdMismatch { expected: u64, actual: u64 },
     #[error("服务返回错误 [{code}]: {message}")]
     Service { code: String, message: String },
+    #[error("请求签名失败: {0}")]
+    Signing(String),
 }
 
 struct PipeHandle(HANDLE);
@@ -93,26 +102,60 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 /// 同步命名管道客户端：连接服务、发送一条请求、读取一条响应。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PipeClient {
     pipe_name: String,
+    signer: Option<Arc<dyn RequestSigner>>,
+    use_global_signer: bool,
+}
+
+impl std::fmt::Debug for PipeClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PipeClient")
+            .field("pipe_name", &self.pipe_name)
+            .field("has_signer", &self.signer.is_some())
+            .field("use_global_signer", &self.use_global_signer)
+            .finish()
+    }
 }
 
 impl PipeClient {
     pub fn new() -> Self {
         Self {
             pipe_name: crate::PIPE_NAME.to_string(),
+            signer: None,
+            use_global_signer: true,
         }
     }
 
     pub fn with_pipe_name(pipe_name: impl Into<String>) -> Self {
         Self {
             pipe_name: pipe_name.into(),
+            signer: None,
+            use_global_signer: true,
+        }
+    }
+
+    pub fn with_signer(pipe_name: impl Into<String>, signer: Arc<dyn RequestSigner>) -> Self {
+        Self {
+            pipe_name: pipe_name.into(),
+            signer: Some(signer),
+            use_global_signer: false,
         }
     }
 
     pub fn pipe_name(&self) -> &str {
         &self.pipe_name
+    }
+
+    fn effective_signer(&self) -> Option<Arc<dyn RequestSigner>> {
+        self.signer.clone().or_else(|| {
+            if self.use_global_signer {
+                global_signer()
+            } else {
+                None
+            }
+        })
     }
 
     fn connect(&self, timeout: Duration) -> Result<PipeHandle, ClientError> {
@@ -163,8 +206,7 @@ impl PipeClient {
         }
     }
 
-    /// 发送一条请求并读取响应（连接阶段受 `timeout` 限制）。
-    pub fn request(
+    fn raw_request(
         &self,
         request: &ServiceRequest,
         timeout: Duration,
@@ -179,6 +221,48 @@ impl PipeClient {
             });
         }
         Ok(response)
+    }
+
+    /// 发送一条请求并读取响应（连接阶段受 `timeout` 限制）。
+    /// 配置了签名器且不是 `auth.challenge` 时，先取一次性 nonce 再发送带签名请求。
+    pub fn request(
+        &self,
+        request: &ServiceRequest,
+        timeout: Duration,
+    ) -> Result<ServiceResponse, ClientError> {
+        let Some(signer) = self.effective_signer() else {
+            return self.raw_request(request, timeout);
+        };
+        if request.command == AUTH_CHALLENGE {
+            return self.raw_request(request, timeout);
+        }
+        let challenge_req = ServiceRequest::new(AUTH_CHALLENGE, serde_json::Value::Null);
+        let challenge_resp = self.raw_request(&challenge_req, timeout)?;
+        if !challenge_resp.ok {
+            return Err(ClientError::Service {
+                code: challenge_resp
+                    .error_code
+                    .unwrap_or_else(|| "auth_failed".to_string()),
+                message: challenge_resp.message.unwrap_or_default(),
+            });
+        }
+        let challenge: AuthChallengeResponse = serde_json::from_value(challenge_resp.data)
+            .map_err(|e| ClientError::Service {
+                code: "invalid_payload".to_string(),
+                message: format!("auth.challenge 响应无效: {e}"),
+            })?;
+        let nonce_bytes = base64::engine::general_purpose::STANDARD
+            .decode(challenge.nonce.as_bytes())
+            .map_err(|e| ClientError::Signing(format!("nonce 不是合法 base64: {e}")))?;
+        let signing_bytes = request_signing_bytes(&nonce_bytes, request)
+            .map_err(|e| ClientError::Signing(e.to_string()))?;
+        let signature = signer.sign(&signing_bytes).map_err(ClientError::Signing)?;
+        let mut signed = request.clone();
+        signed.auth = Some(AuthEnvelope {
+            nonce: challenge.nonce,
+            signature: base64::engine::general_purpose::STANDARD.encode(signature),
+        });
+        self.raw_request(&signed, timeout)
     }
 
     pub fn status(&self, timeout: Duration) -> Result<StatusPayload, ClientError> {

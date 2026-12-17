@@ -2,6 +2,7 @@ use crate::policy::{AccessLevel, CommandDecl};
 
 /// 握手命令（P9 受保护模式接入签名后真正实现；P0 防御性拒绝）。
 pub const AUTH_CHALLENGE: &str = "auth.challenge";
+pub const AUTH_CHECK: &str = "auth.check";
 pub const PING: &str = "ping";
 pub const STATUS: &str = "status";
 
@@ -68,6 +69,40 @@ pub const BLOCK_IPV6: &str = "write.ipv6-security.block";
 pub const QUERY_NAME_RESOLUTION: &str = "query.name-resolution";
 pub const CLEAR_NAME_RESOLUTION: &str = "write.name-resolution.clear";
 
+/// IDS 与网络检测（P7）。
+pub const QUERY_IDS_ALERTS: &str = "query.ids.alerts";
+pub const CONFIGURE_IDS: &str = "write.ids.configure";
+pub const ACK_IDS_ALERT: &str = "write.ids.ack";
+pub const SUPPRESS_IDS_ALERT: &str = "write.ids.suppress";
+pub const CLEAR_IDS: &str = "write.ids.clear";
+pub const BLOCK_IDS_ALERT: &str = "write.ids.block";
+pub const ALERT_IDS_ACK: &str = "alert.ids.ack";
+pub const ALERT_IDS_ACK_ALL: &str = "alert.ids.ack-all";
+pub const ALERT_IDS_SUPPRESS: &str = "alert.ids.suppress";
+pub const ALERT_IDS_CLEAR: &str = "alert.ids.clear";
+pub const QUERY_NETWORK_DETECTION: &str = "query.network-detection";
+pub const CONFIGURE_NETWORK_DETECTION: &str = "write.network-detection.configure";
+pub const ACK_NETWORK_ALERT: &str = "write.network-detection.ack";
+pub const CLEAR_NETWORK_ALERTS: &str = "write.network-detection.clear";
+pub const BLOCK_NETWORK_ALERT: &str = "write.network-detection.block";
+pub const RELEASE_NETWORK_BLOCK: &str = "write.network-detection.release";
+pub const RELEASE_ALL_NETWORK_BLOCKS: &str = "write.network-detection.release-all";
+pub const ALERT_NETWORK_ACK: &str = "alert.network.ack";
+pub const ALERT_NETWORK_ACK_ALL: &str = "alert.network.ack-all";
+pub const ALERT_NETWORK_CLEAR: &str = "alert.network.clear";
+pub const QUERY_PROCESS_PATHS: &str = "query.process.paths";
+
+/// 事件链（P8）。
+pub const QUERY_INCIDENTS: &str = "query.incidents";
+pub const QUERY_INCIDENT: &str = "query.incident";
+pub const CONFIGURE_INCIDENTS: &str = "write.incident.configure";
+pub const INCIDENT_VERDICT: &str = "write.incident.verdict";
+
+/// 首次联网拦截询问（新增交互式防火墙功能）。
+pub const QUERY_FIRST_REQUEST_PROMPTS: &str = "query.first-request-prompts";
+pub const CONFIGURE_FIRST_REQUEST_PROMPTS: &str = "write.first-request-prompt.configure";
+pub const DECIDE_FIRST_REQUEST_PROMPT: &str = "write.first-request-prompt.decide";
+
 /// 严格模式与临时锁网。
 pub const STRICT_ENABLE: &str = "write.strict.enable";
 pub const STRICT_DISABLE: &str = "write.strict.disable";
@@ -78,6 +113,7 @@ pub const STRICT_LOCKDOWN: &str = "write.strict.lockdown";
 /// “声明命令集合 == 已注册 Handler 集合”。
 pub const DECLARED_COMMANDS: &[CommandDecl] = &[
     CommandDecl::new(AUTH_CHALLENGE, "control-plane", AccessLevel::Read),
+    CommandDecl::new(AUTH_CHECK, "control-plane", AccessLevel::Read),
     CommandDecl::new(PING, "system", AccessLevel::Read),
     CommandDecl::new(STATUS, "system", AccessLevel::Read),
     CommandDecl::new(RULES_LIST, "rules", AccessLevel::Read),
@@ -153,6 +189,46 @@ pub const DECLARED_COMMANDS: &[CommandDecl] = &[
     CommandDecl::new(BLOCK_IPV6, "ipv6-security", AccessLevel::Write),
     CommandDecl::new(QUERY_NAME_RESOLUTION, "name-resolution", AccessLevel::Read),
     CommandDecl::new(CLEAR_NAME_RESOLUTION, "name-resolution", AccessLevel::Write),
+    CommandDecl::new(QUERY_IDS_ALERTS, "ids", AccessLevel::Read),
+    CommandDecl::new(CONFIGURE_IDS, "ids", AccessLevel::Write),
+    CommandDecl::new(ACK_IDS_ALERT, "ids", AccessLevel::Write),
+    CommandDecl::new(SUPPRESS_IDS_ALERT, "ids", AccessLevel::Write),
+    CommandDecl::new(CLEAR_IDS, "ids", AccessLevel::Write),
+    CommandDecl::new(BLOCK_IDS_ALERT, "ids", AccessLevel::Write),
+    CommandDecl::new(ALERT_IDS_ACK, "ids", AccessLevel::Alert),
+    CommandDecl::new(ALERT_IDS_ACK_ALL, "ids", AccessLevel::Alert),
+    CommandDecl::new(ALERT_IDS_SUPPRESS, "ids", AccessLevel::Alert),
+    CommandDecl::new(ALERT_IDS_CLEAR, "ids", AccessLevel::Alert),
+    CommandDecl::new(QUERY_NETWORK_DETECTION, "network", AccessLevel::Read),
+    CommandDecl::new(CONFIGURE_NETWORK_DETECTION, "network", AccessLevel::Write),
+    CommandDecl::new(ACK_NETWORK_ALERT, "network", AccessLevel::Write),
+    CommandDecl::new(CLEAR_NETWORK_ALERTS, "network", AccessLevel::Write),
+    CommandDecl::new(BLOCK_NETWORK_ALERT, "network", AccessLevel::Write),
+    CommandDecl::new(RELEASE_NETWORK_BLOCK, "network", AccessLevel::Write),
+    CommandDecl::new(RELEASE_ALL_NETWORK_BLOCKS, "network", AccessLevel::Write),
+    CommandDecl::new(ALERT_NETWORK_ACK, "network", AccessLevel::Alert),
+    CommandDecl::new(ALERT_NETWORK_ACK_ALL, "network", AccessLevel::Alert),
+    CommandDecl::new(ALERT_NETWORK_CLEAR, "network", AccessLevel::Alert),
+    CommandDecl::new(QUERY_PROCESS_PATHS, "process", AccessLevel::Read),
+    CommandDecl::new(QUERY_INCIDENTS, "incidents", AccessLevel::Read),
+    CommandDecl::new(QUERY_INCIDENT, "incidents", AccessLevel::Read),
+    CommandDecl::new(CONFIGURE_INCIDENTS, "incidents", AccessLevel::Write),
+    CommandDecl::new(INCIDENT_VERDICT, "incidents", AccessLevel::Write),
+    CommandDecl::new(
+        QUERY_FIRST_REQUEST_PROMPTS,
+        "first-request-guard",
+        AccessLevel::Read,
+    ),
+    CommandDecl::new(
+        CONFIGURE_FIRST_REQUEST_PROMPTS,
+        "first-request-guard",
+        AccessLevel::Write,
+    ),
+    CommandDecl::new(
+        DECIDE_FIRST_REQUEST_PROMPT,
+        "first-request-guard",
+        AccessLevel::Alert,
+    ),
 ];
 
 pub fn declared_commands() -> &'static [CommandDecl] {
