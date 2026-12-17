@@ -7,7 +7,7 @@
 ## 前置要求
 
 - Rust 稳定版 >= 1.98，包含 `rustfmt` 与 `clippy` 组件。
-- Windows 10/11 x64，具备 Win32 WFP 与 SCM API；流量统计、反扫描与局域网安全检测需安装 Npcap（建议启用 WinPcap 兼容模式，最低版本 1.80）。
+- Windows 10/11 x64，具备 Win32 WFP 与 SCM API；流量统计、反扫描与局域网安全检测需安装 Npcap（建议启用 WinPcap 兼容模式，最低版本 1.80）；网络被动检测需可选的外部 Suricata 8.x 与规则文件。
 - 安装 GDI/OpenGL 可用的桌面会话用于启动 egui 窗口。
 - 管理员 PowerShell 用于安装/启停服务与运行 `#[ignore]` 的 WFP 写入测试。
 
@@ -47,8 +47,11 @@ cargo build --workspace --release  # 发布构建，开启 workspace 的 LTO/单
 直接运行服务控制台模式与界面自检，不需要安装 Windows 服务。
 
 ```bash
-cargo run -p svc -- --selftest  # 用临时目录与独立管道执行服务自检
-cargo run -p ui -- --check      # 无窗口检查路径、字体、服务连通性与 TCP 扫描
+cargo run -p svc -- --selftest  # 用临时目录与独立管道执行服务自检（17 模块）
+cargo run -p ui -- --check      # 无窗口检查路径、字体、受保护配置、服务连通性与 TCP 扫描
+cargo run -p ui -- --status --json  # CLI 查询服务状态（JSON 信封）
+cargo run -p ui -- --doctor --json  # 健康检查
+cargo run -p ui -- --diagnostic-bundle  # 生成诊断包（不含私钥）
 ```
 
 或直接运行构建产物：
@@ -58,13 +61,13 @@ cargo run -p ui -- --check      # 无窗口检查路径、字体、服务连通�
 ./target/debug/ui.exe --check      # 预期末行 UI CHECK OK
 ```
 
-影响：`--selftest` 只写系统临时目录并自动删除；`--check` 读取服务管道与 TCP 表但不建窗口。控制台模式 `./target/debug/svc.exe --console` 会占用默认管道并写服务数据目录，Ctrl+C 退出。
+影响：`--selftest` 只写系统临时目录并自动删除；`--check` 读取服务管道、受保护配置与 TCP 表但不建窗口。控制台模式 `./target/debug/svc.exe --console` 会占用默认管道并写服务数据目录，Ctrl+C 退出。
 
-预期：非管理员身份下 `wfp` 模块可能显示 `failed` 或 `running`，`storage`、`rules`、`audit`、`dns`、`config-integrity`、`traffic`、`new-program-guard`、`antiscan`、`lan` 与 `control-plane` 必须为 `running`；已安装 Npcap 时 `svc --console` 日志会显示 `WAG-TRAFFIC-001 流量统计已启动（N 张网卡）`；`ui --check` 输出 `UI CHECK OK`。
+预期：非管理员身份下 `wfp` 模块可能显示 `failed` 或 `running`，其余 16 个模块（storage/process/rules/audit/dns/config-integrity/traffic/new-program-guard/antiscan/lan/network-block/first-request-guard/ids/network/incidents/control-plane）必须为 `running`；已安装 Npcap 时 `svc --console` 日志会显示 `WAG-TRAFFIC-001 流量统计已启动（N 张网卡）`；`ui --check` 输出受保护模式/签名器状态与 `UI CHECK OK`。
 
 #### 发布环境
 
-先把发布产物注册为 Windows 服务，需要管理员 PowerShell；如果机器上仍有原 C# 版同名服务，需先卸载旧服务。
+先把发布产物注册为 Windows 服务，需要管理员 PowerShell；如果机器上仍有原 C# 版同名服务，需先卸载旧服务，或使用 `--uninstall-service --keep-data` / `--recover` 清理。
 
 ```powershell
 .\target\release\svc.exe --install-service  # 注册 WinAppGuardSvc 服务，指向当前 exe
@@ -73,11 +76,11 @@ cargo run -p ui -- --check      # 无窗口检查路径、字体、服务连通�
 .\target\release\svc.exe --uninstall-service  # 删除服务注册
 ```
 
-影响：安装/卸载会写入或删除 `HKLM\SYSTEM\CurrentControlSet\Services\WinAppGuardSvc`；服务启动后写 `%ProgramData%\WinAppGuard` 日志并按运行身份访问 WFP。卸载命令当前不删除数据目录，也不清理 WFP 持久过滤器，见 [system-resources.md](system-resources.md)。
+影响：安装/卸载会写入或删除 `HKLM\SYSTEM\CurrentControlSet\Services\WinAppGuardSvc`；服务启动后写 `%ProgramData%\WinAppGuard` 日志与状态并按运行身份访问 WFP。`--install-service --protected-mode` 生成受保护密钥与 ACL；`--repair/--rotate-key/--reset-owner` 管理密钥与所有者；`--uninstall-service [--keep-data]` 清理服务、WFP 持久过滤器/子层、保护密钥，非 keep-data 清理数据目录；`--migrate` 迁移旧审计/规则导出；见 [system-resources.md](system-resources.md)。
 
 ### 测试
 
-覆盖协议/核心库/规则领域/历史数据库/配置完整性/流量/反扫描/局域网分析单元测试、服务运行时与真实命名管道集成测试、CLI 测试、UI 模型测试，以及默认忽略的 6 个管理员 WFP 集成测试（持久程序规则、动态会话、IP 规则、入站 IP 规则、严格模式会话、拦截事件订阅）。
+覆盖协议/核心库/规则领域/历史数据库 v2/配置完整性/流量/反扫描/局域网/IDS/网络检测/进程监控/事件链/受保护密码学单元测试、服务运行时与受保护管道集成测试、CLI 测试、UI 模型与 CLI 测试（当前 507 passed / 6 ignored），以及默认忽略的 6 个管理员 WFP 集成测试。
 
 ```bash
 cargo test --workspace  # 运行全部可在普通权限下自动执行的测试

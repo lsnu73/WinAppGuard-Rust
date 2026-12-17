@@ -63,6 +63,7 @@
 - 设备表按同 IP 不同 MAC 时更新 MAC；保留期裁剪与事件上限同时生效；WFP 写入失败只记录日志，封禁记录仍保留并在到期时清理。
 - 分类安全视图的 trusted 列表包含用户信任项与分析器学习到的服务器地址；`write.lan.clear` 只清事件，`clear_category` 同时清理该类事件与封禁；重置基线保留设备表与信任列表。
 
+- P7–P9 变化：`LanService::is_trusted` 供网络检测过滤受信任来源；`LanModule` order 90，后续模块（network-block 95 / first-request-guard 97 / ids 100 / network 110 / incidents 115）不改变局域网状态与动态过滤器清理语义。
 ## 8. 业务规则
 
 - [INV-016](../../invariants.md) —— 局域网临时封禁只用动态 WFP 会话与非持久过滤器，服务停止撤销，重启仅恢复未到期记录。

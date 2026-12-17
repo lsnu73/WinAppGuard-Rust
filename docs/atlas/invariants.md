@@ -44,11 +44,11 @@
   - 代码索引：见 [features/状态与日志存储/README.md](features/状态与日志存储/README.md)
   - 修订缘由：空 —— 未修订
 
-- **INV-008** 规则、严格模式、审计、DNS、配置完整性、流量统计、新程序守卫、反扫描与局域网安全写命令只允许提权客户端调用，服务端必须依据管道客户端进程令牌判定提权，不得信任客户端自报。
-  - 违反代价：普通权限进程可修改或清空防火墙规则、关闭严格模式、配置检测/封禁或创建临时阻止，导致防护被任意绕过。
-  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `write.rules.*`、`write.strict.*`、`write.audit.*`、`write.dns.*`、`write.config-integrity.*`、`write.traffic.*`、`write.antiscan.*`、`write.lan.*`、`write.dns-security.*`、`write.ipv6-security.*`、`write.name-resolution.*` 标记为 `AccessLevel::Write`，两条 guard 命令标记为 `OwnerTemporaryWfp`；`crates/svc/src/control_plane.rs:client_permissions` 通过 `GetNamedPipeClientProcessId`、`OpenProcessToken` 与 `TokenElevation` 生成权限（当前 `owner: elevated`）；`crates/svc/src/router.rs:CommandRouter::dispatch_with_permissions` 对未提权返回 `ErrorCode::NotElevated`。
-  - 代码索引：见 [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)
-  - 修订缘由：P2 扩展至审计、DNS 与配置完整性，P3 扩展至流量统计，P4–P6 扩展至新程序守卫、反扫描、局域网安全与分类安全视图。
+- **INV-008** 规则、严格模式、审计、DNS、配置完整性、流量统计、新程序守卫、反扫描、局域网安全、IDS、网络检测、事件链、首次请求提示与受保护模式生命周期写命令只允许按策略授权的客户端调用，服务端必须依据管道客户端进程令牌、SID 与受保护签名判定，不得信任客户端自报。
+  - 违反代价：普通权限进程可修改或清空防火墙规则、关闭严格模式、配置检测/封禁、创建临时阻止或篡改事件链裁决，导致防护被任意绕过。
+  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将全部 `write.*` 标记为 `AccessLevel::Write`（含 `write.ids.*`/`write.network-detection.*`/`write.incident.*`/`write.first-request-prompt.configure`），`alert.ids.*`/`alert.network.*`/`write.first-request-prompt.decide` 标记为 `AccessLevel::Alert`，两条 guard 命令标记为 `OwnerTemporaryWfp`；`crates/svc/src/control_plane.rs:authorize_and_dispatch` 通过 `GetNamedPipeClientProcessId`、`OpenProcessToken`、`TokenElevation` 与客户端 SID 生成权限（普通模式提权映射 owner；受保护模式仅匹配所有者 SID 才置 owner），`dispatch_with_permissions` 失败关闭；受保护模式所有非 challenge 请求须过 nonce+ECDSA 验签（`crates/svc/src/control_plane.rs:verify_request_auth`）。
+  - 代码索引：见 [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)、[features/控制面协议/README.md](features/控制面协议/README.md)、[features/受保护模式与交付/README.md](features/受保护模式与交付/README.md)
+  - 修订缘由：P2/P3 扩展记录/流量，P4–P6 扩展检测安全，P7–P9 扩展 IDS/网络检测/事件链/首次请求与受保护模式授权。
 
 - **INV-009** 严格模式与临时锁网必须只存在于动态 WFP 会话且不写入持久化状态；服务停止或会话关闭必须自动撤销。
   - 违反代价：落盘的严格模式会在服务重启后意外断网，用户无法通过预期路径恢复；进程崩溃残留持久阻止规则会让系统无法上网。
@@ -102,4 +102,29 @@
   - 违反代价：默认开启会持续占用抓包句柄与内存；读取载荷扩大隐私面；失败即崩溃会拖垮服务；自动改网络配置或基线会掩盖真实变化并可能造成断网。
   - 强制点：`crates/contracts/src/security.rs:AntiScanSettingsDto` 与 `crates/contracts/src/security.rs:LanSettingsDto` 默认 `enabled=false`；`crates/antiscan/src/packet.rs:parse_syn_packet` 只解析到 TCP 头，`crates/lan/src/packet.rs` 不解析 TCP 载荷；`crates/svc/src/antiscan.rs:AntiScanService::start` 与 `crates/svc/src/lan.rs:LanService::start` 在 Npcap 不可用时记录 `last_error` 且不启动线程，WFP 失败仅记日志；`crates/lan/src/analyzer.rs:LanAnalyzer::reset_baseline` 只能经 `write.lan.reset-baseline`/`write.ipv6-security.reset-baseline` 调用，信任列表只经 trust/untrust 命令修改。
   - 代码索引：见 [features/反扫描/README.md](features/反扫描/README.md)、[features/局域网安全/README.md](features/局域网安全/README.md)
+  - 修订缘由：空 —— 未修订
+
+
+- **INV-018** 受保护模式配置存在但损坏、指纹不匹配或验证失败时必须失败关闭（不创建可用控制管道、拒绝请求）；仅所有者 SID 且带未使用且未过期 nonce 的 ECDSA P-256 签名请求可执行命令；私钥与 DPAPI blob 不得进入日志、诊断包或临时文件；卸载始终删除受保护密钥与配置（即使 `--keep-data`）。
+  - 违反代价：配置损坏时降级为无保护模式或接受重放/伪造签名会让其他本地账户绕过所有者边界修改防火墙与系统行为；泄露私钥或诊断包携带密钥会彻底破坏受保护模式。
+  - 强制点：`crates/svc/src/module.rs:ServiceShared::with_rules` 记录 `protected_error`，`crates/svc/src/builtin.rs:ControlPlaneModule` 在错误时启动失败；`crates/svc/src/control_plane.rs:verify_request_auth` 校验客户端 SID、`AuthNonceStore::consume` 一次性 nonce 与 `ProtectedRuntime::verify_bytes`，失败返回 `Unauthorized` 并计数；`crates/ui/src/cli.rs` 诊断包不读取 `protected-mode`；`crates/svc/src/main.rs` 卸载路径调用 `ProtectedStore::remove`。
+  - 代码索引：见 [features/受保护模式与交付/README.md](features/受保护模式与交付/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-019** 事件链的 TelemetryBus 与引擎队列/进程上下文/pending/事件链/节点/边必须有界并统计丢弃；命令行原文只在内存使用不得写入 SQLite/DTO/导出；事件链保留 30 天且最多 5000 条，裁决只能经显式命令更新。
+  - 违反代价：无界队列/事件链在高事件率下耗尽内存；命令行落库或导出会泄露密码/令牌等敏感参数；无限保留会撑大本地数据库。
+  - 强制点：`crates/incidents/src/bus.rs:TelemetryBus::new` 限制 priority/bulk 容量并对满队列 DropWrite 计数；`crates/incidents/src/engine.rs:IncidentEngine` 限制活跃 200/进程 4096/节点 200/边 500/pending 1024；`ProcessEvent`/`TelemetryEvent` 不序列化 `command_line`；`crates/svc/src/incident_service.rs:IncidentService::start` 调用 `history.prune_incidents(30, 5000)`；`crates/incidents/src/export.rs:verdict_incident` 为唯一裁决写入入口。
+  - 代码索引：见 [features/事件链/README.md](features/事件链/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-020** 首次联网提示决策命令只允许提权客户端或受保护模式所有者（`AccessLevel::Alert`）；目标 IP 规则必须同时约束程序路径与合法非 loopback/组播/未指定远端地址；`allow_target` 必须同时配置“其余阻止 + 目标高权重放行”，`block_target` 必须允许其余并仅阻止目标；守卫会话必须在 block 事件订阅成功后才启用，停止/关闭时必须撤销且不得遗留无提示拦截。
+  - 违反代价：权限过宽会让任意本地进程静默改规则；“仅允许目标”如果只放行目标而程序其余仍默认放行会让策略失效；先启用会话再订阅失败会造成断网且无弹窗；错误目标或权重会让程序全通/全断。
+  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `DECIDE_FIRST_REQUEST_PROMPT` 声明为 `AccessLevel::Alert`；`crates/svc/src/rules.rs:RuleManager::apply_first_request_decision` 替换该程序既有规则并映射四种动作；`crates/wfp/src/engine.rs:add_program_target_filter_scoped` 拒绝非法目标且只写目标协议族层；`crates/wfp/src/first_request.rs:FirstRequestSession` 使用 `WEIGHT_BLOCK_ALL` 与 `WEIGHT_ALLOW`；`crates/svc/src/first_request.rs:FirstRequestGuardService::start_runtime` 先订阅后启动会话，失败清理并置 `active=false`。
+  - 代码索引：见 [features/首次联网拦截询问/README.md](features/首次联网拦截询问/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-021** IDS 与网络被动检测默认关闭，外部分析引擎/规则缺失或无权限时必须降级为状态与日志而不阻断控制面；检测只处理协议元数据/告警记录，不读取或保存载荷；告警仅提供手动封禁入口，不得自动创建持久拦截。
+  - 违反代价：默认开启会常驻占用内存/句柄/子进程并违背低内存目标；缺组件崩溃会拖垮防火墙核心；保存载荷侵犯隐私；自动封禁会造成误断网且无用户确认。
+  - 强制点：`crates/svc/src/ids_service.rs:IdsService` 默认 `IdsSettingsDto.enabled=false` 且无启用时不评估；`crates/svc/src/network_detect.rs:NetworkDetectionService` 默认 `NetworkDetectionSettingsDto.enabled=false`，Suricata exe/规则缺失仅设置 `last_error`；`crates/svc/src/network_block.rs:NetworkBlockService` 仅在显式 `write.network-detection.block`/`write.ids.block` 时写动态 WFP 过滤器；`crates/svc/src/process.rs:ProcessService` 仅观察 TCP 元数据；`crates/netdetect/src/eve.rs:parse_eve_line` 只解析告警元数据字段。
+  - 代码索引：见 [features/IDS检测/README.md](features/IDS检测/README.md)、[features/网络检测/README.md](features/网络检测/README.md)
   - 修订缘由：空 —— 未修订

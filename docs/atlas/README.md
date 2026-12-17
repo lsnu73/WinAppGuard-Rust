@@ -2,7 +2,7 @@
 
 > 录「代码做什么、在哪、为什么」：功能正文 + 规则 + 理由 + 坑点 + 隐性依赖。
 > 最后校验：2026-12-17
-> 状态：维护中
+> 状态：维护中（P9 收口，含首次联网拦截询问/主题/图标/连接页排序等新增功能）
 
 ## 一句话
 
@@ -16,14 +16,14 @@
 
 - 本机桌面用户：通过 egui 界面查看连接、服务状态和设置。
 - 运维或安全管理员：以管理员身份安装、启停 Windows 服务并排查日志。
-- 后续阶段开发与测试人员：在同一协议、模块宿主和 WFP 封装上继续补 P1–P9 功能。
+- 后续开发与测试人员：在同一协议、模块宿主和 WFP 封装上维护 P1–P9 功能与后续缺口（文件信誉、IP 归属、健康度/程序画像页等）。
 
 ## 业务边界（明确不做什么）
 
 - 不修改原 C# 项目 `C:\Users\wang\Coding\github\winappguard`，Rust 工程独立演进。
 - 不使用内核驱动或网络过滤驱动，所有拦截依赖 WFP 用户态 API。
 - 受保护进程只禁止被阻止，不禁止被放行。
-- P3–P6 已实现 SQLite 记录层、审计与 DNS、本机配置完整性、Npcap 流量统计、新程序联网提醒、反扫描与局域网安全；之后不实现 Suricata、受保护模式密钥生命周期和安装器。
+- P0–P9 已完成：核心防火墙、记录层、配置完整性、流量统计、新程序提醒、反扫描、局域网安全、IDS、网络检测、事件链、受保护模式与交付收口；并新增首次联网拦截询问。Suricata 作为可选外部程序、不随仓库分发；独立安装器与旧 C# 其他缺口留待后续。
 
 ## 核心术语
 
@@ -32,6 +32,7 @@
 - **模块宿主**：服务内按 order 启停、失败隔离并有限重启模块的运行时。
 - **单实例**：基于 `Local\` 命名互斥体的进程互斥约束。
 - **安全视图 / 反扫描 / 局域网安全**：分别对应控制面安全类 DTO、SYN 扫描阈值检测服务与二层/邻居/名称解析检测服务。
+- **受保护模式 / 首次联网询问 / 事件链**：所有者 ECDSA+DPAPI+nonce 验签边界；未知程序首次出站被拦截后的四选一提示与目标 IP 规则；TelemetryBus→IncidentEngine→SQLite v2 的关联事件链。
 
 完整词条与代码锚点见 [glossary.md](glossary.md)。
 
@@ -63,6 +64,11 @@
 | 改新程序首次联网记录、提醒队列或临时阻止 | [features/新程序联网提醒/README.md](features/新程序联网提醒/README.md) |
 | 改反扫描检测、入站临时封禁或 SYN 阈值 | [features/反扫描/README.md](features/反扫描/README.md) |
 | 改 ARP/DHCP、IPv6、DNS 安全、名称解析或局域网设备表 | [features/局域网安全/README.md](features/局域网安全/README.md) |
+| 改 IDS 规则、IOC、告警处置或封禁 | [features/IDS检测/README.md](features/IDS检测/README.md) |
+| 改 Suricata 网络检测、eve.json、规则分类或手动封禁 | [features/网络检测/README.md](features/网络检测/README.md) |
+| 改事件链 Story、TelemetryBus、裁决、导出或 SQLite v2 | [features/事件链/README.md](features/事件链/README.md) |
+| 改受保护模式、签名握手、安装卸载、迁移或 CLI | [features/受保护模式与交付/README.md](features/受保护模式与交付/README.md) |
+| 改首次联网拦截弹窗、目标 IP 规则或基线 | [features/首次联网拦截询问/README.md](features/首次联网拦截询问/README.md) |
 | 查系统资源占用与卸载残留 | [system-resources.md](system-resources.md) |
 | 查必须遵守的硬约束 | [invariants.md](invariants.md) |
 | 改模块前判断会牵连谁 | [map.md](map.md) |

@@ -17,7 +17,7 @@
 - 通知队列：`collect_due_notifications` 按单程序 24 小时去重并标记已通知，`ToastThrottle` 保证两次提醒至少间隔 10 秒；界面顶部横幅显示当前提醒并更新托盘 tooltip。
 - 自动阻止与手动操作：新程序页与 `WagApp::flush_actions` 统一经提权写路径发送 `guard.new-program.block`/`guard.new-program.release`（参数 `ValueRequest { value }`）；白名单复用规则命令 `write.rules.addProgram` 与 `write.rules.deleteForProgram`；自动阻止默认关闭，开启后对新程序逐条排队发送并可能触发 UAC。
 - 服务端：`crates/svc/src/new_programs.rs:NewProgramGuardService::block` 校验路径并拒绝受保护进程，惰性打开动态 `WfpEngine` 后添加描述前缀 `NewProgramGuard` 的非持久阻止过滤器；`release` 空值按前缀删除全部，否则按 `program_filter_key` 删除 V4/V6 两层；`stop`/`Drop` 关闭动态会话，过滤器随之撤销。
-- 权限与模块：`crates/svc/src/builtin.rs:NewProgramGuardModule`（order 70）启停服务；`crates/svc/src/router.rs` 注册两条命令，声明策略为 `AccessLevel::OwnerTemporaryWfp`；`crates/svc/src/control_plane.rs:client_permissions` 将 `owner` 置为 `elevated`，因此当前由提权客户端（UAC 助手/管理员）执行，普通交互用户仍被拒绝。
+- 权限与模块：`crates/svc/src/builtin.rs:NewProgramGuardModule`（order 70）启停服务；`crates/svc/src/router.rs` 注册两条命令，声明策略为 `AccessLevel::OwnerTemporaryWfp`；`crates/svc/src/control_plane.rs:authorize_and_dispatch` 将 `owner` 置为 `elevated`，因此当前由提权客户端（UAC 助手/管理员）执行，普通交互用户仍被拒绝。
 
 ## 3. 涉及文件
 
@@ -63,6 +63,7 @@
 - 通知使用应用内顶部横幅与托盘 tooltip，未强制弹出系统托盘气泡；同一程序 24 小时不重复提醒，提醒间隔至少 10 秒。
 - 本地记录只保存路径与首次/最近时间、已知/基线标记，不记录连接 IP、域名、端口或命令行；文件损坏时保留 `.corrupt-*` 备份。
 
+- 区别新增功能：本页仍是“记录+提醒+按程序临时阻止”；新增的“首次联网拦截询问”在服务端动态 block-all 拦截并支持仅目标 IP 规则（见 [首次联网拦截询问](../首次联网拦截询问/README.md)）。受保护模式所有者现在可直接调用 guard 命令，传统模式仍走 UAC 助手。
 ## 8. 业务规则
 
 - [INV-015](../../invariants.md) —— 新程序提醒默认关闭、仅开启后记录，首次开启把在线程序记为基线，本地状态只保留必要字段且损坏备份不覆盖。

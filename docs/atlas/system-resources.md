@@ -29,7 +29,7 @@
 | `%ProgramData%\WinAppGuard\` | 服务数据根目录，含状态与日志子目录 | `StorageModule::start` 调 `ensure_service_dirs`，或 `FileLog::new` 创建日志目录 | 运行日志与后续状态文件需要保留 | 否，当前需手动清理 |
 | `%ProgramData%\WinAppGuard\logs\` | 服务按天日志 `service-YYYYMMDD.log` | `FileLog::new("service", ...)` | 排障需要时保留 | 否，超过 14 天的日志由 `cleanup_old` 清理 |
 | `%LOCALAPPDATA%\WinAppGuard\` | 界面本地数据目录 | `WagApp::new` 调 `ensure_local_dirs` | 设置文件所在目录 | 否，当前需手动清理 |
-| %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言、主题与新程序提醒模式/自动阻止设置，schema 外壳 JSON | 用户在设置页或新程序页修改时保存 | 保留用户偏好 | 否 |
+| %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言、主题模式（auto/light/dark，兼容旧 dark）、新程序提醒模式/自动阻止设置，schema 外壳 JSON | 用户在设置页或新程序页修改时保存 | 保留用户偏好 | 否 |
 | %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | 新程序首次/最近联网记录、基线/已知与通知标记，schema 1 JSON 外壳（兼容旧式裸数组） | 新程序提醒模式开启后记录或操作时创建 | 保留新程序记录与已知标记 | 否，界面“清空记录”或手动清理 |
 | %LOCALAPPDATA%\WinAppGuard\ui-state.json | 预留的界面状态文件路径 | 当前代码只定义 `AppPaths::ui_state_file`，未写入 | 否（预留） | 尚未创建 |
 | %ProgramData%\WinAppGuard\rules-state.json | 规则、分组与到期时间的权威状态，schema 外壳 JSON | `RuleManager` 首次成功写规则或启动清理时由 `JsonStateFile` 创建 | 是，服务重启据此恢复规则 | 否，当前需手动清理 |
@@ -41,6 +41,24 @@
 | %ProgramData%\WinAppGuard\traffic-settings.json | 流量统计暂停、默认网卡选项、指定设备与统计起点，schema 外壳 JSON | 首次启动流量服务或清空/配置变更时保存 | 是 | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\antiscan\state.json | 反扫描设置、事件（上限 1000）与未到期封禁记录，schema 1 JSON 外壳 | 反扫描服务启动/配置/事件/封禁变化或维护线程保存时创建 | 是，重启恢复设置与未到期封禁 | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\lan\state.json | 局域网安全设置、信任列表、事件（上限 1000）、封禁记录与设备快照，schema 1 JSON 外壳 | 局域网服务启动/事件/信任/封禁/扫描或维护线程保存时创建 | 是，重启恢复设置、信任、设备与未到期封禁 | 否，当前需手动清理 |
+| %ProgramData%\WinAppGuard\program-profiles.json | 程序画像（路径/首次最近时间/运行次数/子进程/端口/域名，最多 512 条），schema 1 | ProcessService 周期保存或停止时保存 | 是 | 否，当前需手动清理 |
+| %ProgramData%\WinAppGuard\ids\state.json | IDS 设置、告警（上限 1000）与抑制列表，schema 1 | IDS 服务配置/告警变化或维护保存时创建 | 是 | 否，当前需手动清理 |
+| %ProgramData%\WinAppGuard\network-detection\ | 网络检测 state.json、suricata.yaml、rules/ 与 eve.json | NetworkDetectionService 启用/配置/运行或用户放置规则时创建 | 是（配置/告警/规则） | 否，当前需手动清理 |
+| %ProgramData%\WinAppGuard\incident-settings.json | 事件链三条 Story 开关，schema 1 | IncidentService 首次配置或初始化保存 | 是 | 否，当前需手动清理 |
+| %ProgramData%\WinAppGuard\first-request-prompts.json | 首次联网询问 enabled/baseline_paths/pending/history/seq，schema 1 | FirstRequestGuardService 配置/提示/决策/停止时保存 | 是 | 否，界面或手动清理 |
+| %ProgramData%\WinAppGuard\protected-mode\config.json 与 client-key.dpapi | 受保护模式公开配置（所有者 SID/公钥/entropy/指纹）与 DPAPI 用户级加密私钥 | `svc --install-service --protected-mode` 或 init/rotate/reset | 密钥为运行必需，但卸载始终删除（含 --keep-data） | 是，卸载/恢复命令删除；诊断包永不收集 |
+| %LOCALAPPDATA%\WinAppGuard\diagnostics\bundle-<timestamp>\ | CLI 诊断包：status/doctor/environment/日志副本 | `ui --diagnostic-bundle` | 否 | 手动清理；不含私钥或 protected-mode |
+| %LOCALAPPDATA%\WinAppGuard\exports\ | 事件链 JSON/Markdown 导出文件 | 事件链页导出按钮 | 否 | 手动清理 |
+| %ProgramData%\WinAppGuard\audit\ | P9 迁移后的旧审计 JSONL 文件 | `svc --migrate` 从旧 LocalAppData 校验复制 | 是 | 当前需手动清理 |
+| %ProgramData%\WinAppGuard\program-profiles.json | 程序画像（路径/首次最近时间/运行次数/子进程/端口/域名，最多 512 条），schema 1 | ProcessService 周期保存或停止时保存 | 是 | 否，当前需手动清理 |
+| %ProgramData%\WinAppGuard\ids\state.json | IDS 设置、告警（上限 1000）与抑制列表，schema 1 | IDS 服务配置/告警变化或维护保存时创建 | 是 | 否，当前需手动清理 |
+| %ProgramData%\WinAppGuard\network-detection\ | 网络检测 state.json、suricata.yaml、rules/ 与 eve.json | NetworkDetectionService 启用/配置/运行或用户放置规则时创建 | 是（配置/告警/规则） | 否，当前需手动清理 |
+| %ProgramData%\WinAppGuard\incident-settings.json | 事件链三条 Story 开关，schema 1 | IncidentService 首次配置或初始化保存 | 是 | 否，当前需手动清理 |
+| %ProgramData%\WinAppGuard\first-request-prompts.json | 首次联网询问 enabled/baseline_paths/pending/history/seq，schema 1 | FirstRequestGuardService 配置/提示/决策/停止时保存 | 是 | 否，界面或手动清理 |
+| %ProgramData%\WinAppGuard\protected-mode\config.json 与 client-key.dpapi | 受保护模式公开配置（所有者 SID/公钥/entropy/指纹）与 DPAPI 用户级加密私钥 | `svc --install-service --protected-mode` 或 init/rotate/reset | 密钥为运行必需，但卸载始终删除（含 --keep-data） | 是，卸载/恢复命令删除；诊断包永不收集 |
+| %LOCALAPPDATA%\WinAppGuard\diagnostics\bundle-<timestamp>\ | CLI 诊断包：status/doctor/environment/日志副本 | `ui --diagnostic-bundle` | 否 | 手动清理；不含私钥或 protected-mode |
+| %LOCALAPPDATA%\WinAppGuard\exports\ | 事件链 JSON/Markdown 导出文件 | 事件链页导出按钮 | 否 | 手动清理 |
+| %ProgramData%\WinAppGuard\audit\ | P9 迁移后的旧审计 JSONL 文件 | `svc --migrate` 从旧 LocalAppData 校验复制 | 是 | 当前需手动清理 |
 | `%TEMP%\wag-selftest-<pid>-<timestamp>\` | `svc --selftest` 的临时服务/界面目录与日志 | 执行 `--selftest` 时创建 | 否 | 是，自检结束删除 |
 | `%TEMP%\wag-*` | 测试用的临时目录、命名管道测试资源 | 运行 `cargo test` 时创建 | 否 | 测试用例自行清理；异常中断可能残留 |
 
@@ -69,7 +87,7 @@
 | 规则状态备份 | `%ProgramData%\WinAppGuard\rules-state.json.corrupt-<timestamp>` | 加载损坏时改名保留，不自动清理 | 单次备份大小与规则文件相当 |
 | 历史数据库备份 | `%ProgramData%\WinAppGuard\winappguard.db.corrupt-<timestamp>` | 打开损坏库时改名保留，不自动清理 | 单次备份大小与历史数据库相当 |
 | 状态文件备份 | %LOCALAPPDATA%\WinAppGuard\*.corrupt-<timestamp> 与 %ProgramData%\WinAppGuard\antiscan、lan 目录下 *.corrupt-<timestamp> | 加载损坏 JSON 状态时改名保留，不自动清理 | 单次备份与对应状态文件相当 |
-| 配置完整性事件 | `%ProgramData%\WinAppGuard\config\events.jsonl` | 仅由界面清空事件或手动清理；启动读取最近 500 条 | 无单文件上限，按事件条数增长 |
+| 配置完整性事件 | %ProgramData%\WinAppGuard\config\events.jsonl | 仅由界面清空事件或手动清理；启动读取最近 500 条 | 无单文件上限，按事件条数增长 |
 | 测试与自检临时目录 | `%TEMP%\wag-*` | 自检结束删除；测试 Drop 清理 | 无固定上限；异常退出可能残留 |
 | 界面本地设置 | %LOCALAPPDATA%\WinAppGuard\settings.json | 用户修改时覆盖保存 | 几十字节量级 |
 
@@ -106,3 +124,5 @@
 - 控制面管道与单实例互斥体名称固定为 v5 / 当前常量，修改需同步协议版本与文档；提权助手复用默认管道，不新增监听端口。
 - WFP 持久对象不是文件资源，卸载服务不会自动删除，需通过 `WfpEngine::delete_all_our_filters` / `delete_sublayer` 或后续安装器清理；新程序守卫、反扫描与局域网临时封禁使用动态会话，服务停止自动清除，不在系统残留。
 - 反扫描与局域网检测默认关闭，仅开启后占用 Npcap 抓包会话；它们与服务日志共用 `%ProgramData%\WinAppGuard\logs\`，事件与封禁记录保存在各自 state.json 中，不写入 SQLite。
+- IDS 与网络检测默认关闭；IDS 状态存 ids/state.json，网络检测存 network-detection/state.json、规则与 eve.json，事件链存 SQLite v2 + incident-settings.json；首次请求提示存 first-request-prompts.json，基线/规则随动态会话与 rules-state.json 生效。
+- `svc --uninstall-service` 默认清理 WFP 全部本程序过滤器/子层与 ProgramData/LocalAppData 数据；`--keep-data` 保留业务数据但仍删除 `protected-mode` 密钥与配置。服务 DACL/文件 ACL 在受保护模式下收紧为 SYSTEM+所有者。

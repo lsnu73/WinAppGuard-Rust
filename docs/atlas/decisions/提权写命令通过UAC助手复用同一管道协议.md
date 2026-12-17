@@ -24,9 +24,9 @@
 
 ## 修订缘由
 
-P4–P6 新程序 guard、反扫描与局域网写命令继续复用同一 UAC 助手路径；所有者签名落地前 `client_permissions` 将提权客户端视为 owner，后续仍需回归验证。
+P4–P6 新程序 guard、反扫描与局域网写命令继续复用同一 UAC 助手路径；所有者签名落地前 `client_permissions` 将提权客户端视为 owner，后续仍需回归验证。 P7–P9 复核：受保护模式所有者可直接签名免 UAC；传统模式写命令与 Alert 命令在 `forbidden/unauthorized/not_elevated` 时继续回退 UAC 助手，协议保持一致。
 
 ## 相关功能代码
 
 - 功能文档：[../features/规则管理与严格模式/README.md](../features/规则管理与严格模式/README.md)
-- 核心文件：`crates/ui/src/elevation.rs:send_command`、`crates/svc/src/elevated_ipc.rs:run_elevated_ipc`、`crates/svc/src/control_plane.rs:client_permissions`
+- 核心文件：`crates/ui/src/elevation.rs:send_command`、`crates/svc/src/elevated_ipc.rs:run_elevated_ipc`、`crates/svc/src/control_plane.rs:authorize_and_dispatch`

@@ -66,6 +66,7 @@
 - 规则元数据与分组/到期由服务端 `RuleManager` 保存，WFP 只承载执行过滤器；旧 C# WFP 过滤器迁移与篡改自动重建尚未实现。
 - 修改子层 GUID、权重、描述前缀或过滤器键种子会导致既有持久过滤器无法识别和清理，见 [map.md](../../map.md)。
 
+- P7–P9 扩展：`FilterSpec` 支持程序+远端地址双条件，新增 `program_target_filter_key`/`add_program_target_filter_scoped`/`delete_program_target_filter`/`WEIGHT_ALLOW_TARGET` 与动态 `FirstRequestSession`（见 [首次联网拦截询问](../首次联网拦截询问/README.md) 与坑点 [目标IP规则需程序与远端地址双条件](../../pitfalls/目标IP规则需程序与远端地址双条件.md)）。
 ## 8. 业务规则
 
 - [INV-004](../../invariants.md) —— 受保护进程只能放行，禁止创建阻止规则。

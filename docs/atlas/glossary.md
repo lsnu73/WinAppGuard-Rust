@@ -39,3 +39,14 @@
 | 入站临时封禁 | 「反扫描封禁」「Antiscan block」 | `crates/svc/src/antiscan.rs:AntiScanService` | 在动态 WFP 会话内针对入站源 IP 写入非持久阻止并按 TTL 清理的服务 | 持久 IP 黑名单规则 |
 | 局域网安全分析器 | 「LAN analyzer」「局域网探针」 | `crates/lan/src/analyzer.rs:LanAnalyzer` | 解析局域网帧并输出设备表与 ARP/DHCP/IPv6/DNS/名称解析告警草稿的纯领域组件 | 主动扫描工具 |
 | 分类安全视图 | 「SecurityView」「IPv6/DNS/名称解析安全页」 | `crates/contracts/src/security.rs:SecurityView` | 局域网服务按事件类别过滤后的安全页面数据结构 | 完整 LAN 设备视图 |
+| 受保护模式 | 「所有者签名」「protected-mode」 | `crates/protected/src/store.rs:ProtectedStore` | 所有者 SID+ECDSA P-256+DPAPI+一次性 nonce 验签与所有者 ACL 的安全边界 | 普通模式提权映射 |
+| 事件链 | 「Incident」「Story」 | `crates/incidents/src/engine.rs:IncidentEngine` | 由进程/流/DNS/告警/阻断聚合出的多步 Story、节点、边与裁决 | 单条 IDS/Suricata 告警 |
+| 遥测总线 | 「TelemetryBus」「事件总线」 | `crates/incidents/src/bus.rs:TelemetryBus` | 面向事件链引擎的有界 priority/bulk 双队列，满时丢弃并计数 | mpsc 通道 |
+| IDS | 「Flow IDS」「行为检测」 | `crates/ids/src/analyzer.rs:IdsAnalyzer` | 基于 flow/DNS 滑动窗口的 beaconing/scan/lateral/dns/IOC 告警分析器 | Suricata 网络检测 |
+| ThreatFox IOC | 「IOC 库」「ThreatFox」 | `crates/ids/src/ioc.rs:ThreatFoxIocStore` | 本地 CSV 解析与 IP/域名 IOC 匹配、置信度过滤与旧库保留 | 在线威胁情报查询 |
+| 网络检测 | 「Suricata 检测」「eve.json 告警」 | `crates/svc/src/network_detect.rs:NetworkDetectionService` | 管理可选 Suricata 子进程、规则拼接、eve 增量读取与手动封禁的服务 | IDS 行为分析 |
+| 首次联网拦截询问 | 「首次请求弹窗」「first-request prompt」 | `crates/svc/src/first_request.rs:FirstRequestGuardService` | 拦截未知程序首次出站并生成四选一决策提示的动态守卫服务 | 新程序联网提醒（仅提醒/临时阻止） |
+| 目标IP规则 | 「仅允许目标」「remote_ip 规则」 | `crates/rules/src/model.rs:Rule::new_program_target` | 同时匹配程序路径与远端 IP 的规则；Allow 表示仅允许该目标，Block 表示仅阻止该目标 | 程序整规则、IP 黑名单 |
+| 主题模式 | 「跟随系统」「浅色/深色主题」 | `crates/ui/src/theme.rs:ThemeMode` | 界面主题三档（Auto/Light/Dark），Auto 读取系统 AppsUseLightTheme | 仅深色切换 |
+| 事件链裁决 | 「误报/已解决/允许/阻断」 | `crates/incidents/src/export.rs:verdict_incident` | 对事件链追加 verdict 节点/边并更新状态的显式裁决 | 告警已读/抑制 |
+| 诊断包 | 「diagnostic bundle」「doctor」 | `crates/ui/src/cli.rs:run` | CLI 输出的状态/健康检查/环境/日志副本目录，不含私钥与受保护配置 | 服务数据备份 |

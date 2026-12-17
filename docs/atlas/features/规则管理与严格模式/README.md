@@ -73,6 +73,7 @@
 - P2/P3 在同一控制面与提权分发上新增审计、DNS、配置完整性与流量统计命令，P4–P6 又新增新程序守卫、反扫描、局域网与分类安全命令；规则命令与这些命令共用 `CommandPolicyTable` 对账和权限检查。新程序页的加入/移出白名单操作直接复用 `write.rules.addProgram`/`write.rules.deleteForProgram`，不单独保存白名单状态。
 - 修改规则状态 schema、命令参数名或 WFP 规则过滤器键种子会牵连 svc/ui/WFP，见 [map.md](../../map.md)。
 
+- P7–P9 变化：规则支持可选 `remote_ip` 目标规则（Allow 仅允许目标、Block 仅阻止目标）与导出 `RemoteIp`；`RuleManager::apply_first_request_decision` 按首次请求决策替换程序规则；严格模式仍为整程序放行，范围白名单在严格模式下放宽的安全缺口登记 TD-15。
 ## 8. 业务规则
 
 - [INV-008](../../invariants.md) —— 规则写命令必须由服务端按管道客户端令牌判定提权，未提权返回未提权错误。

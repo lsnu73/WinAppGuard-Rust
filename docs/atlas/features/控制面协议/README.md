@@ -17,7 +17,7 @@
 - 状态映射：`PipeClient::status` 在 `response.ok == false` 时返回 `ClientError::Service { code, message }`；`data` 反序列化失败映射为 `invalid_payload`。
 - 帧校验：`crates/contracts/src/protocol.rs:read_frame` 在分配负载缓冲前拒绝长度为 0 或大于 `MAX_FRAME_LEN`（64 KiB）的帧；`write_frame` 对空负载或超限负载返回 `FrameError::InvalidLength`。
 - 策略对账：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 声明协议命令；`crates/contracts/src/policy.rs:CommandPolicyTable::from_declared` 拒绝重复声明和非新程序隔离命令使用 `OwnerTemporaryWfp`；`crates/contracts/src/policy.rs:CommandPolicyTable::validate_against` 在服务启动时要求声明集合与注册集合一一对应且模块名一致。
-- 权限判定：`crates/contracts/src/policy.rs:ClientPermissions::allows` 按 `AccessLevel` 判定；`ClientPermissions::interactive_user` 只放行 `Read`，`elevated` 与 `owner` 默认 false，未确认身份时失败关闭；`crates/svc/src/control_plane.rs:client_permissions` 将提权客户端的 `owner` 置为真以支持两条 `OwnerTemporaryWfp` guard 命令，普通交互用户仍拒绝。
+- 权限判定：`crates/contracts/src/policy.rs:ClientPermissions::allows` 按 `AccessLevel` 判定；`ClientPermissions::interactive_user` 只放行 `Read`，`elevated` 与 `owner` 默认 false，未确认身份时失败关闭；`crates/svc/src/control_plane.rs:authorize_and_dispatch` 将提权客户端的 `owner` 置为真以支持两条 `OwnerTemporaryWfp` guard 命令，普通交互用户仍拒绝。
 - 失败分支：未声明命令返回 `ErrorCode::UnknownCommand`；协议版本不等于 `PROTOCOL_VERSION`（5）返回 `VersionMismatch`；权限不足时 Write 命令且未提权返回 `NotElevated`，其它权限不足返回 `Forbidden`；`ServiceResponse::error` 把错误码写入 `errorCode` 并把 `data` 设为 null。
 
 ## 3. 涉及文件
@@ -60,6 +60,7 @@
 - `ClientPermissions::interactive_user` 表示未提权交互用户；控制面按客户端进程令牌设置 `elevated`，并在当前阶段把提权客户端的 `owner` 置为真以执行新程序 guard 命令，真正所有者签名与免提权所有者身份仍待 P9。
 - 修改命令名、错误码字符串、DTO 字段或协议版本会同时影响 `svc` 路由、控制面测试、自检和 `ui` 状态展示，见 [map.md](../../map.md)。
 
+- P7–P9 扩展：新增 IDS/网络检测/事件链/首次请求/受保护 DTO 文件与命令；`auth.challenge` 在受保护模式返回一次性 nonce，其余命令带 `AuthEnvelope` 验签，`auth.check` 返回认证状态；`StatusPayload` 新增受保护/IDS/网络检测/事件链摘要字段；首次请求决策为 `AccessLevel::Alert`。
 ## 8. 业务规则
 
 - [INV-001](../../invariants.md) —— 命令声明、模块归属与 Handler 必须精确对账，未声明命令不得执行。

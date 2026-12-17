@@ -8,9 +8,9 @@
 
 - 路径：`crates/contracts/`
 - 职责：为 svc 与 ui 提供 IPC 帧、命令声明、权限策略表、错误码与管道客户端。
-- 对外暴露：`PROTOCOL_VERSION`、`PIPE_NAME`、`SERVICE_NAME`、`DECLARED_COMMANDS`、`CommandPolicyTable`、`PipeClient`、`ServiceRequest`、`ServiceResponse`、`StatusPayload`、`RuleDto`、`RulesView`、`StrictStatusResult`、`AuditQueryResult`、`DnsQueryResult`、`ConfigIntegrityView`、`TrafficView`、`TrafficConfigRequest`、`TrafficClearResult`、`ValueRequest`、`GuardResult`、`AntiScanView`、`AntiScanConfigureRequest`、`LanView`、`LanConfigureRequest`、`LanBlockRequest`、`SecurityView`。
+- 对外暴露：`PROTOCOL_VERSION`、`PIPE_NAME`、`SERVICE_NAME`、`DECLARED_COMMANDS`、`CommandPolicyTable`、`PipeClient`、`ServiceRequest`、`ServiceResponse`、`StatusPayload`、`RuleDto`、`RulesView`、`StrictStatusResult`、`AuditQueryResult`、`DnsQueryResult`、`ConfigIntegrityView`、`TrafficView`、`TrafficConfigRequest`、`TrafficClearResult`、`ValueRequest`、`GuardResult`、`AntiScanView`、`AntiScanConfigureRequest`、`LanView`、`LanConfigureRequest`、`LanBlockRequest`、`SecurityView`、`IdsView`、`IdsCommandRequest`、`NetworkDetectionView`、`NetworkRequest`、`IncidentsView`、`IncidentDetailView`、`IncidentCommandRequest`、`FirstRequestPromptView`、`FirstRequestPromptDecisionRequest`、`AuthChallengeResponse`、`AuthCheckResponse`。
 - 关键依赖：`ui/svc` → `contracts`；`contracts` 不依赖其他业务 crate。
-- 隐性牵连：修改命令名、错误码字符串、`StatusPayload` 字段、规则/记录/流量/安全 DTO 参数名或 `PROTOCOL_VERSION` 必须同步 `crates/svc/src/router.rs`、`crates/svc/src/control_plane.rs`、`crates/svc/src/selftest.rs`、`crates/contracts/src/client.rs` 与 `crates/ui/src/app.rs`，否则管道握手、各功能反序列化或写操作命令校验会静默失败；`crates/contracts/src/security.rs` DTO 同时被 P4 新程序页、P5 反扫描子页、P6 局域网子页与服务端三服务共享。
+- 隐性牵连：修改命令名、错误码字符串、`StatusPayload` 字段、规则/记录/流量/安全 DTO 参数名或 `PROTOCOL_VERSION` 必须同步 `crates/svc/src/router.rs`、`crates/svc/src/control_plane.rs`、`crates/svc/src/selftest.rs`、`crates/contracts/src/client.rs` 与 `crates/ui/src/app.rs`，否则管道握手、各功能反序列化或写操作命令校验会静默失败；`crates/contracts/src/security.rs` DTO 被 P4/P5/P6 页面与服务端共享；ids.rs/network.rs/incidents.rs/prompt.rs/protected.rs 被 P7–P9 服务与 UI 共享。修改 `RuleDto.remote_ip`、`StatusPayload` 新字段、`AuthEnvelope` 或签名辅助 `request_signing_bytes` 必须同步服务端验签、UI 签名器、规则导入导出与 CLI。
 - 相关约束：[INV-001](invariants.md)、[INV-002](invariants.md)
 - 代码索引：见 [features/控制面协议/README.md](features/控制面协议/README.md)
 - 易错点：无专属条目，协议权限失败关闭要求见 [invariants.md](invariants.md)
@@ -32,9 +32,9 @@
 
 - 路径：`crates/wfp/`
 - 职责：封装 Windows Filtering Platform，提供会话、子层、过滤器 CRUD、DACL 巡检和受保护进程校验。
-- 对外暴露：`WfpEngine`、`FilterSpec`、`FilterAction`、`SUBLAYER_KEY`、`OUTBOUND_LAYERS`、`INBOUND_LAYERS`、`build_filter_key`、`ip_filter_key`、`inbound_ip_filter_key`、`validate_program_path`、`wfp-smoke` 二进制。
+- 对外暴露：`WfpEngine`、`FilterSpec`、`FilterAction`、`SUBLAYER_KEY`、`OUTBOUND_LAYERS`、`INBOUND_LAYERS`、`build_filter_key`、`ip_filter_key`、`inbound_ip_filter_key`、`program_target_filter_key`、`WEIGHT_ALLOW_TARGET`、`add_program_target_filter_scoped`、`FirstRequestSession`、`validate_program_path`、`wfp-smoke` 二进制。
 - 关键依赖：`svc` 与 `rules` → `wfp`；`wfp` 只依赖 `windows-sys`、`sha2`、`thiserror`。
-- 隐性牵连：修改 `crates/wfp/src/guid.rs:SUBLAYER_KEY`、`SUBLAYER_WEIGHT`、`build_filter_key` 种子格式或 `crates/wfp/src/naming.rs:DESCRIPTION_ROOT` 会导致既有持久过滤器失联且清理不到；修改 `StrictSession` 的 `strict|allow`/`strict|blockall` 键种子或权重排序会影响严格模式放行与阻止全部；修改 `crates/wfp/src/engine.rs:validate_spec_fields`/`INBOUND_LAYERS`/`add_inbound_ip_block` 会影响反扫描与局域网入站临时封禁的地址族与层校验；修改 `crates/wfp/src/block_events.rs` 的事件解析或回调语义会影响审计拦截记录；修改 `PIPE_SDDL` 在 `svc` 而非本 crate，但 `wfp::dacl` 的 SDDL 解析被控制面复用。
+- 隐性牵连：修改 `crates/wfp/src/guid.rs:SUBLAYER_KEY`、`SUBLAYER_WEIGHT`、`build_filter_key` 种子格式或 `crates/wfp/src/naming.rs:DESCRIPTION_ROOT` 会导致既有持久过滤器失联且清理不到；修改 `StrictSession` 的 `strict|allow`/`strict|blockall` 键种子或权重排序会影响严格模式放行与阻止全部；修改 `crates/wfp/src/engine.rs:validate_spec_fields`/`INBOUND_LAYERS`/`add_inbound_ip_block` 会影响反扫描与局域网入站临时封禁的地址族与层校验；修改 `program_target_filter_key`/目标过滤器权重/`FirstRequestSession` 会同时影响目标 IP 规则与首次请求拦截语义（见坑点文档）；修改 `crates/wfp/src/block_events.rs` 的事件解析或回调语义会影响审计拦截记录；修改 `PIPE_SDDL` 在 `svc` 而非本 crate，但 `wfp::dacl` 的 SDDL 解析被控制面复用。
 - 相关约束：[INV-004](invariants.md)、[INV-005](invariants.md)、[INV-006](invariants.md)
 - 代码索引：见 [features/WFP过滤封装/README.md](features/WFP过滤封装/README.md)
 - 易错点：见 [pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md](pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md)、[pitfalls/入站IP封禁层与地址族校验.md](pitfalls/入站IP封禁层与地址族校验.md)
@@ -44,9 +44,9 @@
 
 - 路径：`crates/rules/`
 - 职责：规则领域模型、规则名、到期/作用域编码、分组清理、导入导出校验、文件夹快照扫描与严格模式放行规划。
-- 对外暴露：`Rule`、`RuleBook`、`RuleExpiry`、`RuleScope`、`RuleExportDocument`、`plan_strict_permitted`、`scan_folder_exe`。
+- 对外暴露：`Rule`、`RuleBook`、`RuleExpiry`、`RuleScope`、`RuleExportDocument`、`plan_strict_permitted`、`scan_folder_exe`、`Rule::new_program_target`、`RuleBook::add_program_target`、`build_program_rule_name_target`。
 - 关键依赖：`svc` → `rules`；`rules` 依赖 `contracts` 与 `wfp::validate_program_path`，不打开 WFP 会话。
-- 隐性牵连：修改 `Rule` 序列化字段会改变 rules-state.json schema 1 内容，需同步 `RuleManager` 持久化与导入导出兼容；修改规则名生成或 `RuleExpiry::encode` 格式会改变服务端规则名/过滤器键与导出文件；修改 `RuleScope` 解析需兼容旧 4 段标记。
+- 隐性牵连：修改 `Rule` 序列化字段（含 `remote_ip`）会改变 rules-state.json schema 1 与导出 `RemoteIp` 字段，需同步 `RuleManager`/WFP 后端/UI 规则页兼容；修改规则名生成或 `RuleExpiry::encode` 格式会改变服务端规则名/过滤器键与导出文件；修改 `RuleScope` 解析需兼容旧 4 段标记。
 - 相关约束：[INV-004](invariants.md)、[INV-010](invariants.md)
 - 代码索引：见 [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)
 - 易错点：空 —— 暂无专属坑点
@@ -56,9 +56,9 @@
 
 - 路径：`crates/history/`
 - 职责：SQLite 审计/DNS/流量累计仓储，提供表结构初始化、分页筛选查询、清空、按天数/条数裁剪、流量累计覆盖保存与损坏库备份重建。
-- 对外暴露：`HistoryDb`、`HistoryError`、`SCHEMA_VERSION`。
+- 对外暴露：`HistoryDb`、`HistoryError`、`SCHEMA_VERSION`（v2）、`upsert_incident`、`get_incident`、`query_incidents`、`prune_incidents`、`clear_incidents`。
 - 关键依赖：`svc` → `history` → `contracts` + `rusqlite`；界面不依赖本 crate。
-- 隐性牵连：修改表结构或 schema 版本会影响已存在的 `winappguard.db`，需提供迁移；修改查询字段/排序会同步影响 `AuditService::query`、`DnsService::query` 与 UI 记录页；修改 `traffic_programs`/`traffic_adapters` 列会影响流量累计跨重启恢复；`open_in_memory` 用于服务打开磁盘库失败时的降级路径。
+- 隐性牵连：修改表结构或 schema 版本会影响已存在的 `winappguard.db`，当前 v1→v2 幂等迁移已加事件链三表，新增表必须继续幂等迁移；修改查询字段/排序会同步影响 `AuditService::query`、`DnsService::query` 与 UI 记录页；修改 `traffic_programs`/`traffic_adapters` 列会影响流量累计跨重启恢复；`open_in_memory` 用于服务打开磁盘库失败时的降级路径。
 - 相关约束：[INV-011](invariants.md)
 - 代码索引：见 [features/审计与DNS记录/README.md](features/审计与DNS记录/README.md)
 - 易错点：空 —— 暂无专属坑点
@@ -130,7 +130,7 @@
 - 职责：Windows 服务入口、SCM 生命周期、模块宿主、控制面管道服务器、命令路由与自检。
 - 对外暴露：`svc.exe` CLI、Windows 服务 `WinAppGuardSvc`、`ServiceRuntime`、`ModuleHost`、`CommandRouter`。
 - 关键依赖：`svc` → `contracts` + `corelib` + `wfp` + `rules` + `history` + `configguard` + `npcap` + `traffic` + `antiscan` + `lan`；`ui` 通过控制面管道依赖 `svc` 的协议行为。
-- 隐性牵连：内置模块当前 11 个（storage 1、wfp 10、rules 20、audit 30、dns 40、config-integrity 50、traffic 60、new-program-guard 70、antiscan 80、lan 90、control-plane 120），修改模块名称或 order 会影响 `status.modules`、自检输出和 `ui` 状态栏模块摘要；修改 `ControlPlaneServer::start`、`client_permissions` 或 `PIPE_SDDL` 会影响管道权限、写命令提权判定（当前 `owner: elevated`）与停止唤醒；修改 `CommandRouter::new` 注册集合会触发 `CommandPolicyTable::validate_against` 启动失败；修改 `RuleManager` 状态字段会改变 rules-state.json 兼容；`RulesModule` 维护线程周期决定到期与锁网撤销；`ServiceShared` 中 `HistoryDb`/`SettingsStore`/新程序守卫/反扫描/局域网服务的路径与打开失败回退会同时影响记录页、防护页与临时封禁状态；`TrafficService`/`AntiScanService`/`LanService` 的抓包线程、维护线程生命周期、端口归属/本机地址刷新与持久化周期会直接影响对应页面数据、Npcap 句柄占用和动态 WFP 过滤器生命周期。
+- 隐性牵连：内置模块当前 17 个（storage 1、wfp 10、process 15、rules 20、audit 30、dns 40、config-integrity 50、traffic 60、new-program-guard 70、antiscan 80、lan 90、network-block 95、first-request-guard 97、ids 100、network 110、incidents 115、control-plane 120），修改模块名称或 order 会影响 `status.modules`、自检输出和 `ui` 状态栏模块摘要；修改 `ControlPlaneServer::start`、`client_permissions`、受保护签名验证或 `PIPE_SDDL` 会影响管道权限、写命令/Alert 判定与停止唤醒；修改 `CommandRouter::new` 注册集合会触发 `CommandPolicyTable::validate_against` 启动失败；修改 `RuleManager` 状态字段会改变 rules-state.json 兼容；`RulesModule` 维护线程周期决定到期与锁网撤销；`ServiceShared` 中 `HistoryDb`/`SettingsStore`/新程序守卫/反扫描/局域网服务的路径与打开失败回退会同时影响记录页、防护页与临时封禁状态；`TrafficService`/`AntiScanService`/`LanService`/`ProcessService`/`NetworkDetectionService`/`IdsService`/`IncidentService`/`FirstRequestGuardService`/`NetworkBlockService` 的线程与持久化生命周期会直接影响对应页面数据、句柄/子进程占用和动态 WFP 过滤器；`protected` 配置损坏会使 control-plane 启动失败；修改 `apply_first_request_decision`/目标过滤器会影响首次请求规则语义；修改 `historian v2` 表结构需保持幂等迁移。
 - 相关约束：[INV-003](invariants.md)、[INV-001](invariants.md)、[INV-002](invariants.md)、[INV-008](invariants.md)、[INV-015](invariants.md)、[INV-016](invariants.md)、[INV-017](invariants.md)
 - 代码索引：见 [features/服务运行时/README.md](features/服务运行时/README.md)
 - 易错点：见 [pitfalls/入站IP封禁层与地址族校验.md](pitfalls/入站IP封禁层与地址族校验.md)
@@ -139,11 +139,71 @@
 ### ui
 
 - 路径：`crates/ui/`
-- 职责：egui 桌面外壳、连接页、新程序提醒页、规则/严格模式页、记录/DNS/流量/防护（配置完整性/反扫描/局域网安全）页、状态栏、刷新调度、提权调用、托盘、主题与本地化。
+- 职责：egui 桌面外壳（12 页）、连接页、新程序提醒/首次请求弹窗、规则/严格模式页、记录/DNS/流量/防护（配置完整性/反扫描/局域网安全）页、IDS/网络检测/事件链页、CLI/doctor/诊断包、受保护签名器初始化、状态栏、刷新调度、提权调用、托盘（原版 app.ico）、主题（跟随系统/浅/深）与本地化。
 - 对外暴露：`ui.exe` 图形入口与 `--check` 无窗口自检。
 - 关键依赖：`ui` → `contracts` + `corelib`；后台调用控制面查询与提权写命令读取/修改 `svc` 状态；新程序记录本地读写 first-seen-programs.json，不直连服务端状态或 WFP。
-- 隐性牵连：修改 `WagApp` 的页面、连接字段、`p1::filtered_connections`、新程序页表单、规则页表单或记录/DNS/配置/流量/防护子页查询参数会同时影响渲染与纯逻辑测试；修改 `NewProgramStore`/`NewProgramRecord` 字段会改变 first-seen-programs.json schema 与提醒冷却语义；修改 `UiRefreshScheduler` 间隔（新增 AntiScan 1500ms、Lan 2000ms）会影响各页刷新频率；修改 `elevation::send_command` 会同时影响规则、新程序、安全类写操作与 `svc --elevated-ipc` 请求文件格式；修改自启命令格式会影响 HKCU Run 项；修改 `theme` 字体候选或 `i18n` 文案键需要同步单测与语言表；界面 DTO 解析必须与 `crates/contracts/src/records.rs`、`crates/contracts/src/traffic.rs`、`crates/contracts/src/security.rs` 保持同步。
+- 隐性牵连：修改 `WagApp` 的页面（新增 Ids/NetworkDetection/Incidents 与首次请求卡片）、连接字段/表头排序/铺满列宽、`p1::filtered_connections`/`sort_summaries`、新程序页表单、规则页表单或记录/DNS/配置/流量/防护/事件链查询参数会同时影响渲染与纯逻辑测试；修改 `ThemeMode`/旧 dark 兼容与系统主题读取会影响设置 schema 与主题单测；修改 icon.rs 解码或 `assets/app.ico` 会影响窗口/托盘图标；修改 cli.rs 参数/退出码/JSON 信封/诊断包会影响 CLI 与集成测试；修改 `NewProgramStore`/`NewProgramRecord` 字段会改变 first-seen-programs.json schema 与提醒冷却语义；修改 `UiRefreshScheduler` 间隔（新增 AntiScan 1500ms、Lan 2000ms）会影响各页刷新频率；修改 `elevation::send_command`（含 forbidden/unauthorized 回退 UAC）会同时影响规则、新程序、首次请求、安全类写操作与 `svc --elevated-ipc` 请求文件格式；修改受保护签名器初始化会影响所有控制面请求；修改自启命令格式会影响 HKCU Run 项；修改 `theme` 字体候选或 `i18n` 文案键需要同步单测与语言表；界面 DTO 解析必须与 `crates/contracts/src/records.rs`、traffic.rs、security.rs、ids.rs、network.rs、incidents.rs、prompt.rs、protected.rs 保持同步（路径均位于 `crates/contracts/src/`）。
 - 相关约束：[INV-007](invariants.md)、[INV-015](invariants.md)
 - 代码索引：见 [features/界面外壳与连接扫描/README.md](features/界面外壳与连接扫描/README.md)、[features/新程序联网提醒/README.md](features/新程序联网提醒/README.md)、[features/反扫描/README.md](features/反扫描/README.md)、[features/局域网安全/README.md](features/局域网安全/README.md)
 - 易错点：见 [pitfalls/界面连接搜索匹配不到大写状态.md](pitfalls/界面连接搜索匹配不到大写状态.md)
 - 决策依据：见 [decisions/连接页本地扫描与统一刷新调度.md](decisions/连接页本地扫描与统一刷新调度.md)、[decisions/提权写命令通过UAC助手复用同一管道协议.md](decisions/提权写命令通过UAC助手复用同一管道协议.md)、[decisions/历史数据库统一服务端写入.md](decisions/历史数据库统一服务端写入.md)、[decisions/本机配置完整性只告警不回滚.md](decisions/本机配置完整性只告警不回滚.md)、[decisions/新程序临时阻止复用提权写路径.md](decisions/新程序临时阻止复用提权写路径.md)、[decisions/反扫描与局域网检测独立抓包会话且默认关闭.md](decisions/反扫描与局域网检测独立抓包会话且默认关闭.md)
+### protected
+
+- 路径：`crates/protected/`
+- 职责：ECDSA P-256 CNG 密钥/签名验签、DPAPI 用户级加密、所有者 ACL/SDDL、ProtectedStore 配置/密钥生命周期与旧 C# 配置/PKCS#8 兼容。
+- 对外暴露：`ProtectedStore`、`ProtectedModeConfig`、`KeyMaterial`、`OwnerSigner`、`dpapi_protect/unprotect`、`sign_with_private_key`、`verify_with_public_key`、`current_user_sid`、`apply_owner_only_acl`、`owner_pipe_sddl`。
+- 关键依赖：`svc` 与 `ui` → `protected`；`protected` 依赖 `contracts::RequestSigner` 与 `windows-sys` 密码学/安全 API。
+- 隐性牵连：修改 `ProtectedModeConfig` 字段/序列化、指纹长度或密钥 blob 格式会破坏旧 C# 配置与已生成密钥（见坑点）；`owner_pipe_sddl` 变更会改变受保护管道 DACL；`request_signing_bytes`/签名格式变更会同时影响客户端与服务端验签。
+- 相关约束：[INV-018](invariants.md)、[INV-008](invariants.md)
+- 代码索引：见 [features/受保护模式与交付/README.md](features/受保护模式与交付/README.md)
+- 易错点：见 [pitfalls/旧版受保护模式配置与PKCS8私钥兼容.md](pitfalls/旧版受保护模式配置与PKCS8私钥兼容.md)
+- 决策依据：见 [decisions/受保护模式失败关闭与旧版配置兼容.md](decisions/受保护模式失败关闭与旧版配置兼容.md)
+
+### ids
+
+- 路径：`crates/ids/`
+- 职责：FlowCollector、beaconing/scan/lateral/DNS 滑动窗口规则、抑制匹配、ThreatFox CSV IOC 库。
+- 对外暴露：`IdsAnalyzer`、`FlowObservation`、`DnsObservation`、`IdsFinding`、`ThreatFoxIocStore`、`IocMatch`。
+- 关键依赖：`svc` → `ids` → `contracts` + `serde`；不依赖 `wfp`/`npcap`/线程。
+- 隐性牵连：修改阈值/冷却/系统进程排除会影响告警噪声与自动封禁策略；修改 `IdsFinding`/DTO 字段映射会同时影响 ids_service.rs 与 UI/CLI；IOC CSV 解析兼容性影响 ThreatFox 数据加载。
+- 相关约束：[INV-021](invariants.md)
+- 代码索引：见 [features/IDS检测/README.md](features/IDS检测/README.md)
+- 易错点：空 —— 暂无专属坑点
+- 决策依据：见 [decisions/检测模块默认关闭与轮询降级.md](decisions/检测模块默认关闭与轮询降级.md)
+
+### netdetect
+
+- 路径：`crates/netdetect/`
+- 职责：eve.json 解析/增量读取、规则分类与拼接/yaml 渲染、网络封禁目标校验。
+- 对外暴露：`parse_eve_line`、`read_eve_new`、`rule_category_for`、`build_rules_plan`、`write_active_rules`、`render_suricata_yaml`、`validate_network_block`。
+- 关键依赖：`svc` → `netdetect` → `contracts`；不启动进程/不写 WFP。
+- 隐性牵连：修改分类/规则拼接/文件偏移行为会影响 `NetworkDetectionService` 告警与状态；修改 `validate_network_block` 会影响网络封禁与 IDS 封禁目标校验。
+- 相关约束：[INV-021](invariants.md)、[INV-016](invariants.md)
+- 代码索引：见 [features/网络检测/README.md](features/网络检测/README.md)
+- 易错点：空 —— 暂无专属坑点
+- 决策依据：见 [decisions/检测模块默认关闭与轮询降级.md](decisions/检测模块默认关闭与轮询降级.md)
+
+### processmon
+
+- 路径：`crates/processmon/`
+- 职责：Toolhelp32 进程快照表与轮询监视器、LOLBin 匹配、程序画像存储与原子保存、进程路径查询。
+- 对外暴露：`ProcessTable`、`ProcessMonitor`、`ProcessEvent`、`LolbinMatcher`、`ProgramProfileStore`、`query_process_paths`。
+- 关键依赖：`svc` → `processmon` → `windows-sys`；不依赖 ETW/WFP。
+- 隐性牵连：修改轮询间隔/事件差分/PID 复用处理会影响事件链与 IDS 流归属；`ProgramProfile` 字段改动影响 program-profiles.json；LOLBin 规则改动同时影响事件链 Story。
+- 相关约束：[INV-019](invariants.md)、[INV-021](invariants.md)
+- 代码索引：见 [features/事件链/README.md](features/事件链/README.md)
+- 易错点：空 —— 暂无专属坑点
+- 决策依据：见 [decisions/检测模块默认关闭与轮询降级.md](decisions/检测模块默认关闭与轮询降级.md)
+
+### incidents
+
+- 路径：`crates/incidents/`
+- 职责：有界 TelemetryBus、三条 Story IncidentEngine、裁决与 JSON/Markdown 导出。
+- 对外暴露：`TelemetryBus`、`TelemetryEvent`、`IncidentEngine`、`IncidentEngineOptions`、`verdict_incident`、`export_incident_json`、`export_incident_markdown`。
+- 关键依赖：`svc` → `incidents` → `contracts` + `serde`；不直接访问 SQLite。
+- 隐性牵连：修改事件枚举/引擎 Story/上限会影响 incident_service.rs 消费、SQLite v2 写入与 UI 展示；`command_line` 不得加入 DTO/持久化字段；裁决格式需与 UI 导出匹配。
+- 相关约束：[INV-019](invariants.md)、[INV-011](invariants.md)
+- 代码索引：见 [features/事件链/README.md](features/事件链/README.md)
+- 易错点：空 —— 暂无专属坑点
+- 决策依据：见 [decisions/检测模块默认关闭与轮询降级.md](decisions/检测模块默认关闭与轮询降级.md)
+

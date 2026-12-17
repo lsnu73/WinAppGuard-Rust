@@ -22,7 +22,7 @@
 - 记录与配置模块：`AuditModule` 启动审计轮询/WFP 拦截事件订阅与保留期裁剪；`DnsModule` 启动 DNS ETW 会话与 30 秒看门狗；`ConfigIntegrityModule` 启动只读配置采集基线检查；`TrafficModule` 启动 Npcap 多网卡抓包、1 秒维护与 5 秒持久化；失败或权限不足只按模块 detail/日志反映，不阻塞控制面。
 - 安全检测模块：`NewProgramGuardModule` 启停动态 WFP 临时阻止服务（停止释放动态会话）；`AntiScanModule`/`LanModule` 默认关闭，启用时各自检查 Npcap、打开独立网卡抓包线程与维护线程、恢复未到期动态封禁并在停止时释放动态引擎；Npcap/WFP 不可用时记录状态/日志降级，不阻止控制面启动。
 - 历史仓储：`crates/svc/src/module.rs:ServiceShared` 在服务进程打开 `winappguard.db`（失败退回内存库并记录警告），界面通过 IPC 查询，不直接打开数据库。
-- 写权限判定：`crates/svc/src/control_plane.rs:client_permissions` 读取管道客户端 PID 与令牌 `TokenElevation`，未提权或读取失败时只授予交互用户权限，提权后授予写权限并置 `owner`；`handle_connection` 把权限传给 `CommandRouter::dispatch_with_permissions`。
+- 写权限判定：`crates/svc/src/control_plane.rs:authorize_and_dispatch` 读取管道客户端 PID 与令牌 `TokenElevation`，未提权或读取失败时只授予交互用户权限，提权后授予写权限并置 `owner`；`handle_connection` 把权限传给 `CommandRouter::dispatch_with_permissions`。
 - 自检：`crates/svc/src/selftest.rs:run_selftest` 使用系统临时目录与独立管道启动运行时，依次检查 status（含 `new-program-guard`/`antiscan`/`lan` 模块 running）、ping、未知命令、版本不匹配、`auth.challenge` 和停止，输出 `SELFTEST PASSED` 或失败列表。
 
 ## 3. 涉及文件
@@ -73,6 +73,7 @@
 - `crates/svc/src/scm.rs` 中的安装/启动/停止/卸载没有自动化测试，因为会修改真实 SCM；需管理员验收机验证。
 - 规则权威状态文件、WFP 过滤器与严格模式会话见 [规则管理与严格模式](../规则管理与严格模式/README.md)；记录层语义见 [审计与DNS记录](../审计与DNS记录/README.md)；配置完整性见 [本机配置完整性](../本机配置完整性/README.md)；流量服务语义见 [流量统计](../流量统计/README.md)；新程序守卫/反扫描/局域网服务语义见 [新程序联网提醒](../新程序联网提醒/README.md)、[反扫描](../反扫描/README.md)、[局域网安全](../局域网安全/README.md)。修改内置模块名称或 order 会影响 `status` 输出、自检和界面模块摘要，见 [map.md](../../map.md)。
 
+- P7–P9 更新：模块共 17 个（新增 process 15、network-block 95、first-request-guard 97、ids 100、network 110、incidents 115）；`ServiceShared` 新增进程/网络封禁/首次请求/IDS/网络检测/事件链接口与受保护运行时/nonce；受保护配置损坏使 control-plane 失败关闭；`svc` 新增安装受保护模式、修复、轮换/重置、卸载清理、迁移与恢复命令，`selftest` 检查全部新模块 running。
 ## 8. 业务规则
 
 - [INV-003](../../invariants.md) —— 控制面管道仅允许 SYSTEM/Administrators 完全控制与交互用户读写，并拒绝远程客户端。

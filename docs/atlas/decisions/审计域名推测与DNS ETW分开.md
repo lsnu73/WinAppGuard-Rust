@@ -24,7 +24,7 @@
 
 ## 修订缘由
 
-空 —— 未修订。
+P7–P9 复核：`DnsService::add_query_observer` 允许 IDS/事件链只读订阅 DNS ETW 观察，审计域名推测仍使用系统 DNS 缓存快照，两路数据源继续分开。
 
 ## 相关功能代码
 

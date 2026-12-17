@@ -32,7 +32,7 @@ CI 工作流 `.github/workflows/ci.yml` 执行 `cargo test --workspace`，会编
 
 ## 修订缘由
 
-P5/P6 新增 `antiscan`、`lan` crate 继续遵守短名且不命名为 `core`，workspace 成员与 CI 构建覆盖新 crate。
+P5/P6 新增 `antiscan`、`lan` crate 继续遵守短名且不命名为 `core`，workspace 成员与 CI 构建覆盖新 crate。 P7–P9 复核：新增 `protected`/`ids`/`netdetect`/`processmon`/`incidents` crate 均使用非冲突短名，未使用 `core`。
 
 ## 相关功能代码
 

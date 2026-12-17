@@ -14,7 +14,7 @@
 
 - 采集：`crates/configguard/src/lib.rs:collect_snapshot` 只读获取 hosts 归一化内容、HKEY_USERS 下各用户代理/PAC、HKLM WinHTTP、HKLM 组策略与 Tcpip 接口 NameServer/DhcpNameServer；`normalize_hosts` 去注释、校验 IP、名称小写排序去重。
 - 分析：`crates/configguard/src/lib.rs:ConfigAnalyzer` 维护基线、上次观察值 `observed` 与按 `kind|scope` 的 10 分钟告警冷却；首次 `compare` 建立基线不产生事件；已有基线时只对与 `observed` 不同的值生成 `ConfigChange`，新增的非默认项生成新增事件，消失的键只从 observed 移除不告警。
-- 服务：`crates/svc/src/config_integrity.rs:ConfigIntegrityService` 用 `JsonStateFile<ConfigState>` 持久化 config/state.json schema 1，用 `JsonlEventLog<ConfigEventDto>` 持久化 `config/events.jsonl`；内存事件最多 500 条；`start()` 加载状态/事件、立即采集一次并启动每 30 秒循环线程；`stop()` 保存状态并停止线程。
+- 服务：`crates/svc/src/config_integrity.rs:ConfigIntegrityService` 用 `JsonStateFile<ConfigState>` 持久化 config/state.json schema 1，用 `JsonlEventLog<ConfigEventDto>` 持久化 config/events.jsonl；内存事件最多 500 条；`start()` 加载状态/事件、立即采集一次并启动每 30 秒循环线程；`stop()` 保存状态并停止线程。
 - 模块与命令：`crates/svc/src/builtin.rs:ConfigIntegrityModule`（order 50，P3 在其后增加 order 60 的流量模块）启停服务；`crates/svc/src/router.rs:register_record_handlers` 注册 `query.config-integrity`（Read）、`write.config-integrity.clear`（Write）、`write.config-integrity.rebaseline`（Write）。
 - 界面：`crates/ui/src/app.rs:protection_page` 默认在 `ProtectionTab::ConfigIntegrity` 子页签展示，通过 `spawn_config_query` 查询基线状态、项表与事件表；重新采基线与带确认的清空事件经提权写路径发送；P5/P6 的反扫描与局域网子页签共享该防护页但不影响配置完整性采集与状态文件。
 - 单测入口：`ConfigIntegrityService::collect_once_for_test` 可在不启动线程的情况下验证采集、变化事件、持久化与清空。
@@ -32,7 +32,7 @@
 
 ## 4. 数据流 / 关键流程
 
-1. 服务启动时 `ConfigIntegrityModule` 调 `ConfigIntegrityService::start`，加载 config/state.json 与 `config/events.jsonl`。
+1. 服务启动时 `ConfigIntegrityModule` 调 `ConfigIntegrityService::start`，加载 config/state.json 与 config/events.jsonl。
 2. 立即 `collect_snapshot` 并 `analyzer.compare`：无基线则保存首个基线；有基线则输出变化，追加事件到 JSONL 并保存状态。
 3. 后台线程周期重复采集比较，变化时通知日志并落盘；服务停止时保存最新状态。
 4. 界面 `query.config-integrity` 读取状态、配置项和最近 500 条事件；`rebaseline` 把当前快照设为基线；`clear` 清空事件日志与内存事件。
@@ -41,7 +41,7 @@
 
 - IPC 命令：`query.config-integrity`、`write.config-integrity.clear`、`write.config-integrity.rebaseline`。
 - Rust 库：`configguard::collect_snapshot`、`ConfigAnalyzer`、`normalize_hosts`；`ConfigIntegrityService` 供服务模块与路由使用。
-- 数据文件：<服务数据目录>/config/state.json 与 `config/events.jsonl`。
+- 数据文件：<服务数据目录>/config/state.json 与 config/events.jsonl。
 
 ## 6. 配置与依赖
 
@@ -57,6 +57,7 @@
 - WinINET 代理按已加载用户 hive 的 SID 作为 scope；离线未加载的用户配置不会被采集。
 - 事件文件当前不按日期裁剪，仅由界面清空与内存 500 条上限约束；旧事件仍保留在 JSONL 文件中供重启恢复读取最近 500 条。
 
+- P7–P9 模块顺序变化后 `ConfigIntegrityModule` 仍为 order 50，后续检测/安全模块独立失败隔离；配置完整性仍只读只告警，不读取受保护密钥。
 ## 8. 业务规则
 
 - [INV-012](../../invariants.md) —— 本机配置完整性只读采集、只告警不自动回滚，基线只能通过显式重采命令更新。

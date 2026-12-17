@@ -64,6 +64,7 @@
 - 真实多网卡抓包与丢包统计需在安装 Npcap 且有相应权限的环境验证；非管理员可能只能打开部分网卡。
 - P5 反扫描与 P6 局域网检测复用 `npcap` crate 的 `NpcapSession`/设备枚举，但各自打开独立会话与线程，不共享 `TrafficService` 的抓包线程、聚合器或暂停/清空状态，因此检测启停不影响流量累计口径。
 
+- P7–P9 变化：`HistoryDb` schema v2 保留原流量累计表；`ProcessService` 的 TCP 轮询只向 IDS/事件链提供连接元数据，不在 ETW/轮询路径累加字节，流量字节口径仍仅为 Npcap。
 ## 8. 业务规则
 
 - [INV-013](../../invariants.md) —— 流量统计唯一口径为 Npcap 包头解析，禁止在 ETW 流路径累加字节。

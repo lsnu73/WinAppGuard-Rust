@@ -60,6 +60,7 @@
 - DNS ETW 只记录经过 Windows DNS 客户端的完成事件，浏览器内置 DoH 不可见；非管理员环境 ETW 启动失败只显示 `collecting=false`。
 - 本功能尚未实现旧 C# JSONL 审计记录迁移；SQLite schema v2 留给 P8 事件链阶段；P4–P6 新程序记录与反扫描/局域网事件保存于各自 JSON 状态文件，不写入 winappguard.db，也不改变日志/DNS 查询链路。
 
+- P7–P9 变化：`DnsService::add_query_observer` 允许 IDS/事件链共享 DNS ETW 观察；`HistoryDb` 升 schema v2 并幂等新增 `incidents`/`incident_nodes`/`incident_edges`，审计/DNS/流量表保持兼容；事件链只在服务端写库。
 ## 8. 业务规则
 
 - [INV-008](../../invariants.md) —— 审计/DNS 写命令必须提权。

@@ -1,0 +1,74 @@
+# IDS
+
+- 最后校验：2026-12-17（@ `master`）
+- 状态：已上线
+
+## 1. 业务需求
+
+- 使用角色：本机桌面用户、管理员。
+- 使用场景：在 IDS 页开启/关闭行为检测，查看 beaconing、端口/主机扫描、内网横向与 DNS 异常告警，确认、抑制、清空告警或对告警远端做临时封禁。
+- 解决的问题：纯防火墙规则看不到周期性外联、扫描、横向等行为；手工串联 flow/DNS/IOC 证据成本高；检测自身必须默认关闭并避免误报刷屏。
+- 成功标准：默认关闭；启用后流与 DNS 观察经滑动窗口规则产出带证据告警；告警持久化跨重启保留、可按保留期裁剪；确认/抑制/清空与临时封禁生效且写命令需权限；ThreatFox IOC 可加载匹配且缺失时不崩溃。
+
+## 2. 入口与调用链
+
+- 观察入口：`crates/svc/src/process.rs:ProcessService` 的 2s TCP 连接轮询把新连接映射为 `ids::FlowObservation` 调用 `IdsService::observe_flow`，同时发布事件链 `TelemetryEvent::Flow`；`crates/svc/src/records.rs:DnsService::add_query_observer` 订阅 DNS ETW 事件，`IncidentModule` 将查询映射为 `ids::DnsObservation` 调用 `IdsService::observe_dns`。
+- 分析与告警：`crates/ids/src/analyzer.rs:IdsAnalyzer::observe_flow`/`observe_dns` 更新有界 FlowCollector 与窗口；`IdsService` 维护线程每 2s 调 `IdsAnalyzer::evaluate(now, &suppressions, ioc)` 获取 `IdsFinding`，转为 `contracts::IdsAlertDto`（id 递增、时间、远端/本地字段、endpoint_kind）追加到状态并裁剪到 1000 条/保留期后保存 ids/state.json。
+- 规则：`beaconing`（10 分钟 ≥6 次、4s–5min 间隔、抖动/字节阈值、排除系统进程与常见噪声端口）、`scan`（出站 TCP 60s 同主机 ≥15 端口或同非 80/443 端口 ≥15 主机，30 端点升 high）、`lateral`（10 分钟 ≥3 台内网主机的 445/3389/5985/135/139）、`dns`（同 PID+父域 ≥20 子域/≥10 长域名/失败率 ≥70%，识别常见双后缀）、`ioc`（ThreatFox CSV IP/域名匹配）；统一 30 分钟冷却，支持 conservative 阈值与抑制规则。
+- IOC：`crates/ids/src/ioc.rs:ThreatFoxIocStore::load_csv` 读取 `threatfox/full.csv`（存在时），按最低置信度过滤、URL 提取域名、私有 IP 跳过；加载失败保留旧库并记录错误。
+- 写路径与封禁：`IdsService::configure` 规范化设置并重载 IOC/分析器；`ack` 单条或全部确认；`suppress` 新增或移除抑制；`clear` 清空告警（保留抑制）；`block_alert` 调 `crates/svc/src/network_block.rs:NetworkBlockService::add` 建动态 WFP 出站封禁并更新告警状态 `blocked`。
+- IPC/界面：`crates/svc/src/router.rs` 注册 `query.ids.alerts`（Read）、`write.ids.*`（Write）、`alert.ids.ack/ack-all/suppress/clear`（Alert）；`crates/ui/src/app.rs` 的 `ids_page` 按 `RefreshTask::Ids` 轮询，设置/确认/抑制/清空/封禁经提权通道（受保护模式所有者可直接免 UAC）。
+
+## 3. 涉及文件
+
+| 文件 | 角色 | 关键符号 | 依赖与备注 |
+|---|---|---|---|
+| `crates/contracts/src/ids.rs` | IPC DTO 与请求 | `IdsSettingsDto`、`IdsAlertDto`、`IdsSuppressionDto`、`IdsView`、`IdsCommandRequest` | camelCase，默认字段兼容空 payload |
+| `crates/ids/src/analyzer.rs` | 流/DNS 规则引擎 | `IdsAnalyzer`、`FlowObservation`、`DnsObservation`、`IdsFinding` | 纯内存滑动窗口与冷却 |
+| `crates/ids/src/ioc.rs` | ThreatFox IOC | `ThreatFoxIocStore`、`IocMatch` | CSV 解析、置信度过滤、保留旧库 |
+| `crates/svc/src/ids_service.rs` | IDS 服务与持久化 | `IdsService`、`IdsModule` | ids/state.json，默认 disabled，2s 评估 |
+| `crates/svc/src/process.rs` | 流观察生产者 | `ProcessService`、`find_pid_by_path` | 轮询 TCP 表生成 FlowObservation |
+| `crates/svc/src/network_block.rs` | 告警临时封禁 | `NetworkBlockService::add` | 动态 WFP 会话，非持久 |
+| `crates/svc/src/records.rs` | DNS 观察订阅 | `DnsService::add_query_observer` | 转发 DnsEtwMonitor 事件 |
+| `crates/svc/src/router.rs` | IDS 命令路由 | `register_ids_handlers` | alert.* 使用 Alert 权限 |
+| `crates/ui/src/app.rs` | IDS 页面 | `ids_page`、告警/抑制界面 | `RefreshTask::Ids` 2000ms |
+
+## 4. 数据流 / 关键流程
+
+1. 服务启动 `IdsModule` → `IdsService::start`：加载 ids/state.json；默认 `enabled=false` 不评估；启用时尝试加载 ThreatFox IOC 并启动维护线程。
+2. ProcessService 轮询连接表与 DnsService 订阅把观察写入分析器；维护线程周期评估，命中规则且未被抑制/冷却的 finding 转告警入库。
+3. 用户确认/抑制/清空/封禁通过路由调用服务方法：修改状态并原子保存；封禁写入动态 WFP 并随服务停止自动清除。
+4. 界面每 2 秒查询 `query.ids.alerts` 展示状态/设置/告警/抑制；配置变化写回后立即反映在后续评估。
+
+## 5. 对外接口
+
+- IPC：`query.ids.alerts`、`write.ids.configure`、`write.ids.ack`、`write.ids.suppress`、`write.ids.clear`、`write.ids.block`、`alert.ids.ack`、`alert.ids.ack-all`、`alert.ids.suppress`、`alert.ids.clear`，均使用 `IdsView`/`IdsCommandRequest`。
+- Rust 库：`ids::{IdsAnalyzer, FlowObservation, DnsObservation, IdsFinding, ThreatFoxIocStore}`。
+- 数据：%ProgramData%\WinAppGuard\ids\state.json schema 1；ThreatFox 源文件位于 `%ProgramData%\WinAppGuard\threatfox\full.csv`（可选）。
+
+## 6. 配置与依赖
+
+- 环境变量：沿用 `WAG_SERVICE_DATA_DIR`。
+- 第三方：无外部服务；IOC 来自本地 CSV，不做运行时联网更新。
+- 数据表：不使用 SQLite；告警/设置/抑制在状态 JSON 中。
+
+## 7. 已知限制与注意事项
+
+- 检测默认关闭；流来源为 TCP 表轮询而非 Kernel-Network ETW，连接级事件只有元数据、无精确字节增长曲线，短连接可能漏记或延迟。
+- ThreatFox IOC 仅在用户提供 `threatfox/full.csv` 时加载；未实现 C# 的硬白名单与 Suricata dataset 集成（见 [tech-debt.md](../../tech-debt.md)）。
+- 告警保留期与 1000 条上限同时生效；抑制匹配基于规则/进程/目标，忽略已过期项；清空只清告警不删除抑制。
+- `alert.*` 权限在受保护模式所有者下免 UAC；未启用受保护模式的普通界面仍通过 UAC 助手。
+
+## 8. 业务规则
+
+- [INV-021](../../invariants.md) —— 检测默认关闭、只读取连接与协议元数据，缺组件/权限失败降级不崩溃。
+- [INV-008](../../invariants.md) —— IDS 写命令与告警元数据命令按令牌/所有者身份授权，失败关闭。
+- [INV-016](../../invariants.md) —— 告警封禁只使用动态 WFP 会话与非持久过滤器。
+
+## 9. 设计理由
+
+- [检测模块默认关闭与轮询降级](../../decisions/检测模块默认关闭与轮询降级.md) —— 控制内存与句柄占用，缺失 ETW/Suricata 环境仍保持控制面可用。
+
+## 10. 已知坑点
+
+- 空 —— 本功能暂无专属坑点记录；WFP 非管理员降级见 [WFP非管理员时引擎打开成功但枚举被拒绝](../../pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md)。

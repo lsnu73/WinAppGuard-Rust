@@ -94,3 +94,40 @@
 | `crates/svc/src/lan.rs` | [局域网安全](features/局域网安全/README.md) | 服务运行时 | 局域网服务、抓包线程、状态持久化与分类安全视图 |
 | `crates/svc/src/new_programs.rs` | [新程序联网提醒](features/新程序联网提醒/README.md) | 服务运行时 | 新程序临时阻止动态 WFP 会话服务 |
 | `crates/ui/src/new_programs.rs` | [新程序联网提醒](features/新程序联网提醒/README.md) | 界面外壳与连接扫描 | 首次联网记录存储、基线、提醒冷却与搜索过滤 |
+| `crates/contracts/src/ids.rs` | [IDS](features/IDS检测/README.md) | [控制面协议](features/控制面协议/README.md) | IDS 设置/告警/抑制/视图与请求 DTO |
+| `crates/contracts/src/network.rs` | [网络检测](features/网络检测/README.md) | [控制面协议](features/控制面协议/README.md) | 网络检测设置/告警/封禁/视图与请求 DTO |
+| `crates/contracts/src/incidents.rs` | [事件链](features/事件链/README.md) | [控制面协议](features/控制面协议/README.md) | 事件链 DTO、查询/裁决/配置请求 |
+| `crates/contracts/src/prompt.rs` | [首次联网拦截询问](features/首次联网拦截询问/README.md) | [控制面协议](features/控制面协议/README.md) | 首次联网提示 DTO 与配置/决策请求 |
+| `crates/contracts/src/protected.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | [控制面协议](features/控制面协议/README.md) | 签名器 trait、签名字节构造、auth challenge/check DTO |
+| `crates/ids/src/lib.rs` | [IDS](features/IDS检测/README.md) | — | IDS crate 导出 |
+| `crates/ids/src/analyzer.rs` | [IDS](features/IDS检测/README.md) | — | FlowCollector、四类行为规则与抑制/冷却 |
+| `crates/ids/src/ioc.rs` | [IDS](features/IDS检测/README.md) | — | ThreatFox CSV IOC 库与 IP/域名匹配 |
+| `crates/netdetect/src/lib.rs` | [网络检测](features/网络检测/README.md) | — | 网络检测 crate 导出 |
+| `crates/netdetect/src/eve.rs` | [网络检测](features/网络检测/README.md) | — | eve.json 告警解析/增量读取与规则分类 |
+| `crates/netdetect/src/rules.rs` | [网络检测](features/网络检测/README.md) | — | 规则分类拼接、原子写盘与 Suricata yaml 渲染 |
+| `crates/netdetect/src/block.rs` | [网络检测](features/网络检测/README.md) | [IDS](features/IDS检测/README.md) | 网络封禁目标 kind/target 校验 |
+| `crates/processmon/src/lib.rs` | [事件链](features/事件链/README.md) | [IDS](features/IDS检测/README.md) | 进程监控 crate 导出 |
+| `crates/processmon/src/process_table.rs` | [事件链](features/事件链/README.md) | [IDS](features/IDS检测/README.md) | Toolhelp32 进程表、PID 复用差分与路径查询 |
+| `crates/processmon/src/monitor.rs` | [事件链](features/事件链/README.md) | [IDS](features/IDS检测/README.md) | 进程轮询监视线程与启停 |
+| `crates/processmon/src/lolbin.rs` | [事件链](features/事件链/README.md) | — | LOLBin 规则匹配 |
+| `crates/processmon/src/profile.rs` | [事件链](features/事件链/README.md) | — | 程序画像存储与原子保存 |
+| `crates/incidents/src/lib.rs` | [事件链](features/事件链/README.md) | — | 事件链 crate 导出 |
+| `crates/incidents/src/bus.rs` | [事件链](features/事件链/README.md) | — | 有界 TelemetryBus 双队列与统计 |
+| `crates/incidents/src/engine.rs` | [事件链](features/事件链/README.md) | — | 三条 Story 引擎、事件模型与上限 |
+| `crates/incidents/src/export.rs` | [事件链](features/事件链/README.md) | — | 事件链裁决、JSON/Markdown 导出 |
+| `crates/protected/src/lib.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | — | 受保护模式配置/密钥类型与公共导出 |
+| `crates/protected/src/crypto.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | — | CNG ECDSA P-256 生成/签验与旧 PKCS#8 转换 |
+| `crates/protected/src/dpapi.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | — | DPAPI 用户级加解密 |
+| `crates/protected/src/acl.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | — | 当前用户 SID、所有者 ACL 与管道 SDDL |
+| `crates/protected/src/store.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | — | ProtectedStore 生命周期、旧配置兼容与 OwnerSigner |
+| `crates/svc/src/process.rs` | [事件链](features/事件链/README.md) | [IDS](features/IDS检测/README.md)、服务运行时 | 进程/流轮询、画像保存与 PID 路径查询 |
+| `crates/svc/src/network_block.rs` | [网络检测](features/网络检测/README.md) | [IDS](features/IDS检测/README.md)、服务运行时 | 共享临时封禁服务与动态 WFP 会话 |
+| `crates/svc/src/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/README.md) | 服务运行时 | 首次请求守卫、订阅/会话、pending/history 与决策 |
+| `crates/svc/src/ids_service.rs` | [IDS](features/IDS检测/README.md) | 服务运行时 | IDS 服务、状态持久化、告警/抑制/封禁 |
+| `crates/svc/src/network_detect.rs` | [网络检测](features/网络检测/README.md) | 服务运行时 | 网络检测服务、Suricata 宿主与状态持久化 |
+| `crates/svc/src/incident_service.rs` | [事件链](features/事件链/README.md) | 服务运行时 | 事件链消费、SQLite v2 持久化与裁决 |
+| `crates/svc/src/protected_mode.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | 服务运行时 | ProtectedRuntime 验签与一次性 nonce 存储 |
+| `crates/svc/src/migration.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | — | 旧审计 JSONL/旧规则导出迁移与报告 |
+| `crates/ui/src/cli.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | 完整 CLI 解析/执行、JSON/CSV、doctor、诊断包 |
+| `crates/ui/src/icon.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | 原版 app.ico 解码为窗口/托盘图标 |
+| `crates/wfp/src/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/README.md) | [WFP过滤封装](features/WFP过滤封装/README.md) | 首次请求动态 block-all/允许会话 |

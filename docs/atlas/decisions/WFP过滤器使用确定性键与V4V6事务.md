@@ -24,7 +24,7 @@
 
 ## 修订缘由
 
-P5/P6 新增入站 IP 临时封禁沿用本决策，`inbound_ip_filter_key` 将地址与层 GUID 一起纳入确定性键，过滤器写入仍使用事务且 `persistent=false`。
+P5/P6 新增入站 IP 临时封禁沿用本决策，`inbound_ip_filter_key` 将地址与层 GUID 一起纳入确定性键，过滤器写入仍使用事务且 `persistent=false`。 P7–P9 复核：目标 IP 过滤器沿用确定性键（含远端 IP）与事务写入；首次请求动态会话复用子层但独立 key，当前结论仍有效。
 
 ## 相关功能代码
 
