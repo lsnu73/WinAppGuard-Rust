@@ -17,7 +17,7 @@
 - 审计三源：`crates/svc/src/records.rs:AuditService::start` 尝试 `crates/wfp/src/block_events.rs:subscribe_block_events` 订阅 `CLASSIFY_DROP` 网络事件写入 `kind="blocked"` 记录，失败只记录警告；后台线程每 3 秒用 `corelib::scan_tcp_connections_with_cache` 扫描连接表，按 `(pid, 小写路径, 远端地址, 端口, 协议)` 与上次差集写入 `kind="connect"` 记录，跳过远端端口 0 或回环/未指定地址；有新连接时刷新 `corelib::read_dns_cache_snapshot` 并用 `DomainIndex` 按地址和 TTL 推测域名。
 - 审计入口：`AuditService::collect_once_with` 与 `record_block_event` 是可单测入口；`query` 调 `HistoryDb::query_audit` 按类型/关键词/分页读取并如实返回 `collecting`、`last_error` 与当前设置；`clear` 清空审计表；`configure` 更新设置并立即按新保留期裁剪审计。
 - DNS 采集：`crates/svc/src/records.rs:DnsService::start` 为 `corelib::DnsEtwMonitor` 注册写入订阅并启动 ETW 会话；看门狗线程每 30 秒检查 `is_running`，失败会重试并限流记录日志；`crates/corelib/src/dns_etw.rs:on_event` 在 ETW 回调线程按事件发生时的 PID 解析进程路径，读取 `QueryName` 与状态码，只保留有状态码的完成事件，再在锁外逐个通知订阅者并用 `catch_unwind` 隔离订阅者 panic。
-- 历史仓储：`crates/history/src/lib.rs:HistoryDb::open` 打开 `<服务数据目录>/winappguard.db`，设置 `journal_mode=DELETE` 与 `busy_timeout`，创建 `meta`/`audit_events`/`dns_events` 表；检测到非数据库/损坏错误时把原文件改名为 `.corrupt-<timestamp>` 后重建；服务打开失败退回内存库并记录警告。
+- 历史仓储：`crates/history/src/lib.rs:HistoryDb::open` 打开 `<服务数据目录>/winappguard.db`，设置 `journal_mode=DELETE` 与 `busy_timeout`，创建 `meta`/`audit_events`/`dns_events` 表；检测到非数据库/损坏错误时把原文件改名为 `.corrupt-<timestamp>` 后重建；服务打开失败退回内存库并记录警告。检测到旧 C# schema（`time_utc`/旧 `traffic_programs`/旧事件链列）时在同事务内重命名旧表、建新表并迁移审计切换/DNS/流量累计/事件链（写 meta `legacy_csharp_db_migrated`）；旧库只读时复制到内存库完成迁移，避免非管理员运行报 `WAG-HIST-001`。
 - 界面入口：`crates/ui/src/app.rs:logs_page` 调 `spawn_audit_query` 发送 `query.audit`，`dns_page` 调 `spawn_dns_query` 发送 `query.dns`；设置与清空按钮通过 `PendingAction`/`elevation::send_command` 走提权写路径，界面不直接打开 SQLite 文件。
 
 ## 3. 涉及文件
@@ -75,6 +75,8 @@
 - [旧审计迁移入SQLite幂等备份](../../decisions/旧审计迁移入SQLite幂等备份.md) —— 一次性迁移并保留源文件备份，失败可重试。
 
 ## 10. 已知坑点
+
+- [旧Csharp数据库与状态文件兼容](../../pitfalls/旧Csharp数据库与状态文件兼容.md) —— C# 旧库/旧状态/旧设置字段与 Rust 不兼容，需迁移或兼容解析。
 
 - [WFP 非管理员时引擎打开成功但枚举被拒绝](../../pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md) —— WFP 事件订阅失败应视为可降级来源而不是控制面故障。
 - P4–P6 新安全模块沿用同一降级原则：WFP/Npcap 不可用只影响对应采集状态与日志，不阻断审计或控制面。

@@ -29,9 +29,13 @@ pub struct AuditEventDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditSettingsDto {
+    #[serde(alias = "Enabled")]
     pub enabled: bool,
+    #[serde(alias = "DomainLookup")]
     pub domain_lookup: bool,
+    #[serde(alias = "RetentionDays")]
     pub retention_days: i64,
+    #[serde(alias = "DnsRetentionDays")]
     pub dns_retention_days: i64,
 }
 

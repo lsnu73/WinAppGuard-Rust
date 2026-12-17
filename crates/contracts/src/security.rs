@@ -33,8 +33,9 @@ pub struct AntiScanSettingsDto {
     #[serde(default = "default_true")]
     pub detect_icmp: bool,
     pub auto_block: bool,
+    #[serde(alias = "blockMinutes")]
     pub block_ttl_minutes: u32,
-    #[serde(default)]
+    #[serde(default, alias = "allowlist")]
     pub allow_list: Vec<String>,
 }
 

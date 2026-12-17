@@ -57,8 +57,42 @@ pub struct ConfigItem {
     pub severity: String,
 }
 
+fn deserialize_baseline_time<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum RawTime {
+        Int(i64),
+        Str(String),
+    }
+    let raw = Option::<RawTime>::deserialize(deserializer)?;
+    Ok(match raw {
+        None => None,
+        Some(RawTime::Int(value)) => Some(value),
+        Some(RawTime::Str(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else if let Ok(value) = trimmed.parse::<i64>() {
+                Some(value)
+            } else {
+                chrono::DateTime::parse_from_rfc3339(trimmed)
+                    .ok()
+                    .map(|dt| dt.timestamp_millis())
+            }
+        }
+    })
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigState {
+    #[serde(
+        default,
+        alias = "baselineUtc",
+        deserialize_with = "deserialize_baseline_time"
+    )]
     pub baseline_unix_ms: Option<i64>,
     pub baseline: Vec<ConfigEntry>,
     pub observed: Vec<ConfigEntry>,

@@ -27,7 +27,7 @@ fn default_service_settings() -> IdsSettingsDto {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IdsState {
     #[serde(default = "default_service_settings")]
@@ -66,6 +66,7 @@ pub struct IdsService {
     started: AtomicBool,
     stop: AtomicBool,
     maintenance: Mutex<Option<JoinHandle<()>>>,
+    last_persisted: Mutex<Option<IdsState>>,
     self_ref: OnceLock<Weak<IdsService>>,
     shared: OnceLock<Weak<ServiceShared>>,
 }
@@ -74,8 +75,12 @@ impl IdsService {
     pub fn new(paths: &AppPaths, log: FileLog, network_block: Arc<NetworkBlockService>) -> Self {
         let state_file =
             JsonStateFile::new(paths.service_data_dir().join(STATE_RELATIVE), STATE_SCHEMA);
+        let mut loaded_from_file = false;
         let mut state = match state_file.load() {
-            Ok(Some(outcome)) => outcome.value,
+            Ok(Some(outcome)) => {
+                loaded_from_file = true;
+                outcome.value
+            }
             Ok(None) => IdsState::default(),
             Err(err) => {
                 log.warn(
@@ -96,6 +101,11 @@ impl IdsService {
             .retain(|sup| sup.until_unix_ms.map(|t| t > now).unwrap_or(true));
         let mut analyzer = IdsAnalyzer::new();
         analyzer.configure(&state.settings);
+        let last_persisted = if loaded_from_file {
+            Some(state.clone())
+        } else {
+            None
+        };
         let threatfox_dir = paths.service_data_dir().join("threatfox");
         let ioc_path = threatfox_dir.join("full.csv");
         Self {
@@ -112,6 +122,7 @@ impl IdsService {
             started: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             maintenance: Mutex::new(None),
+            last_persisted: Mutex::new(last_persisted),
             self_ref: OnceLock::new(),
             shared: OnceLock::new(),
         }
@@ -131,9 +142,25 @@ impl IdsService {
 
     fn persist(&self) {
         let state = self.lock_state().clone();
-        if let Err(err) = self.state_file.save(&state) {
-            self.log
-                .warn("WAG-IDS-902", format!("保存 IDS 状态失败: {err}"));
+        {
+            let last = self
+                .last_persisted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if last.as_ref() == Some(&state) {
+                return;
+            }
+        }
+        match self.state_file.save(&state) {
+            Ok(()) => {
+                *self
+                    .last_persisted
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(state);
+            }
+            Err(err) => self
+                .log
+                .warn("WAG-IDS-902", format!("保存 IDS 状态失败: {err}")),
         }
     }
 
@@ -290,9 +317,8 @@ impl IdsService {
             let retention = state.settings.retention_days;
             let suppressions = state.suppressions.clone();
             if suppressions_pruned {
-                let snapshot = state.clone();
                 drop(state);
-                let _ = self.state_file.save(&snapshot);
+                self.persist();
             }
             (enabled, suppressions, retention)
         };

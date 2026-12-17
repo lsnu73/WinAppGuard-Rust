@@ -97,6 +97,8 @@ impl<T: Serialize + DeserializeOwned> JsonStateFile<T> {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(StateError::Io(err)),
         };
+        // 旧 C# StreamWriter 可能写入 UTF-8 BOM；JSON 解析前剥离。
+        let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw.as_str());
 
         if raw.trim().is_empty() {
             let backup = self.backup_corrupt()?;
@@ -108,7 +110,7 @@ impl<T: Serialize + DeserializeOwned> JsonStateFile<T> {
         }
 
         // 1) 当前 / 旧版 schema 外壳
-        match serde_json::from_str::<Envelope<T>>(&raw) {
+        match serde_json::from_str::<Envelope<T>>(raw) {
             Ok(env) => {
                 if env.schema > self.schema {
                     return Err(StateError::UnsupportedSchema {
@@ -126,8 +128,22 @@ impl<T: Serialize + DeserializeOwned> JsonStateFile<T> {
                 }))
             }
             Err(envelope_err) => {
+                // 带 schema/data 外壳但 data 结构不匹配时，不能退化成“按 T 解析顶层对象”，
+                // 否则全字段带 default 的 T 会把旧状态误读成空状态并在下次保存时覆盖旧文件。
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
+                    if let Some(object) = value.as_object() {
+                        if object.contains_key("schema") && object.contains_key("data") {
+                            let backup = self.backup_corrupt()?;
+                            return Err(StateError::Corrupt {
+                                path: self.path.clone(),
+                                backup,
+                                message: format!("状态外壳 data 结构不兼容: {envelope_err}"),
+                            });
+                        }
+                    }
+                }
                 // 2) 旧式无外壳 JSON（例如旧版直接写顶层 T）
-                match serde_json::from_str::<T>(&raw) {
+                match serde_json::from_str::<T>(raw) {
                     Ok(value) => Ok(Some(LoadOutcome {
                         value,
                         schema: 0,
@@ -267,6 +283,44 @@ mod tests {
         assert!(loaded.needs_rewrite);
         assert_eq!(loaded.schema, 0);
         assert_eq!(loaded.value.count, 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn utf8_bom_is_accepted_for_legacy_settings() {
+        let dir = temp_dir("bom");
+        let path = dir.join("state.json");
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(br#"{"enabled":true,"count":7}"#);
+        fs::write(&path, bytes).unwrap();
+
+        let file = JsonStateFile::<Sample>::new(&path, 2);
+        let loaded = file.load().unwrap().unwrap();
+        assert_eq!(loaded.value.count, 7);
+        assert!(loaded.legacy);
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"))
+            .collect();
+        assert!(backups.is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn incompatible_envelope_is_not_misread_as_empty_legacy_state() {
+        #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct AllDefault {
+            #[serde(default)]
+            enabled: bool,
+        }
+        let dir = temp_dir("bad-envelope");
+        let path = dir.join("state.json");
+        fs::write(&path, r#"{"schema":1,"data":[1,2,3]}"#).unwrap();
+        let file = JsonStateFile::<AllDefault>::new(&path, 1);
+        let err = file.load().unwrap_err();
+        assert!(matches!(err, StateError::Corrupt { .. }), "{err}");
+        assert!(!path.exists());
         let _ = fs::remove_dir_all(dir);
     }
 

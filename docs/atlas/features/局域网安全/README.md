@@ -60,6 +60,8 @@
 
 ## 7. 已知限制与注意事项
 
+- 旧 C# `lan/state.json`（`trustedDevices`/`trustedDnsServers`/`dhcpBlockEnabled`/`*Utc` 设备与封禁字段）由 `load_legacy_csharp_state` 转换读取；无变化时启动/停止不覆盖旧只读文件。
+
 - 默认关闭，不占用抓包线程；只解析协议头与必要字段，不读取 TCP 载荷；非 Ethernet 链路、未知协议或截断帧安全跳过。
 - 本地地址信任判定当前通过 GetAdaptersInfo 获取 IPv4 与 MAC 并固定包含 loopback，未枚举本机 IPv6 适配器地址；`arp_cache_entries` 仅返回 IPv4 ARP 表；主动扫描仅覆盖非虚拟 IPv4 网卡，最多 1024 主机/适配器，不抓包不落库；扫描在后台单飞执行，调用方需轮询 `scanning`。
 - 设备表按同 IP 不同 MAC 时更新 MAC；保留期裁剪与事件上限同时生效；WFP 写入失败只记录日志，封禁记录仍保留并在到期时清理。

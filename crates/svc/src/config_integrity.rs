@@ -40,6 +40,7 @@ struct ConfigInner {
     log: FileLog,
     interval: Duration,
     runtime: Mutex<ConfigRuntime>,
+    last_persisted: Mutex<Option<ConfigState>>,
     stop: AtomicBool,
 }
 
@@ -77,11 +78,25 @@ impl ConfigInner {
             let excess = runtime.events.len() - MAX_EVENTS;
             runtime.events.drain(..excess);
         }
-        if state_changed || has_changes {
-            if let Err(err) = self.state_file.save(&after) {
-                let message = format!("保存配置完整性状态失败: {err}");
-                self.log.error("WAG-CONFIG-004", &message);
-                runtime.last_error = Some(message);
+        let already_persisted = self
+            .last_persisted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            == Some(&after);
+        if (state_changed || has_changes) && !already_persisted {
+            match self.state_file.save(&after) {
+                Ok(()) => {
+                    *self
+                        .last_persisted
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(after);
+                }
+                Err(err) => {
+                    let message = format!("保存配置完整性状态失败: {err}");
+                    self.log.error("WAG-CONFIG-004", &message);
+                    runtime.last_error = Some(message);
+                }
             }
         }
         build_view(&runtime)
@@ -132,8 +147,12 @@ impl ConfigIntegrityService {
         let event_log = JsonlEventLog::new(config_dir.join("events.jsonl"), None);
 
         let mut last_error: Option<String> = None;
+        let mut loaded_from_file = false;
         let loaded_state = match state_file.load() {
-            Ok(Some(outcome)) => outcome.value,
+            Ok(Some(outcome)) => {
+                loaded_from_file = true;
+                outcome.value
+            }
             Ok(None) => ConfigState::default(),
             Err(err) => {
                 log.warn(
@@ -143,6 +162,11 @@ impl ConfigIntegrityService {
                 last_error = Some(err.to_string());
                 ConfigState::default()
             }
+        };
+        let last_persisted = if loaded_from_file {
+            Some(loaded_state.clone())
+        } else {
+            None
         };
         let events = match event_log.tail(MAX_EVENTS) {
             Ok(events) => events,
@@ -173,6 +197,7 @@ impl ConfigIntegrityService {
                     running: false,
                     last_error,
                 }),
+                last_persisted: Mutex::new(last_persisted),
                 stop: AtomicBool::new(false),
             }),
             thread: Mutex::new(None),
@@ -230,10 +255,28 @@ impl ConfigIntegrityService {
         }
         if was_running {
             let state = self.inner.lock().analyzer.export_state();
-            if let Err(err) = self.inner.state_file.save(&state) {
-                let message = format!("停止时保存配置完整性状态失败: {err}");
-                self.inner.log.error("WAG-CONFIG-005", &message);
-                self.inner.lock().last_error = Some(message);
+            let already_persisted = self
+                .inner
+                .last_persisted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                == Some(&state);
+            if !already_persisted {
+                match self.inner.state_file.save(&state) {
+                    Ok(()) => {
+                        *self
+                            .inner
+                            .last_persisted
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = Some(state);
+                    }
+                    Err(err) => {
+                        let message = format!("停止时保存配置完整性状态失败: {err}");
+                        self.inner.log.error("WAG-CONFIG-005", &message);
+                        self.inner.lock().last_error = Some(message);
+                    }
+                }
             }
         }
     }
@@ -262,10 +305,19 @@ impl ConfigIntegrityService {
         runtime.current = entries;
         let state = runtime.analyzer.export_state();
         runtime.last_error = None;
-        if let Err(err) = self.inner.state_file.save(&state) {
-            let message = format!("保存配置完整性基线失败: {err}");
-            self.inner.log.error("WAG-CONFIG-007", &message);
-            runtime.last_error = Some(message);
+        match self.inner.state_file.save(&state) {
+            Ok(()) => {
+                *self
+                    .inner
+                    .last_persisted
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(state);
+            }
+            Err(err) => {
+                let message = format!("保存配置完整性基线失败: {err}");
+                self.inner.log.error("WAG-CONFIG-007", &message);
+                runtime.last_error = Some(message);
+            }
         }
         build_view(&runtime)
     }

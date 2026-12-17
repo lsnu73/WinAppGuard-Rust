@@ -51,6 +51,8 @@
 
 ## 7. 已知限制与注意事项
 
+- `ConfigState.baseline_unix_ms` 通过 serde 别名兼容旧 C# `baselineUtc` ISO 时间字符串；仅在基线/观察状态相对 `last_persisted` 变化时才保存，停止时无变化不重复写盘。
+
 - 只告警不自动回滚；用户或企业策略修改 hosts/代理后需自行确认或通过“重新采基线”接受当前配置。
 - 服务模块顺序中 traffic(60) 位于本模块之后，P4–P6 的 new-program-guard(70)/antiscan(80)/lan(90) 依次位于流量模块之后，配置完整性停止或失败不影响控制面与其他模块；界面防护页配置完整性刷新任务间隔仍为 3000ms。
 - DNS 服务器采集来自 TCP/IP 接口注册表键，未按物理网卡过滤 VPN/虚拟网卡，可能包含虚拟接口项；不同接口以 GUID 作为稳定 scope。

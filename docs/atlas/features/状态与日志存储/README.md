@@ -53,6 +53,9 @@
 
 ## 7. 已知限制与注意事项
 
+- `JsonStateFile::load` 会剥离 UTF-8 BOM（旧 C# `settings.json` 常见）；`schema/data` 外壳存在但 `data` 类型不匹配时按损坏备份处理，不退化解析顶层对象，防止默认字段状态误读为空后覆盖旧数据。
+- 旧 C# PascalCase `audit-settings.json` 通过 `AuditSettingsDto` serde alias 兼容读取。
+
 - 状态文件由库提供，界面设置、服务端 rules-state.json、audit-settings.json 与 config/state.json 均使用 schema 1；规则语义见 [规则管理与严格模式](../规则管理与严格模式/README.md)，审计/DNS 与配置完整性状态分别见 [审计与DNS记录](../审计与DNS记录/README.md) 与 [本机配置完整性](../本机配置完整性/README.md)。
 - `FileLog` 不限制单文件大小，只按天滚动并保留 14 天；大日志需要后续评估大小轮转。
 - `JsonStateFile` 旧格式兼容只处理无外壳或更低 schema，不做字段级迁移；字段变更需提升调用方 schema 并在读取处补迁移。

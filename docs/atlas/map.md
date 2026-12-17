@@ -23,6 +23,7 @@
 - 对外暴露：`AppPaths`、`JsonStateFile`、`JsonlEventLog`、`FileLog`、`SingleInstance`、`scan_tcp_connections_with_cache`、`verify_authenticode`、`read_dns_cache_snapshot`、`DnsEtwMonitor`。
 - 关键依赖：`svc/ui` → `corelib`；`corelib` 不依赖 `contracts`、`wfp`、`svc`、`ui`。
 - 隐性牵连：修改 `AppPaths` 默认目录或环境变量名会改变服务日志、界面设置、rules-state.json、winappguard.db、audit-settings.json、config/ 与基线文档位置，需同步 [system-resources.md](system-resources.md) 与 `crates/corelib/src/paths.rs`；修改 `port_from_raw`、进程路径缓存或 `verify_authenticode` 语义会影响连接页展示；修改 `DnsQueryEvent` 字段或 `DnsEtwMonitor` 订阅接口会影响 DNS 服务与审计；修改 `query_process_path` 公开导出会影响连接页与流量端口归属；修改 `JsonStateFile` 外壳格式会影响设置/规则/配置状态兼容；修改 `boot_time_unix_ms` 会影响「下次重启」规则到期判断。
+- 隐性牵连（兼容修复）：`JsonStateFile::load` 的 BOM 剥离与 envelope 防误读影响所有 JSON 状态；旧 C# SQLite 迁移只在 `history::HistoryDb::open` 内完成，新增旧表转换需同步 `legacy_table_names`/`migrate_legacy_csharp_schema` 与 `legacy_migration_tests.rs`；只读旧文件依赖各服务 `last_persisted` 比较跳过无效保存，见 [pitfalls/旧Csharp数据库与状态文件兼容.md](pitfalls/旧Csharp数据库与状态文件兼容.md)。
 - 相关约束：[INV-007](invariants.md)
 - 代码索引：见 [features/状态与日志存储/README.md](features/状态与日志存储/README.md) 与 [features/界面外壳与连接扫描/README.md](features/界面外壳与连接扫描/README.md)
 - 易错点：见 [pitfalls/crate命名为core导致派生宏解析失败.md](pitfalls/crate命名为core导致派生宏解析失败.md)、[pitfalls/TCP端口字节序解码错误.md](pitfalls/TCP端口字节序解码错误.md)

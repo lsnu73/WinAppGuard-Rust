@@ -28,7 +28,7 @@ const SLEEP_CHUNK: Duration = Duration::from_millis(100);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const UNKNOWN_PROCESS: &str = "未知进程";
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct NetworkState {
     #[serde(default)]
@@ -76,6 +76,7 @@ pub struct NetworkDetectionService {
     cooldowns: Mutex<HashMap<String, i64>>,
     network_block: Arc<NetworkBlockService>,
     exe_override: Option<PathBuf>,
+    last_persisted: Mutex<Option<NetworkState>>,
     self_ref: OnceLock<Weak<NetworkDetectionService>>,
     shared: OnceLock<Weak<ServiceShared>>,
 }
@@ -94,8 +95,12 @@ impl NetworkDetectionService {
     ) -> Self {
         let state_file =
             JsonStateFile::new(paths.service_data_dir().join(STATE_RELATIVE), STATE_SCHEMA);
+        let mut loaded_from_file = false;
         let mut state = match state_file.load() {
-            Ok(Some(outcome)) => outcome.value,
+            Ok(Some(outcome)) => {
+                loaded_from_file = true;
+                outcome.value
+            }
             Ok(None) => NetworkState::default(),
             Err(err) => {
                 log.warn(
@@ -110,6 +115,11 @@ impl NetworkDetectionService {
             let excess = state.alerts.len() - MAX_ALERTS;
             state.alerts.drain(..excess);
         }
+        let last_persisted = if loaded_from_file {
+            Some(state.clone())
+        } else {
+            None
+        };
         Self {
             log,
             paths: paths.clone(),
@@ -120,6 +130,7 @@ impl NetworkDetectionService {
             cooldowns: Mutex::new(HashMap::new()),
             network_block,
             exe_override,
+            last_persisted: Mutex::new(last_persisted),
             self_ref: OnceLock::new(),
             shared: OnceLock::new(),
         }
@@ -143,9 +154,25 @@ impl NetworkDetectionService {
 
     fn persist(&self) {
         let state = self.lock_state().clone();
-        if let Err(err) = self.state_file.save(&state) {
-            self.log
-                .warn("WAG-NETDET-902", format!("保存网络检测状态失败: {err}"));
+        {
+            let last = self
+                .last_persisted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if last.as_ref() == Some(&state) {
+                return;
+            }
+        }
+        match self.state_file.save(&state) {
+            Ok(()) => {
+                *self
+                    .last_persisted
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(state);
+            }
+            Err(err) => self
+                .log
+                .warn("WAG-NETDET-902", format!("保存网络检测状态失败: {err}")),
         }
     }
 

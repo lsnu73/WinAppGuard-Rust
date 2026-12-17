@@ -10647,6 +10647,36 @@ mod tests {
     }
 
     #[test]
+    fn legacy_csharp_ui_settings_with_bom_loads_without_corrupt_backup() {
+        let dir = std::env::temp_dir().join(format!(
+            "wag-ui-legacy-settings-{}-{}",
+            std::process::id(),
+            corelib::clock::compact_timestamp()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(
+            br#"{"IpOwnershipEnabled":true,"DarkModeEnabled":false,"AuditRetentionDays":7}"#,
+        );
+        std::fs::write(&path, bytes).unwrap();
+        let store = JsonStateFile::<UiSettings>::new(&path, SETTINGS_SCHEMA);
+        let loaded = store.load().unwrap().expect("legacy settings load");
+        assert_eq!(loaded.value.theme_mode, ThemeMode::Auto);
+        assert_eq!(loaded.value.language, "zh");
+        // 旧 C# 的 IpOwnershipEnabled 不应绕过 Rust 版默认关闭的隐私选择。
+        assert!(!loaded.value.ip_ownership_enabled);
+        let corrupts = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"))
+            .count();
+        assert_eq!(corrupts, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn settings_default_and_serde_roundtrip() {
         let defaults: UiSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(defaults.language, "zh");
