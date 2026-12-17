@@ -11,15 +11,18 @@ use windows_sys::Win32::Foundation::{
     ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_EXISTS,
     ERROR_SERVICE_NOT_ACTIVE, HANDLE,
 };
+use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
 use windows_sys::Win32::System::Services::{
-    ChangeServiceConfig2W, CloseServiceHandle, ControlService, CreateServiceW, DeleteService,
-    OpenSCManagerW, OpenServiceW, QueryServiceStatus, RegisterServiceCtrlHandlerExW,
-    SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW, SC_HANDLE, SC_MANAGER_ALL_ACCESS,
-    SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS, SERVICE_AUTO_START,
-    SERVICE_CONFIG_DESCRIPTION, SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN,
-    SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL, SERVICE_RUNNING,
-    SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STOPPED, SERVICE_STOP_PENDING,
-    SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
+    CreateServiceW, DeleteService, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
+    RegisterServiceCtrlHandlerExW, SetServiceObjectSecurity, SetServiceStatus,
+    StartServiceCtrlDispatcherW, StartServiceW, SC_ACTION, SC_ACTION_RESTART, SC_HANDLE,
+    SC_MANAGER_ALL_ACCESS, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS,
+    SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG, SERVICE_CONFIG_DESCRIPTION,
+    SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN,
+    SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW,
+    SERVICE_NO_CHANGE, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STOPPED,
+    SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 
@@ -321,7 +324,124 @@ pub fn install_service() -> Result<String, String> {
         let _ = ok;
     }
 
+    // 失败重启策略（5s / 30s / 60s）。
+    let _ = apply_failure_actions(&svc);
+
     Ok(format!("服务 {SERVICE_NAME} 安装成功，二进制路径: {bin}"))
+}
+
+/// 为服务设置失败重启动作：5s、30s、60s 后重启，重置周期 1 天。
+fn apply_failure_actions(svc: &ScHandle) -> Result<(), String> {
+    let mut actions = [
+        SC_ACTION {
+            Type: SC_ACTION_RESTART,
+            Delay: 5_000,
+        },
+        SC_ACTION {
+            Type: SC_ACTION_RESTART,
+            Delay: 30_000,
+        },
+        SC_ACTION {
+            Type: SC_ACTION_RESTART,
+            Delay: 60_000,
+        },
+    ];
+    let failure = SERVICE_FAILURE_ACTIONSW {
+        dwResetPeriod: 86_400,
+        lpRebootMsg: null_mut(),
+        lpCommand: null_mut(),
+        cActions: actions.len() as u32,
+        lpsaActions: actions.as_mut_ptr(),
+    };
+    // SAFETY: svc 有效，failure 及 actions 在调用期间有效。
+    let ok = unsafe {
+        ChangeServiceConfig2W(
+            svc.0,
+            SERVICE_CONFIG_FAILURE_ACTIONS,
+            &failure as *const _ as *const c_void,
+        )
+    };
+    if ok == 0 {
+        // SAFETY: 无前置条件。
+        let code = unsafe { GetLastError() };
+        return Err(format!("设置服务失败重启策略失败: {}", win32_error(code)));
+    }
+    Ok(())
+}
+
+/// 修复/更新已安装服务的二进制路径为当前可执行文件。
+pub fn update_service_image_path() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+    let bin = format!("\"{}\"", exe.display());
+    let scm = open_scm()?;
+    let svc = open_service(&scm, SERVICE_CHANGE_CONFIG)?;
+    let bin_wide = to_wide(&bin);
+    // SAFETY: 所有指针在调用期间有效，可选参数传空。
+    let ok = unsafe {
+        ChangeServiceConfigW(
+            svc.0,
+            SERVICE_NO_CHANGE,
+            SERVICE_NO_CHANGE,
+            SERVICE_NO_CHANGE,
+            bin_wide.as_ptr(),
+            null(),
+            null_mut(),
+            null(),
+            null(),
+            null(),
+            null(),
+        )
+    };
+    if ok == 0 {
+        // SAFETY: 无前置条件。
+        let code = unsafe { GetLastError() };
+        return Err(format!(
+            "更新服务二进制路径失败: {}。{}",
+            win32_error(code),
+            admin_hint()
+        ));
+    }
+    let _ = apply_failure_actions(&svc);
+    let mut desc_wide = to_wide(SERVICE_DESCRIPTION);
+    let description = SERVICE_DESCRIPTIONW {
+        lpDescription: desc_wide.as_mut_ptr(),
+    };
+    // SAFETY: svc 有效，description 指向有效宽字符串。
+    unsafe {
+        let _ = ChangeServiceConfig2W(
+            svc.0,
+            SERVICE_CONFIG_DESCRIPTION,
+            &description as *const _ as *const c_void,
+        );
+    }
+    Ok(format!("服务 {SERVICE_NAME} 二进制路径已更新为: {bin}"))
+}
+
+/// 将服务对象 DACL 设置为仅 SYSTEM 与所有者完全控制（受保护模式安装/修复用）。
+pub fn set_service_owner_only_dacl(owner_sid: &str) -> Result<String, String> {
+    let owner = owner_sid.trim();
+    if owner.is_empty() {
+        return Err("所有者 SID 不能为空。".to_string());
+    }
+    let scm = open_scm()?;
+    // SERVICE_CHANGE_CONFIG + WRITE_DAC
+    let svc = open_service(&scm, SERVICE_CHANGE_CONFIG | 0x0004_0000)?;
+    let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;{owner})");
+    let sd = wfp::dacl::parse_sddl(&sddl).ok_or_else(|| "无法构造服务安全描述符".to_string())?;
+    // SAFETY: svc 有效，sd 在调用期间存活。
+    let ok = unsafe { SetServiceObjectSecurity(svc.0, DACL_SECURITY_INFORMATION, sd.as_ptr()) };
+    if ok == 0 {
+        // SAFETY: 无前置条件。
+        let code = unsafe { GetLastError() };
+        return Err(format!(
+            "设置服务 DACL 失败: {}。{}",
+            win32_error(code),
+            admin_hint()
+        ));
+    }
+    Ok(format!(
+        "服务 {SERVICE_NAME} DACL 已限制为 SYSTEM 与所有者 {owner}"
+    ))
 }
 
 pub fn uninstall_service() -> Result<String, String> {

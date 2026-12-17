@@ -1,5 +1,11 @@
 use crate::control_plane::ControlPlaneServer;
+pub use crate::first_request::FirstRequestGuardModule;
+pub use crate::ids_service::IdsModule;
+pub use crate::incident_service::IncidentModule;
 use crate::module::{ServiceModule, ServiceShared};
+pub use crate::network_block::NetworkBlockModule;
+pub use crate::network_detect::NetworkDetectionModule;
+pub use crate::process::ProcessModule;
 use crate::router::CommandRouter;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -508,12 +514,26 @@ impl ServiceModule for ControlPlaneModule {
     }
 
     fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
-        let server = ControlPlaneServer::start(
+        // 受保护模式配置损坏时必须失败关闭，不创建控制面管道。
+        if let Some(err) = &shared.protected_error {
+            return Err(format!("受保护模式配置无效，控制面拒绝启动: {err}"));
+        }
+        let protected = shared
+            .protected
+            .as_ref()
+            .map(|runtime| runtime.config.clone());
+        let server = ControlPlaneServer::start_protected(
             self.pipe_name.clone(),
             self.router.clone(),
             shared.log.clone(),
+            shared.clone(),
+            protected,
         )?;
-        let detail = format!("监听 {}", self.pipe_name);
+        let detail = if shared.protected.is_some() {
+            format!("监听 {}（受保护模式）", self.pipe_name)
+        } else {
+            format!("监听 {}", self.pipe_name)
+        };
         *self.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server);
         Ok(detail)
     }
@@ -587,6 +607,24 @@ mod tests {
         let guard = NewProgramGuardModule::new();
         let antiscan = AntiScanModule::new();
         let lan = LanModule::new();
+        let process = ProcessModule::new();
+        let network_block = NetworkBlockModule::new();
+        let first_request = FirstRequestGuardModule::new();
+        let ids = IdsModule::new();
+        let network = NetworkDetectionModule::new();
+        let incidents = IncidentModule::new();
+        assert_eq!(process.name(), "process");
+        assert_eq!(process.order(), 15);
+        assert_eq!(network_block.name(), "network-block");
+        assert_eq!(network_block.order(), 95);
+        assert_eq!(first_request.name(), "first-request-guard");
+        assert_eq!(first_request.order(), 97);
+        assert_eq!(ids.name(), "ids");
+        assert_eq!(ids.order(), 100);
+        assert_eq!(network.name(), "network");
+        assert_eq!(network.order(), 110);
+        assert_eq!(incidents.name(), "incidents");
+        assert_eq!(incidents.order(), 115);
         assert_eq!(wfp.name(), "wfp");
         assert_eq!(wfp.order(), 10);
         assert_eq!(rules.name(), "rules");
@@ -608,7 +646,8 @@ mod tests {
         assert_eq!(control.name(), "control-plane");
         assert_eq!(control.order(), 120);
         assert!(StorageModule::new().order() < wfp.order());
-        assert!(wfp.order() < rules.order());
+        assert!(wfp.order() < process.order());
+        assert!(process.order() < rules.order());
         assert!(rules.order() < audit.order());
         assert!(audit.order() < dns.order());
         assert!(dns.order() < config.order());
@@ -616,10 +655,16 @@ mod tests {
         assert!(traffic.order() < guard.order());
         assert!(guard.order() < antiscan.order());
         assert!(antiscan.order() < lan.order());
-        assert!(lan.order() < control.order());
+        assert!(lan.order() < network_block.order());
+        assert!(network_block.order() < first_request.order());
+        assert!(first_request.order() < ids.order());
+        assert!(ids.order() < network.order());
+        assert!(network.order() < incidents.order());
+        assert!(incidents.order() < control.order());
 
         // 未启动时 stop 应为安全的空操作
         wfp.stop();
+        process.stop();
         rules.stop();
         audit.stop();
         dns.stop();
@@ -628,6 +673,11 @@ mod tests {
         guard.stop();
         antiscan.stop();
         lan.stop();
+        network_block.stop();
+        first_request.stop();
+        ids.stop();
+        network.stop();
+        incidents.stop();
         control.stop();
         let _ = std::fs::remove_dir_all(base);
     }

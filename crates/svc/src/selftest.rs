@@ -147,6 +147,7 @@ fn check_status(client: &PipeClient, failures: &mut Vec<String>) {
     );
 
     for (module_name, check_name) in [
+        ("process", "status.module.process"),
         ("audit", "status.module.audit"),
         ("dns", "status.module.dns"),
         ("config-integrity", "status.module.config-integrity"),
@@ -154,6 +155,11 @@ fn check_status(client: &PipeClient, failures: &mut Vec<String>) {
         ("new-program-guard", "status.module.new-program-guard"),
         ("antiscan", "status.module.antiscan"),
         ("lan", "status.module.lan"),
+        ("network-block", "status.module.network-block"),
+        ("first-request-guard", "status.module.first-request-guard"),
+        ("ids", "status.module.ids"),
+        ("network", "status.module.network"),
+        ("incidents", "status.module.incidents"),
     ] {
         let state = status
             .modules

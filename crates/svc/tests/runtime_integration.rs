@@ -2,12 +2,14 @@
 
 use contracts::commands::{
     AUTH_CHALLENGE, PING, QUERY_ANTISCAN, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS,
-    QUERY_LAN, QUERY_TRAFFIC, RULES_LIST,
+    QUERY_FIRST_REQUEST_PROMPTS, QUERY_IDS_ALERTS, QUERY_INCIDENTS, QUERY_LAN,
+    QUERY_NETWORK_DETECTION, QUERY_PROCESS_PATHS, QUERY_TRAFFIC, RULES_LIST,
 };
 use contracts::{
-    AntiScanView, AuditQueryResult, ConfigIntegrityView, DnsQueryResult, ErrorCode, LanView,
-    ModuleState, PipeClient, ServiceRequest, StatusPayload, TrafficView, PROTOCOL_VERSION,
-    SERVICE_NAME, SERVICE_VERSION,
+    AntiScanView, AuditQueryResult, ConfigIntegrityView, DnsQueryResult, ErrorCode,
+    FirstRequestPromptView, IdsView, IncidentsView, LanView, ModuleState, NetworkDetectionView,
+    PipeClient, ServiceRequest, StatusPayload, TrafficView, PROTOCOL_VERSION, SERVICE_NAME,
+    SERVICE_VERSION,
 };
 use corelib::{AppPaths, FileLog};
 use serde_json::Value;
@@ -89,12 +91,13 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     assert_eq!(status.pid, std::process::id());
     assert!(status.uptime_ms < 60_000);
 
-    assert_eq!(status.modules.len(), 11);
+    assert_eq!(status.modules.len(), 17);
     assert_eq!(module_state(&status, "storage"), Some(ModuleState::Running));
     assert_eq!(
         module_state(&status, "control-plane"),
         Some(ModuleState::Running)
     );
+    assert_eq!(module_state(&status, "process"), Some(ModuleState::Running));
     assert_eq!(module_state(&status, "rules"), Some(ModuleState::Running));
     assert_eq!(module_state(&status, "audit"), Some(ModuleState::Running));
     assert_eq!(module_state(&status, "dns"), Some(ModuleState::Running));
@@ -112,6 +115,20 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
         Some(ModuleState::Running)
     );
     assert_eq!(module_state(&status, "lan"), Some(ModuleState::Running));
+    assert_eq!(
+        module_state(&status, "network-block"),
+        Some(ModuleState::Running)
+    );
+    assert_eq!(
+        module_state(&status, "first-request-guard"),
+        Some(ModuleState::Running)
+    );
+    assert_eq!(module_state(&status, "ids"), Some(ModuleState::Running));
+    assert_eq!(module_state(&status, "network"), Some(ModuleState::Running));
+    assert_eq!(
+        module_state(&status, "incidents"),
+        Some(ModuleState::Running)
+    );
     let wfp_state = module_state(&status, "wfp").expect("wfp module should be listed");
     assert!(
         matches!(wfp_state, ModuleState::Running | ModuleState::Failed),
@@ -128,9 +145,10 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     }
 
     let snapshot = runtime.snapshot();
-    assert_eq!(snapshot.len(), 11);
+    assert_eq!(snapshot.len(), 17);
     assert!(snapshot.iter().any(|m| m.name == "storage"));
     assert!(snapshot.iter().any(|m| m.name == "wfp"));
+    assert!(snapshot.iter().any(|m| m.name == "process"));
     assert!(snapshot.iter().any(|m| m.name == "rules"));
     assert!(snapshot.iter().any(|m| m.name == "audit"));
     assert!(snapshot.iter().any(|m| m.name == "dns"));
@@ -139,6 +157,11 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     assert!(snapshot.iter().any(|m| m.name == "new-program-guard"));
     assert!(snapshot.iter().any(|m| m.name == "antiscan"));
     assert!(snapshot.iter().any(|m| m.name == "lan"));
+    assert!(snapshot.iter().any(|m| m.name == "network-block"));
+    assert!(snapshot.iter().any(|m| m.name == "first-request-guard"));
+    assert!(snapshot.iter().any(|m| m.name == "ids"));
+    assert!(snapshot.iter().any(|m| m.name == "network"));
+    assert!(snapshot.iter().any(|m| m.name == "incidents"));
     assert!(snapshot.iter().any(|m| m.name == "control-plane"));
 
     let resp = client
@@ -259,6 +282,64 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     let lan: LanView = serde_json::from_value(resp.data).expect("lan view");
     assert!(!lan.status.enabled);
     assert!(lan.events.is_empty());
+
+    let resp = client
+        .request(
+            &ServiceRequest::new(QUERY_IDS_ALERTS, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("ids query response");
+    assert!(resp.ok, "{resp:?}");
+    let ids: IdsView = serde_json::from_value(resp.data).expect("ids view");
+    assert!(!ids.settings.enabled);
+
+    let resp = client
+        .request(
+            &ServiceRequest::new(QUERY_NETWORK_DETECTION, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("network detection query response");
+    assert!(resp.ok, "{resp:?}");
+    let network: NetworkDetectionView = serde_json::from_value(resp.data).expect("network view");
+    assert!(!network.settings.enabled);
+
+    let resp = client
+        .request(
+            &ServiceRequest::new(QUERY_INCIDENTS, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("incidents query response");
+    assert!(resp.ok, "{resp:?}");
+    let incidents: IncidentsView = serde_json::from_value(resp.data).expect("incidents view");
+    assert!(incidents.incidents.is_empty());
+
+    let resp = client
+        .request(
+            &ServiceRequest::new(QUERY_FIRST_REQUEST_PROMPTS, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("first request prompts query response");
+    assert!(resp.ok, "{resp:?}");
+    let prompts: FirstRequestPromptView =
+        serde_json::from_value(resp.data).expect("first request view");
+    assert!(prompts.enabled);
+    assert!(prompts.pending.is_empty());
+
+    let resp = client
+        .request(
+            &ServiceRequest::new(QUERY_PROCESS_PATHS, Value::Null),
+            Duration::from_secs(2),
+        )
+        .expect("process paths query response");
+    assert!(resp.ok, "{resp:?}");
+    assert!(resp.data["paths"].is_object());
+
+    // status 保护模式/新服务统计字段
+    assert!(!status.protected_mode);
+    assert_eq!(status.auth_rejections, 0);
+    assert!(!status.ids_enabled);
+    assert!(!status.network_detection_enabled);
+    assert_eq!(status.incidents_active, 0);
 
     // 写命令对未提权的同进程管道客户端默认拒绝
     let resp = client

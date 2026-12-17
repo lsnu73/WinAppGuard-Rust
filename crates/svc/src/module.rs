@@ -1,13 +1,21 @@
 use crate::antiscan::AntiScanService;
 use crate::config_integrity::ConfigIntegrityService;
+use crate::first_request::FirstRequestGuardService;
+use crate::ids_service::IdsService;
+use crate::incident_service::IncidentService;
 use crate::lan::LanService;
+use crate::network_block::NetworkBlockService;
+use crate::network_detect::NetworkDetectionService;
 use crate::new_programs::NewProgramGuardService;
+use crate::process::ProcessService;
+use crate::protected_mode::{AuthNonceStore, ProtectedRuntime};
 use crate::records::{AuditService, DnsService, SettingsStore};
 use crate::rules::RuleManager;
 use crate::traffic::TrafficService;
 use contracts::{ModuleState, ModuleStatus};
 use corelib::{AppPaths, FileLog};
 use history::HistoryDb;
+use protected::ProtectedStore;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -28,6 +36,15 @@ pub struct ServiceShared {
     pub new_program_guard: Arc<NewProgramGuardService>,
     pub antiscan: Arc<AntiScanService>,
     pub lan: Arc<LanService>,
+    pub process: Arc<ProcessService>,
+    pub network_block: Arc<NetworkBlockService>,
+    pub first_request: Arc<FirstRequestGuardService>,
+    pub ids: Arc<IdsService>,
+    pub network: Arc<NetworkDetectionService>,
+    pub incidents: Arc<IncidentService>,
+    pub protected: Option<Arc<ProtectedRuntime>>,
+    pub protected_error: Option<String>,
+    pub nonces: Arc<AuthNonceStore>,
     pub started_unix_ms: i64,
     pub started_at: Instant,
     host: OnceLock<Weak<ModuleHost>>,
@@ -74,7 +91,38 @@ impl ServiceShared {
         let new_program_guard = Arc::new(NewProgramGuardService::new());
         let antiscan = Arc::new(AntiScanService::new(&paths, log.clone()));
         let lan = Arc::new(LanService::new(&paths, log.clone()));
-        Arc::new(Self {
+        let (protected, protected_error) =
+            match ProtectedStore::from_data_dir(paths.service_data_dir()).load_config() {
+                Ok(Some(config)) => {
+                    let store = ProtectedStore::from_data_dir(paths.service_data_dir());
+                    (Some(Arc::new(ProtectedRuntime::new(store, config))), None)
+                }
+                Ok(None) => (None, None),
+                Err(err) => {
+                    let message = err.to_string();
+                    log.error(
+                        "WAG-PROT-001",
+                        format!("读取受保护模式配置失败（失败关闭）: {message}"),
+                    );
+                    (None, Some(message))
+                }
+            };
+        let nonces = Arc::new(AuthNonceStore::new());
+        let incidents = Arc::new(IncidentService::new(&paths, log.clone(), history.clone()));
+        let process = Arc::new(ProcessService::new(&paths, log.clone()));
+        let network_block = Arc::new(NetworkBlockService::new(log.clone()));
+        let first_request = Arc::new(FirstRequestGuardService::new(
+            &paths,
+            log.clone(),
+            rules.clone(),
+        ));
+        let ids = Arc::new(IdsService::new(&paths, log.clone(), network_block.clone()));
+        let network = Arc::new(NetworkDetectionService::new(
+            &paths,
+            log.clone(),
+            network_block.clone(),
+        ));
+        let shared = Arc::new(Self {
             paths,
             log,
             rules,
@@ -87,10 +135,84 @@ impl ServiceShared {
             new_program_guard,
             antiscan,
             lan,
+            process,
+            network_block,
+            first_request,
+            ids,
+            network,
+            incidents,
+            protected,
+            protected_error,
+            nonces,
             started_unix_ms: corelib::clock::now_unix_ms(),
             started_at: Instant::now(),
             host: OnceLock::new(),
-        })
+        });
+        shared.network_block.bind_shared(&shared);
+        shared.network_block.bind_self(&shared.network_block);
+        shared.first_request.bind_self(&shared.first_request);
+        shared.ids.bind_self(&shared.ids);
+        shared.ids.bind_shared(&shared);
+        shared.network.bind_self(&shared.network);
+        shared.network.bind_shared(&shared);
+        shared.incidents.bind_self(&shared.incidents);
+        shared.incidents.bind_shared(&shared);
+        shared
+    }
+
+    pub fn is_protected(&self) -> bool {
+        self.protected.is_some()
+    }
+
+    /// 受保护模式相关状态字段：(protected_mode, owner_sid, key_fingerprint, auth_rejections)。
+    pub fn status_protected_fields(&self) -> (bool, Option<String>, Option<String>, u64) {
+        match &self.protected {
+            Some(runtime) => (
+                true,
+                Some(runtime.config.owner_sid.clone()),
+                Some(runtime.config.key_fingerprint.clone()),
+                runtime.rejection_count(),
+            ),
+            None => (false, None, None, self.nonces.len() as u64),
+        }
+    }
+
+    /// 测试辅助：用指定的封禁与网络检测服务组装共享上下文。
+    #[cfg(test)]
+    pub(crate) fn test_with_parts(
+        paths: AppPaths,
+        log: FileLog,
+        network_block: Arc<NetworkBlockService>,
+        network: Arc<NetworkDetectionService>,
+    ) -> Self {
+        let rules = Arc::new(RuleManager::new_with_wfp(&paths, log.clone()));
+        let base = Self::with_rules(paths, log, rules);
+        Self {
+            rules: base.rules.clone(),
+            history: base.history.clone(),
+            settings: base.settings.clone(),
+            audit: base.audit.clone(),
+            dns: base.dns.clone(),
+            config: base.config.clone(),
+            traffic: base.traffic.clone(),
+            new_program_guard: base.new_program_guard.clone(),
+            antiscan: base.antiscan.clone(),
+            lan: base.lan.clone(),
+            process: base.process.clone(),
+            first_request: base.first_request.clone(),
+            ids: base.ids.clone(),
+            incidents: base.incidents.clone(),
+            protected: base.protected.clone(),
+            protected_error: base.protected_error.clone(),
+            nonces: base.nonces.clone(),
+            started_unix_ms: base.started_unix_ms,
+            started_at: base.started_at,
+            paths: base.paths.clone(),
+            log: base.log.clone(),
+            network_block,
+            network,
+            host: OnceLock::new(),
+        }
     }
 
     pub fn bind_host(&self, host: &Arc<ModuleHost>) {

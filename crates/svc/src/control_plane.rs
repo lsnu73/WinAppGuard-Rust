@@ -1,8 +1,13 @@
+use crate::module::ServiceShared;
 use crate::router::CommandRouter;
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use contracts::commands::AUTH_CHALLENGE;
 use contracts::policy::ClientPermissions;
+use contracts::protected::request_signing_bytes;
 use contracts::protocol::{read_frame, write_frame, FrameError, ServiceRequest, ServiceResponse};
 use contracts::ErrorCode;
 use corelib::FileLog;
+use protected::owner_pipe_sddl;
 use std::ffi::{c_void, OsStr};
 use std::io::{Read, Write};
 use std::mem::size_of;
@@ -13,10 +18,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use wfp::dacl::{parse_sddl, OwnedSecurityDescriptor};
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, LocalFree, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Security::{
-    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    GetTokenInformation, TokenElevation, TokenUser, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_SHARE_NONE, OPEN_EXISTING,
@@ -103,14 +111,63 @@ pub struct ControlPlaneServer {
     accept_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
+#[derive(Clone)]
+struct ConnectionAuth {
+    shared: Option<Arc<ServiceShared>>,
+    owner_sid: Option<String>,
+}
+
 impl ControlPlaneServer {
     pub fn start(
         pipe_name: impl Into<String>,
         router: Arc<CommandRouter>,
         log: FileLog,
     ) -> Result<Self, String> {
+        Self::start_internal(
+            pipe_name,
+            router,
+            log,
+            PIPE_SDDL,
+            ConnectionAuth {
+                shared: None,
+                owner_sid: None,
+            },
+        )
+    }
+
+    /// 由运行时调用：按受保护模式（若有）选择管道 SDDL 并启用认证校验。
+    pub fn start_protected(
+        pipe_name: impl Into<String>,
+        router: Arc<CommandRouter>,
+        log: FileLog,
+        shared: Arc<ServiceShared>,
+        protected: Option<protected::ProtectedModeConfig>,
+    ) -> Result<Self, String> {
+        let (sddl, owner_sid) = match protected {
+            Some(config) => (owner_pipe_sddl(&config.owner_sid), Some(config.owner_sid)),
+            None => (PIPE_SDDL.to_string(), None),
+        };
+        Self::start_internal(
+            pipe_name,
+            router,
+            log,
+            &sddl,
+            ConnectionAuth {
+                shared: Some(shared),
+                owner_sid,
+            },
+        )
+    }
+
+    fn start_internal(
+        pipe_name: impl Into<String>,
+        router: Arc<CommandRouter>,
+        log: FileLog,
+        sddl: &str,
+        auth: ConnectionAuth,
+    ) -> Result<Self, String> {
         let pipe_name = pipe_name.into();
-        let sd = parse_sddl(PIPE_SDDL).ok_or_else(|| "无法构造控制面管道安全描述符".to_string())?;
+        let sd = parse_sddl(sddl).ok_or_else(|| "无法构造控制面管道安全描述符".to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
 
@@ -120,7 +177,15 @@ impl ControlPlaneServer {
         let handle = thread::Builder::new()
             .name("wag-ipc-accept".to_string())
             .spawn(move || {
-                accept_loop(thread_pipe, sd, router, log, thread_stop, thread_finished);
+                accept_loop(
+                    thread_pipe,
+                    sd,
+                    router,
+                    log,
+                    thread_stop,
+                    thread_finished,
+                    auth,
+                );
             })
             .map_err(|e| format!("创建控制面接收线程失败: {e}"))?;
 
@@ -163,6 +228,7 @@ fn accept_loop(
     log: FileLog,
     stop: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
+    auth: ConnectionAuth,
 ) {
     let wide = to_wide(&pipe_name);
     let sa = SECURITY_ATTRIBUTES {
@@ -231,9 +297,10 @@ fn accept_loop(
         let pipe = ServerPipe(handle);
         let worker_router = router.clone();
         let worker_log = log.clone();
+        let worker_auth = auth.clone();
         if let Err(spawn_err) = thread::Builder::new()
             .name("wag-ipc-conn".to_string())
-            .spawn(move || handle_connection(pipe, &worker_router, &worker_log))
+            .spawn(move || handle_connection(pipe, &worker_router, &worker_log, &worker_auth))
         {
             log.error("WAG-IPC-004", format!("创建连接处理线程失败: {spawn_err}"));
         }
@@ -242,11 +309,16 @@ fn accept_loop(
     finished.store(true, Ordering::SeqCst);
 }
 
-fn handle_connection(mut pipe: ServerPipe, router: &CommandRouter, log: &FileLog) {
-    let permissions = client_permissions(pipe.0, log);
+fn handle_connection(
+    mut pipe: ServerPipe,
+    router: &CommandRouter,
+    log: &FileLog,
+    auth: &ConnectionAuth,
+) {
+    let identity = client_identity(pipe.0, log);
     match read_frame::<_, ServiceRequest>(&mut pipe) {
         Ok(request) => {
-            let response = router.dispatch_with_permissions(&request, permissions);
+            let response = authorize_and_dispatch(&request, &identity, router, log, auth);
             if let Err(err) = write_frame(&mut pipe, &response) {
                 log.warn("WAG-IPC-005", format!("写回响应失败: {err}"));
             }
@@ -274,7 +346,123 @@ fn handle_connection(mut pipe: ServerPipe, router: &CommandRouter, log: &FileLog
     }
 }
 
-fn client_permissions(pipe: HANDLE, log: &FileLog) -> ClientPermissions {
+fn authorize_and_dispatch(
+    request: &ServiceRequest,
+    identity: &ClientIdentity,
+    router: &CommandRouter,
+    log: &FileLog,
+    auth: &ConnectionAuth,
+) -> ServiceResponse {
+    let protected_mode = auth.owner_sid.is_some();
+    if protected_mode {
+        let owner_match = auth
+            .owner_sid
+            .as_deref()
+            .zip(identity.sid.as_deref())
+            .map(|(owner, client)| owner.eq_ignore_ascii_case(client))
+            .unwrap_or(false);
+        if !owner_match {
+            return reject_request(
+                request,
+                log,
+                auth,
+                "认证失败：非所有者账户",
+                format!(
+                    "受保护模式拒绝非所有者客户端 SID={:?}（需要 {}）",
+                    identity.sid,
+                    auth.owner_sid.as_deref().unwrap_or("?")
+                ),
+            );
+        }
+        if request.command != AUTH_CHALLENGE {
+            if let Err(message) = verify_request_auth(request, auth) {
+                return reject_request(
+                    request,
+                    log,
+                    auth,
+                    &message,
+                    format!("受保护模式认证失败 command={}: {message}", request.command),
+                );
+            }
+        }
+        let permissions = ClientPermissions {
+            interactive: true,
+            elevated: identity.elevated,
+            owner: true,
+        };
+        router.dispatch_with_permissions(request, permissions)
+    } else {
+        let permissions = ClientPermissions {
+            interactive: true,
+            elevated: identity.elevated,
+            // 提权助手/管理员可调用 OwnerTemporaryWfp 命令。
+            owner: identity.elevated,
+        };
+        router.dispatch_with_permissions(request, permissions)
+    }
+}
+
+fn verify_request_auth(request: &ServiceRequest, auth: &ConnectionAuth) -> Result<(), String> {
+    let shared = auth
+        .shared
+        .as_ref()
+        .ok_or_else(|| "认证失败：受保护模式运行时缺失".to_string())?;
+    let protected = shared
+        .protected
+        .as_ref()
+        .ok_or_else(|| "认证失败：受保护模式运行时缺失".to_string())?;
+    let envelope = request
+        .auth
+        .as_ref()
+        .ok_or_else(|| "认证失败：缺少签名".to_string())?;
+    let nonce_bytes = BASE64
+        .decode(envelope.nonce.as_bytes())
+        .map_err(|_| "认证失败：nonce 不是合法 base64".to_string())?;
+    let signature_bytes = BASE64
+        .decode(envelope.signature.as_bytes())
+        .map_err(|_| "认证失败：签名不是合法 base64".to_string())?;
+    if !shared.nonces.consume(&envelope.nonce) {
+        return Err("认证失败：nonce 无效、已过期或已重放".to_string());
+    }
+    let data = request_signing_bytes(&nonce_bytes, request)
+        .map_err(|e| format!("认证失败：构造签名内容失败: {e}"))?;
+    match protected.verify_bytes(&data, &signature_bytes) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("认证失败：签名无效".to_string()),
+        Err(err) => Err(format!("认证失败：{err}")),
+    }
+}
+
+fn reject_request(
+    request: &ServiceRequest,
+    log: &FileLog,
+    auth: &ConnectionAuth,
+    client_message: &str,
+    log_message: String,
+) -> ServiceResponse {
+    if let Some(runtime) = auth
+        .shared
+        .as_ref()
+        .and_then(|shared| shared.protected.as_ref())
+    {
+        let count = runtime.record_rejection();
+        log.warn(
+            "WAG-AUTH-002",
+            format!("{log_message}（累计拒绝 {count} 次）"),
+        );
+    } else {
+        log.warn("WAG-AUTH-002", log_message);
+    }
+    ServiceResponse::error(request.id, ErrorCode::Unauthorized, client_message)
+}
+
+#[derive(Debug, Default)]
+struct ClientIdentity {
+    sid: Option<String>,
+    elevated: bool,
+}
+
+fn client_identity(pipe: HANDLE, log: &FileLog) -> ClientIdentity {
     let mut pid: u32 = 0;
     // SAFETY: pipe 有效，pid 可写。
     if unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) } == 0 || pid == 0 {
@@ -282,7 +470,7 @@ fn client_permissions(pipe: HANDLE, log: &FileLog) -> ClientPermissions {
             "WAG-AUTH-001",
             "无法获取管道客户端 PID，按普通交互用户降级处理。",
         );
-        return ClientPermissions::interactive_user();
+        return ClientIdentity::default();
     }
     // SAFETY: pid 有效；只请求受限查询权限。
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
@@ -291,7 +479,7 @@ fn client_permissions(pipe: HANDLE, log: &FileLog) -> ClientPermissions {
             "WAG-AUTH-001",
             format!("无法打开客户端进程 {pid}，按普通交互用户降级处理。"),
         );
-        return ClientPermissions::interactive_user();
+        return ClientIdentity::default();
     }
     let mut token: HANDLE = null_mut();
     // SAFETY: process/token 输出有效。
@@ -305,12 +493,13 @@ fn client_permissions(pipe: HANDLE, log: &FileLog) -> ClientPermissions {
             "WAG-AUTH-001",
             format!("无法读取客户端进程 {pid} 令牌，按普通交互用户降级处理。"),
         );
-        return ClientPermissions::interactive_user();
+        return ClientIdentity::default();
     }
+
     let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
     let mut returned: u32 = 0;
     // SAFETY: token 有效，缓冲区大小与类型匹配。
-    let ok = unsafe {
+    let elevated_ok = unsafe {
         GetTokenInformation(
             token,
             TokenElevation,
@@ -319,16 +508,57 @@ fn client_permissions(pipe: HANDLE, log: &FileLog) -> ClientPermissions {
             &mut returned,
         )
     };
+    let elevated = elevated_ok != 0 && elevation.TokenIsElevated != 0;
+
+    // 读取 TokenUser 并转换为字符串 SID。
+    let mut needed: u32 = 0;
+    // SAFETY: 第一次调用查询所需缓冲区长度。
+    let _ = unsafe { GetTokenInformation(token, TokenUser, null_mut(), 0, &mut needed) };
+    let mut sid_string: Option<String> = None;
+    if needed > 0 {
+        let word_size = size_of::<usize>();
+        let words = (needed as usize).div_ceil(word_size);
+        let mut buffer = vec![0usize; words];
+        let byte_len = (words * word_size) as u32;
+        // SAFETY: buffer 长度不小于 needed 且按 usize 对齐。
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                byte_len,
+                &mut needed,
+            )
+        };
+        if ok != 0 {
+            // SAFETY: 系统已写入 TOKEN_USER 结构，buffer 在调用期间存活。
+            let sid = unsafe { (*(buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
+            if !sid.is_null() {
+                let mut text: windows_sys::core::PWSTR = null_mut();
+                // SAFETY: sid 有效，text 由 ConvertSidToStringSidW 分配（LocalAlloc）。
+                let converted = unsafe { ConvertSidToStringSidW(sid, &mut text) };
+                if converted != 0 && !text.is_null() {
+                    let mut len = 0usize;
+                    // SAFETY: text 指向以 NUL 结尾的 UTF-16 字符串。
+                    unsafe {
+                        while *text.add(len) != 0 {
+                            len += 1;
+                        }
+                        let units = std::slice::from_raw_parts(text, len);
+                        sid_string = Some(String::from_utf16_lossy(units));
+                        LocalFree(text as HLOCAL);
+                    }
+                }
+            }
+        }
+    }
     // SAFETY: token 由 OpenProcessToken 返回。
     unsafe {
         CloseHandle(token);
     }
-    let elevated = ok != 0 && elevation.TokenIsElevated != 0;
-    ClientPermissions {
-        interactive: true,
+    ClientIdentity {
+        sid: sid_string,
         elevated,
-        // 提权助手/管理员可调用 OwnerTemporaryWfp 命令（INV 文档后续处理）。
-        owner: elevated,
     }
 }
 

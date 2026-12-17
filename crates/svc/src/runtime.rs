@@ -1,6 +1,8 @@
 use crate::builtin::{
-    AntiScanModule, AuditModule, ConfigIntegrityModule, ControlPlaneModule, DnsModule, LanModule,
-    NewProgramGuardModule, RulesModule, StorageModule, TrafficModule, WfpModule,
+    AntiScanModule, AuditModule, ConfigIntegrityModule, ControlPlaneModule, DnsModule,
+    FirstRequestGuardModule, IdsModule, IncidentModule, LanModule, NetworkBlockModule,
+    NetworkDetectionModule, NewProgramGuardModule, ProcessModule, RulesModule, StorageModule,
+    TrafficModule, WfpModule,
 };
 use crate::module::{HostConfig, ModuleHost, ServiceModule, ServiceShared};
 use crate::router::CommandRouter;
@@ -82,6 +84,7 @@ impl ServiceRuntime {
         let modules: Vec<Arc<dyn ServiceModule>> = vec![
             Arc::new(StorageModule::new()),
             Arc::new(WfpModule::default()),
+            Arc::new(ProcessModule::new()),
             Arc::new(RulesModule::new()),
             Arc::new(AuditModule::new()),
             Arc::new(DnsModule::new()),
@@ -90,6 +93,11 @@ impl ServiceRuntime {
             Arc::new(NewProgramGuardModule::new()),
             Arc::new(AntiScanModule::new()),
             Arc::new(LanModule::new()),
+            Arc::new(NetworkBlockModule::new()),
+            Arc::new(FirstRequestGuardModule::new()),
+            Arc::new(IdsModule::new()),
+            Arc::new(NetworkDetectionModule::new()),
+            Arc::new(IncidentModule::new()),
             Arc::new(ControlPlaneModule::new(pipe_name.to_string(), router)),
         ];
         let host = Arc::new(ModuleHost::new(

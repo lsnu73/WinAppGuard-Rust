@@ -845,6 +845,16 @@ impl DnsService {
         self.inner.record_event(record);
     }
 
+    /// 订阅 DNS 查询事件（供 IDS 与事件链等额外消费者使用）。
+    pub fn add_query_observer<F>(&self, observer: F)
+    where
+        F: Fn(corelib::DnsQueryEvent) + Send + Sync + 'static,
+    {
+        self.inner
+            .monitor
+            .subscribe(move |event| observer(event.clone()));
+    }
+
     pub fn query(&self, request: &DnsQueryRequest) -> DnsQueryResult {
         self.inner.query(request)
     }

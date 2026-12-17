@@ -899,6 +899,19 @@ impl LanService {
         }
     }
 
+    /// 判断某个地址/值是否在信任列表中（大小写不敏感，或分析器学习到的可信来源）。
+    pub fn is_trusted(&self, value: &str) -> bool {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let runtime = self.inner.lock();
+        if trusted_matches(&runtime.trusted, trimmed) {
+            return true;
+        }
+        runtime.analyzer.is_trusted(trimmed)
+    }
+
     /// 更新设置并持久化；`enabled` 变化时启动/停止抓包。
     pub fn configure(&self, request: &LanConfigureRequest) -> LanView {
         let (enabled_changed, enabled_now) = {

@@ -1,0 +1,551 @@
+//! P7 进程服务：进程表、程序画像、进程生命周期事件与 TCP 流轮询。
+
+use crate::module::{ServiceModule, ServiceShared};
+use corelib::{
+    clock, scan_tcp_connections_with_cache, AppPaths, FileLog, ProcessPathCache, TcpState,
+};
+use ids::FlowObservation;
+use incidents::{ProcessIdentity, TelemetryEvent};
+use processmon::{ProcessEvent, ProcessMonitor, ProcessTable, ProgramProfileStore};
+use rules::paths_equal;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+const PROFILE_SAVE_INTERVAL_SECS: u64 = 10;
+const FLOW_POLL_INTERVAL_SECS: u64 = 2;
+const MAX_SEEN_FLOWS: usize = 8192;
+const SLEEP_CHUNK: Duration = Duration::from_millis(100);
+
+/// 进程服务：持有进程表、画像存储、进程观察器与流轮询线程。
+pub struct ProcessService {
+    log: FileLog,
+    profile_path: std::path::PathBuf,
+    table: Arc<Mutex<ProcessTable>>,
+    profiles: Arc<Mutex<ProgramProfileStore>>,
+    monitor: Mutex<Option<ProcessMonitor>>,
+    stop: Arc<AtomicBool>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+    shared: OnceLock<Weak<ServiceShared>>,
+    started: AtomicBool,
+}
+
+impl ProcessService {
+    pub fn new(paths: &AppPaths, log: FileLog) -> Self {
+        let profile_path = paths.service_data_dir().join("program-profiles.json");
+        let profiles = ProgramProfileStore::load(&profile_path);
+        let mut table = ProcessTable::new();
+        let _ = table.refresh(clock::now_unix_ms());
+        Self {
+            log,
+            profile_path,
+            table: Arc::new(Mutex::new(table)),
+            profiles: Arc::new(Mutex::new(profiles)),
+            monitor: Mutex::new(None),
+            stop: Arc::new(AtomicBool::new(false)),
+            threads: Mutex::new(Vec::new()),
+            shared: OnceLock::new(),
+            started: AtomicBool::new(false),
+        }
+    }
+
+    pub fn profile_path(&self) -> &std::path::Path {
+        &self.profile_path
+    }
+
+    fn lock_profiles(&self) -> std::sync::MutexGuard<'_, ProgramProfileStore> {
+        self.profiles.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn parent_path(&self, pid: u32) -> Option<String> {
+        let table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+        table.get(pid).and_then(|info| info.path.clone())
+    }
+
+    /// 启动进程观察、进程表刷新、画像保存与 TCP 流轮询。
+    pub fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
+        if self.started.swap(true, Ordering::SeqCst) {
+            return Ok("进程服务已在运行".to_string());
+        }
+        let _ = shared.paths.ensure_service_dirs();
+        self.stop.store(false, Ordering::SeqCst);
+        let _ = self.shared.set(Arc::downgrade(shared));
+
+        {
+            let mut profiles = self.lock_profiles();
+            if let Err(err) = profiles.reload() {
+                self.log.warn(
+                    "WAG-PROC-901",
+                    format!("加载程序画像失败（使用空画像继续）: {err}"),
+                );
+            }
+        }
+        // 先 seed 本地进程表，随后启动监控。
+        {
+            let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = table.refresh(clock::now_unix_ms());
+        }
+
+        let weak_shared = Arc::downgrade(shared);
+        let profiles = self.profiles.clone();
+        let mut monitor = ProcessMonitor::new(Duration::from_secs(1));
+        monitor
+            .start(move |event| {
+                let Some(shared) = weak_shared.upgrade() else {
+                    return;
+                };
+                match event {
+                    ProcessEvent::Start {
+                        observed_unix_ms,
+                        pid,
+                        parent_pid,
+                        parent_start_unix_ms,
+                        process_start_unix_ms,
+                        name,
+                        path,
+                        command_line,
+                        lolbin_rule,
+                        is_seeded,
+                    } => {
+                        let parent_path = if parent_pid > 0 {
+                            shared.process.parent_path(parent_pid)
+                        } else {
+                            None
+                        };
+                        {
+                            let mut store = profiles.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(process_path) = path.as_deref() {
+                                store.observe_process(process_path, &name, observed_unix_ms);
+                                if let Some(parent) = parent_path.as_deref() {
+                                    store.observe_child(parent, &name, observed_unix_ms);
+                                }
+                            }
+                        }
+                        let image_path = path.unwrap_or_default();
+                        if !image_path.trim().is_empty() {
+                            shared.incidents.publish(TelemetryEvent::ProcessStart {
+                                observed_unix_ms,
+                                source_time_unix_ms: None,
+                                source: "processmon".to_string(),
+                                identity: ProcessIdentity {
+                                    pid,
+                                    start_unix_ms: process_start_unix_ms,
+                                },
+                                parent: parent_start_unix_ms.map(|start_unix_ms| ProcessIdentity {
+                                    pid: parent_pid,
+                                    start_unix_ms,
+                                }),
+                                parent_pid,
+                                image_path,
+                                command_line,
+                                lolbin_rule,
+                                is_seeded,
+                            });
+                        }
+                    }
+                    ProcessEvent::Stop {
+                        observed_unix_ms,
+                        pid,
+                        process_start_unix_ms,
+                        stop_unix_ms,
+                    } => {
+                        shared.incidents.publish(TelemetryEvent::ProcessStop {
+                            observed_unix_ms,
+                            source: "processmon".to_string(),
+                            identity: ProcessIdentity {
+                                pid,
+                                start_unix_ms: process_start_unix_ms,
+                            },
+                            stop_unix_ms,
+                        });
+                    }
+                }
+            })
+            .map_err(|err| format!("启动进程监控失败: {err}"))?;
+        *self.monitor.lock().unwrap_or_else(|e| e.into_inner()) = Some(monitor);
+
+        let mut handles = Vec::new();
+        // 维护线程：每秒刷新进程表，周期保存程序画像。
+        {
+            let stop = self.stop.clone();
+            let table = self.table.clone();
+            let profiles = self.profiles.clone();
+            let log = self.log.clone();
+            let handle = thread::Builder::new()
+                .name("wag-process-maint".to_string())
+                .spawn(move || {
+                    let mut last_save = std::time::Instant::now();
+                    while !stop.load(Ordering::SeqCst) {
+                        if !sleep_interruptible(&stop, Duration::from_secs(1)) {
+                            break;
+                        }
+                        {
+                            let mut table = table.lock().unwrap_or_else(|e| e.into_inner());
+                            let _ = table.refresh(clock::now_unix_ms());
+                        }
+                        if last_save.elapsed() >= Duration::from_secs(PROFILE_SAVE_INTERVAL_SECS) {
+                            let result = {
+                                let store = profiles.lock().unwrap_or_else(|e| e.into_inner());
+                                store.save()
+                            };
+                            if let Err(err) = result {
+                                log.warn("WAG-PROC-902", format!("保存程序画像失败: {err}"));
+                            }
+                            last_save = std::time::Instant::now();
+                        }
+                    }
+                })
+                .map_err(|err| format!("创建进程维护线程失败: {err}"))?;
+            handles.push(handle);
+        }
+        // TCP 流轮询线程：发现新连接后送入 IDS 与事件链。
+        {
+            let stop = self.stop.clone();
+            let weak_shared = Arc::downgrade(shared);
+            let profiles = self.profiles.clone();
+            let log = self.log.clone();
+            let handle = thread::Builder::new()
+                .name("wag-process-flow".to_string())
+                .spawn(move || {
+                    flow_poll_loop(stop, weak_shared, profiles, log);
+                })
+                .map_err(|err| format!("创建进程流轮询线程失败: {err}"))?;
+            handles.push(handle);
+        }
+        *self.threads.lock().unwrap_or_else(|e| e.into_inner()) = handles;
+        Ok("进程观察与画像已就绪".to_string())
+    }
+
+    /// 停止进程观察、轮询线程并保存程序画像。可重复调用。
+    pub fn stop(&self) {
+        if !self.started.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(mut monitor) = self
+            .monitor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            monitor.stop();
+        }
+        let handles = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
+        for handle in handles {
+            let _ = handle.join();
+        }
+        let result = {
+            let store = self.lock_profiles();
+            store.save()
+        };
+        if let Err(err) = result {
+            self.log
+                .warn("WAG-PROC-902", format!("保存程序画像失败: {err}"));
+        }
+    }
+
+    /// 查询一批 PID 的完整进程路径；`pids` 为空时返回当前进程表中的全部路径。
+    pub fn query_process_paths(&self, pids: &[u32]) -> HashMap<u32, String> {
+        let table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+        let targets: Vec<u32> = if pids.is_empty() {
+            table.list().iter().map(|info| info.pid).collect()
+        } else {
+            pids.to_vec()
+        };
+        let mut result = processmon::query_process_paths(&targets);
+        // 对无法打开的 PID 用进程表缓存兜底。
+        for pid in targets {
+            if result.contains_key(&pid) {
+                continue;
+            }
+            if let Some(info) = table.get(pid) {
+                if let Some(path) = &info.path {
+                    result.insert(pid, path.clone());
+                }
+            }
+        }
+        result
+    }
+
+    /// 在进程表中按完整路径查找 PID（大小写不敏感），供首次请求提示使用。
+    pub fn find_pid_by_path(&self, path: &str) -> Option<u32> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+        table
+            .list()
+            .into_iter()
+            .filter_map(|info| info.path.map(|p| (info.pid, p)))
+            .find(|(_, candidate)| paths_equal(candidate, trimmed))
+            .map(|(pid, _)| pid)
+    }
+
+    /// 返回当前进程表快照（测试/诊断用）。
+    pub fn table_snapshot(&self) -> Vec<processmon::ProcessInfo> {
+        self.table.lock().unwrap_or_else(|e| e.into_inner()).list()
+    }
+
+    /// 返回进程表中某 PID 的启动时间（未找到返回 None）。
+    pub fn table_start_for_pid(&self, pid: u32) -> Option<i64> {
+        if pid == 0 {
+            return None;
+        }
+        let table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+        table.get(pid).map(|info| info.start_unix_ms)
+    }
+
+    /// 当前程序画像数量（测试/诊断用）。
+    pub fn profile_count(&self) -> usize {
+        self.lock_profiles().len()
+    }
+}
+
+fn sleep_interruptible(stop: &AtomicBool, total: Duration) -> bool {
+    let deadline = std::time::Instant::now() + total;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        thread::sleep((deadline - now).min(SLEEP_CHUNK));
+    }
+}
+
+fn flow_poll_loop(
+    stop: Arc<AtomicBool>,
+    weak_shared: Weak<ServiceShared>,
+    profiles: Arc<Mutex<ProgramProfileStore>>,
+    log: FileLog,
+) {
+    let mut cache = ProcessPathCache::new();
+    let mut seen: HashMap<String, i64> = HashMap::new();
+    let mut last_error_log: Option<std::time::Instant> = None;
+    while !stop.load(Ordering::SeqCst) {
+        if !sleep_interruptible(&stop, Duration::from_secs(FLOW_POLL_INTERVAL_SECS)) {
+            break;
+        }
+        let now = clock::now_unix_ms();
+        let connections = match scan_tcp_connections_with_cache(&mut cache) {
+            Ok(list) => list,
+            Err(err) => {
+                let should_log = last_error_log
+                    .map(|last| last.elapsed() >= Duration::from_secs(60))
+                    .unwrap_or(true);
+                if should_log {
+                    log.warn("WAG-PROC-FLOW", format!("扫描 TCP 连接失败: {err}"));
+                    last_error_log = Some(std::time::Instant::now());
+                }
+                continue;
+            }
+        };
+        let mut current_keys: HashSet<String> = HashSet::new();
+        for conn in &connections {
+            if conn.pid == 0 {
+                continue;
+            }
+            if matches!(conn.state, TcpState::Listen) {
+                continue;
+            }
+            let remote_ip = conn.remote.ip();
+            if remote_ip.is_unspecified() || remote_ip.is_loopback() {
+                continue;
+            }
+            let remote_port = conn.remote.port();
+            let local_port = conn.local.port();
+            if remote_port == 0 || local_port == 0 {
+                continue;
+            }
+            let key = format!(
+                "{}|{}|{}|{}|TCP",
+                conn.pid, remote_ip, remote_port, local_port
+            );
+            current_keys.insert(key.clone());
+            if seen.insert(key.clone(), now).is_some() {
+                continue;
+            }
+            let Some(shared) = weak_shared.upgrade() else {
+                return;
+            };
+            let process_name = conn.process.process_name.clone();
+            let process_path = if conn.process.path.trim().is_empty() {
+                None
+            } else {
+                Some(conn.process.path.clone())
+            };
+            let outbound = true;
+            let tcp_connect = matches!(
+                conn.state,
+                TcpState::SynSent | TcpState::SynReceived | TcpState::Established
+            );
+            shared.ids.observe_flow(FlowObservation {
+                pid: conn.pid,
+                process_name: process_name.clone(),
+                process_path: process_path.clone(),
+                remote_ip: remote_ip.to_string(),
+                remote_port,
+                local_ip: conn.local.ip().to_string(),
+                local_port,
+                protocol: "TCP".to_string(),
+                outbound,
+                bytes: 0,
+                tcp_connect,
+                timestamp_ms: now,
+            });
+            if let Some(path) = process_path.as_deref() {
+                let mut store = profiles.lock().unwrap_or_else(|e| e.into_inner());
+                store.observe_network(path, now, Some(remote_port), None);
+            }
+            let identity = {
+                let table = shared
+                    .process
+                    .table
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                table
+                    .get(conn.pid)
+                    .map(|info| ProcessIdentity {
+                        pid: conn.pid,
+                        start_unix_ms: info.start_unix_ms,
+                    })
+                    .unwrap_or(ProcessIdentity {
+                        pid: conn.pid,
+                        start_unix_ms: 0,
+                    })
+            };
+            shared.incidents.publish(TelemetryEvent::Flow {
+                observed_unix_ms: now,
+                source_time_unix_ms: None,
+                source: "flowpoller".to_string(),
+                identity,
+                process_name,
+                process_path,
+                remote: remote_ip.to_string(),
+                remote_port: u32::from(remote_port),
+                protocol: "TCP".to_string(),
+                outbound,
+            });
+        }
+        // 有界清理：移除已消失连接；极端情况下清空重新计数。
+        seen.retain(|key, _| current_keys.contains(key));
+        if seen.len() > MAX_SEEN_FLOWS {
+            seen.clear();
+        }
+    }
+}
+
+/// 进程服务模块（order 15，不可重启）。
+pub struct ProcessModule {
+    service: Mutex<Option<Arc<ProcessService>>>,
+}
+
+impl ProcessModule {
+    pub fn new() -> Self {
+        Self {
+            service: Mutex::new(None),
+        }
+    }
+}
+
+impl Default for ProcessModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServiceModule for ProcessModule {
+    fn name(&self) -> &'static str {
+        "process"
+    }
+
+    fn order(&self) -> u32 {
+        15
+    }
+
+    fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
+        *self.service.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared.process.clone());
+        shared.process.start(shared)
+    }
+
+    fn stop(&self) {
+        let service = self
+            .service
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(service) = service {
+            service.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_paths(tag: &str) -> (std::path::PathBuf, AppPaths, FileLog) {
+        static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "wag-process-svc-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let paths = AppPaths::with_roots(base.join("svc"), base.join("local"));
+        let log = FileLog::new("test", paths.service_logs_dir(), 1);
+        (base, paths, log)
+    }
+
+    #[test]
+    fn profile_save_and_reload_roundtrip() {
+        let (base, paths, log) = temp_paths("profile");
+        let service = ProcessService::new(&paths, log.clone());
+        {
+            let mut store = service.lock_profiles();
+            store.observe_process(r"C:\Apps\Demo.exe", "Demo.exe", 1000);
+            store.save().unwrap();
+        }
+        let reloaded = ProcessService::new(&paths, log);
+        assert!(reloaded.profile_count() >= 1);
+        let store = reloaded.lock_profiles();
+        assert!(store.get(r"C:\Apps\Demo.exe").is_some());
+        drop(store);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn query_process_paths_returns_current_process() {
+        let (base, paths, log) = temp_paths("query");
+        let service = ProcessService::new(&paths, log);
+        let pid = std::process::id();
+        let map = service.query_process_paths(&[pid]);
+        assert!(map.contains_key(&pid), "应能查询到当前进程路径: {map:?}");
+        let all = service.query_process_paths(&[]);
+        assert!(!all.is_empty());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn module_start_stop_is_idempotent_and_non_admin_safe() {
+        let (base, paths, log) = temp_paths("module");
+        let shared = ServiceShared::new(paths, log);
+        let module = ProcessModule::new();
+        let detail = module.start(&shared).expect("process start");
+        assert!(!detail.is_empty());
+        // 重复 start 幂等
+        let detail_again = module.start(&shared).expect("process start again");
+        assert!(!detail_again.is_empty());
+        std::thread::sleep(Duration::from_millis(120));
+        module.stop();
+        module.stop();
+        // 重启后再停止
+        let _ = module.start(&shared).expect("restart");
+        module.stop();
+        let _ = std::fs::remove_dir_all(base);
+    }
+}

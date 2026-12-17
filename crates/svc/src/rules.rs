@@ -3,14 +3,16 @@ use contracts::{
 };
 use corelib::{clock, AppPaths, FileLog, JsonStateFile};
 use rules::{
-    plan_strict_permitted, Rule, RuleAction, RuleBook, RuleError, RuleExpiry, RuleKind,
-    RuleProtocol, RuleScope,
+    paths_equal, plan_strict_permitted, Rule, RuleAction, RuleBook, RuleError, RuleExpiry,
+    RuleKind, RuleProtocol, RuleScope,
 };
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use wfp::{
-    program_filter_key, FilterAction, StrictSession, WfpEngine, OUTBOUND_LAYERS, WEIGHT_ALLOW,
-    WEIGHT_BLOCK,
+    display_name, filter_description, program_filter_key, program_target_filter_key,
+    validate_program_path, FilterAction, FilterSpec, StrictSession, WfpEngine, WfpError,
+    OUTBOUND_LAYERS, WEIGHT_ALLOW, WEIGHT_ALLOW_TARGET, WEIGHT_BLOCK,
 };
 
 const RULES_SCHEMA: u32 = 1;
@@ -79,30 +81,100 @@ impl WfpBackend {
 impl FirewallBackend for WfpBackend {
     fn apply_rule(&self, rule: &Rule) -> Result<(), String> {
         let engine = Self::open_static()?;
+        let protocol = rule.scope.protocol.ip_protocol();
+        let port_range = if rule.scope.has_port() {
+            Some((rule.scope.port_from, rule.scope.port_to))
+        } else {
+            None
+        };
         match rule.kind {
             RuleKind::Program => {
-                let (action, weight) = match rule.action {
-                    RuleAction::Block => (FilterAction::Block, WEIGHT_BLOCK),
-                    RuleAction::Allow => (FilterAction::Permit, WEIGHT_ALLOW),
-                };
-                let protocol = rule.scope.protocol.ip_protocol();
-                let port_range = if rule.scope.has_port() {
-                    Some((rule.scope.port_from, rule.scope.port_to))
+                if let Some(ip) = rule.remote_ip.as_deref() {
+                    match rule.action {
+                        RuleAction::Block => {
+                            engine
+                                .add_program_target_filter_scoped(
+                                    "RuleBlock",
+                                    &rule.value,
+                                    ip,
+                                    FilterAction::Block,
+                                    WEIGHT_BLOCK,
+                                    true,
+                                    &rule.name,
+                                    protocol,
+                                    port_range,
+                                )
+                                .map_err(|e| e.to_string())?;
+                        }
+                        RuleAction::Allow => {
+                            // 仅允许该目标：先对该程序写两层“其余全阻止”，再写目标放行。
+                            let full_path = validate_program_path(&rule.value, false)
+                                .map_err(|e| e.to_string())?;
+                            for layer in OUTBOUND_LAYERS {
+                                let key = program_target_filter_key(
+                                    "RuleAllowOnlyBlock",
+                                    &full_path,
+                                    ip,
+                                    &layer,
+                                );
+                                let spec = FilterSpec::new(
+                                    key,
+                                    display_name("RuleAllowOnlyBlock"),
+                                    layer,
+                                    FilterAction::Block,
+                                    WEIGHT_BLOCK,
+                                )
+                                .with_description(filter_description(
+                                    "RuleAllowOnlyBlock",
+                                    &format!("{}|{}", rule.name, ip),
+                                ))
+                                .with_app_path(&full_path)
+                                .with_persistent(true);
+                                engine.add_filter(&spec).map_err(|e| e.to_string())?;
+                            }
+                            if let Err(err) = engine.add_program_target_filter_scoped(
+                                "RuleAllowTarget",
+                                &full_path,
+                                ip,
+                                FilterAction::Permit,
+                                WEIGHT_ALLOW_TARGET,
+                                true,
+                                &rule.name,
+                                protocol,
+                                port_range,
+                            ) {
+                                // 目标放行失败时尽力清理刚写入的内部阻止过滤器。
+                                for layer in OUTBOUND_LAYERS {
+                                    let key = program_target_filter_key(
+                                        "RuleAllowOnlyBlock",
+                                        &full_path,
+                                        ip,
+                                        &layer,
+                                    );
+                                    let _ = engine.delete_filter_by_key(&key);
+                                }
+                                return Err(err.to_string());
+                            }
+                        }
+                    }
                 } else {
-                    None
-                };
-                engine
-                    .add_program_filter_scoped(
-                        Self::program_feature(rule.action),
-                        &rule.value,
-                        action,
-                        weight,
-                        true,
-                        &rule.name,
-                        protocol,
-                        port_range,
-                    )
-                    .map_err(|e| e.to_string())?;
+                    let (action, weight) = match rule.action {
+                        RuleAction::Block => (FilterAction::Block, WEIGHT_BLOCK),
+                        RuleAction::Allow => (FilterAction::Permit, WEIGHT_ALLOW),
+                    };
+                    engine
+                        .add_program_filter_scoped(
+                            Self::program_feature(rule.action),
+                            &rule.value,
+                            action,
+                            weight,
+                            true,
+                            &rule.name,
+                            protocol,
+                            port_range,
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
             }
             RuleKind::Ip => {
                 let ip: IpAddr = rule
@@ -121,12 +193,38 @@ impl FirewallBackend for WfpBackend {
         let engine = WfpEngine::open(false).map_err(|e| e.to_string())?;
         match rule.kind {
             RuleKind::Program => {
-                let feature = Self::program_feature(rule.action);
-                for layer in OUTBOUND_LAYERS {
-                    let key = program_filter_key(feature, &rule.value, &layer);
-                    engine
-                        .delete_filter_by_key(&key)
-                        .map_err(|e| e.to_string())?;
+                if let Some(ip) = rule.remote_ip.as_deref() {
+                    match rule.action {
+                        RuleAction::Block => {
+                            engine
+                                .delete_program_target_filter("RuleBlock", &rule.value, ip)
+                                .map_err(|e| e.to_string())?;
+                        }
+                        RuleAction::Allow => {
+                            for layer in OUTBOUND_LAYERS {
+                                let key = program_target_filter_key(
+                                    "RuleAllowOnlyBlock",
+                                    &rule.value,
+                                    ip,
+                                    &layer,
+                                );
+                                engine
+                                    .delete_filter_by_key(&key)
+                                    .map_err(|e| e.to_string())?;
+                            }
+                            engine
+                                .delete_program_target_filter("RuleAllowTarget", &rule.value, ip)
+                                .map_err(|e| e.to_string())?;
+                        }
+                    }
+                } else {
+                    let feature = Self::program_feature(rule.action);
+                    for layer in OUTBOUND_LAYERS {
+                        let key = program_filter_key(feature, &rule.value, &layer);
+                        engine
+                            .delete_filter_by_key(&key)
+                            .map_err(|e| e.to_string())?;
+                    }
                 }
             }
             RuleKind::Ip => {
@@ -475,6 +573,224 @@ impl RuleManager {
             skipped: 0,
             failed: 0,
             message: None,
+        })
+    }
+
+    pub fn add_program_target(
+        &self,
+        path: &str,
+        action: RuleAction,
+        remote_ip: &str,
+        expiry: RuleExpiry,
+        scope: RuleScope,
+        group: &str,
+    ) -> Result<RuleWriteResult, RuleError> {
+        if path.trim().is_empty() {
+            return Err(RuleError::Invalid("没有提供程序路径。".to_string()));
+        }
+        let mut core = self.lock();
+        let mut working = core.book.clone();
+        let rule = working.add_program_target(path, action, remote_ip, expiry, scope, group)?;
+        self.backend.apply_rule(&rule).map_err(RuleError::Backend)?;
+        self.commit(&mut core, working)?;
+        if action == RuleAction::Allow {
+            self.refresh_strict_locked(&mut core);
+        }
+        self.log.info(
+            "WAG-RULE-001",
+            format!(
+                "目标规则已添加: {} ({} -> {})",
+                rule.value,
+                rule.name,
+                rule.remote_ip.as_deref().unwrap_or("*")
+            ),
+        );
+        Ok(RuleWriteResult {
+            affected: 1,
+            skipped: 0,
+            failed: 0,
+            message: None,
+        })
+    }
+
+    /// 首次联网拦截询问的用户决策：清理该程序全部现有程序规则后写入新决策。
+    ///
+    /// 支持 `allow` / `block` / `allow_target` / `block_target`：
+    /// - `allow`：允许该程序全部出站；
+    /// - `block`：阻止该程序全部出站；
+    /// - `allow_target`：仅允许该程序访问目标 IP（其余阻止）；
+    /// - `block_target`：允许该程序其余出站，仅阻止目标 IP。
+    pub fn apply_first_request_decision(
+        &self,
+        path: &str,
+        action: &str,
+        target_ip: Option<&str>,
+    ) -> Result<RuleWriteResult, RuleError> {
+        let action_norm = action.trim().to_ascii_lowercase();
+        let for_blocking = matches!(action_norm.as_str(), "block" | "block_target");
+        let is_target = matches!(action_norm.as_str(), "allow_target" | "block_target");
+        if !matches!(
+            action_norm.as_str(),
+            "allow" | "block" | "allow_target" | "block_target"
+        ) {
+            return Err(RuleError::Invalid(format!(
+                "不支持的首请求决策动作: {action}"
+            )));
+        }
+        if path.trim().is_empty() {
+            return Err(RuleError::Invalid("没有提供程序路径。".to_string()));
+        }
+        let normalized = validate_program_path(path, for_blocking).map_err(|err| match err {
+            WfpError::ProtectedProcess(msg) => RuleError::Protected(msg),
+            other => RuleError::Invalid(other.to_string()),
+        })?;
+        let target = if is_target {
+            let ip = target_ip
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    RuleError::Invalid(format!("动作 {action_norm} 需要提供目标 IP。"))
+                })?;
+            Some(ip.to_string())
+        } else {
+            None
+        };
+
+        let mut core = self.lock();
+        let removed: Vec<Rule> = core
+            .book
+            .list()
+            .iter()
+            .filter(|rule| rule.kind == RuleKind::Program && paths_equal(&rule.value, &normalized))
+            .cloned()
+            .collect();
+        let removed_count = removed.len();
+
+        let mut working = core.book.clone();
+        for rule in &removed {
+            let _ = working.delete_by_name(&rule.name);
+        }
+
+        let mut added: Vec<Rule> = Vec::new();
+        match action_norm.as_str() {
+            "allow" => {
+                added.push(working.add_program(
+                    &normalized,
+                    RuleAction::Allow,
+                    RuleExpiry::Never,
+                    RuleScope::ANY,
+                    "",
+                )?);
+            }
+            "block" => {
+                added.push(working.add_program(
+                    &normalized,
+                    RuleAction::Block,
+                    RuleExpiry::Never,
+                    RuleScope::ANY,
+                    "",
+                )?);
+            }
+            "allow_target" => {
+                added.push(working.add_program_target(
+                    &normalized,
+                    RuleAction::Allow,
+                    target.as_deref().unwrap_or(""),
+                    RuleExpiry::Never,
+                    RuleScope::ANY,
+                    "",
+                )?);
+            }
+            "block_target" => {
+                added.push(working.add_program(
+                    &normalized,
+                    RuleAction::Allow,
+                    RuleExpiry::Never,
+                    RuleScope::ANY,
+                    "",
+                )?);
+                added.push(working.add_program_target(
+                    &normalized,
+                    RuleAction::Block,
+                    target.as_deref().unwrap_or(""),
+                    RuleExpiry::Never,
+                    RuleScope::ANY,
+                    "",
+                )?);
+            }
+            _ => unreachable!(),
+        }
+
+        // 同名的旧规则会被新规则 upsert 覆盖：按相同后端 key 覆盖写入即可，无需再删除。
+        let added_names: HashSet<String> = added
+            .iter()
+            .map(|rule| rule.name.to_ascii_lowercase())
+            .collect();
+        let to_remove: Vec<Rule> = removed
+            .iter()
+            .filter(|rule| !added_names.contains(&rule.name.to_ascii_lowercase()))
+            .cloned()
+            .collect();
+
+        // 先应用新规则（upsert 幂等），再删除不再需要的旧规则；失败时尽力回滚。
+        let mut applied_new: Vec<&Rule> = Vec::new();
+        for rule in &added {
+            if let Err(err) = self.backend.apply_rule(rule) {
+                for done in applied_new.iter().rev() {
+                    let _ = self.backend.remove_rule(done);
+                }
+                // 若覆盖了同名旧规则，尽力恢复旧过滤器。
+                for old in &removed {
+                    if added_names.contains(&old.name.to_ascii_lowercase()) {
+                        let _ = self.backend.apply_rule(old);
+                    }
+                }
+                return Err(RuleError::Backend(err));
+            }
+            applied_new.push(rule);
+        }
+        let mut removed_done: Vec<&Rule> = Vec::new();
+        for rule in &to_remove {
+            if let Err(err) = self.backend.remove_rule(rule) {
+                for done in removed_done.iter().rev() {
+                    let _ = self.backend.apply_rule(done);
+                }
+                for done in applied_new.iter().rev() {
+                    let _ = self.backend.remove_rule(done);
+                }
+                for old in &removed {
+                    if added_names.contains(&old.name.to_ascii_lowercase()) {
+                        let _ = self.backend.apply_rule(old);
+                    }
+                }
+                return Err(RuleError::Backend(err));
+            }
+            removed_done.push(rule);
+        }
+
+        self.commit(&mut core, working)?;
+        let allow_changed = added.iter().any(|rule| rule.action == RuleAction::Allow)
+            || removed.iter().any(|rule| rule.action == RuleAction::Allow);
+        if allow_changed {
+            self.refresh_strict_locked(&mut core);
+        }
+        self.log.info(
+            "WAG-RULE-011",
+            format!(
+                "首次请求决策 {action_norm}: {normalized}（新增 {}，清理 {}）",
+                added.len(),
+                removed_count
+            ),
+        );
+        Ok(RuleWriteResult {
+            affected: added.len() + removed_count,
+            skipped: 0,
+            failed: 0,
+            message: Some(format!(
+                "首次请求决策已应用：{action_norm}（新增 {} 条，清理 {} 条）",
+                added.len(),
+                removed_count
+            )),
         })
     }
 
@@ -1291,6 +1607,214 @@ mod tests {
         assert_eq!(parse_protocol_token("any"), None);
         assert!(parse_scope(Some("tcp-443-443")).is_ok());
         assert!(parse_scope(Some("bad")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn add_program_target_rule_and_errors() {
+        let (base, paths, log) = temp_paths("target");
+        let backend = MemoryBackend::new();
+        let manager = RuleManager::new(&paths, log, Arc::new(backend.clone()));
+        let (dir, exe) = temp_exe("target", "Target.exe");
+
+        let result = manager
+            .add_program_target(
+                &exe,
+                RuleAction::Block,
+                "198.51.100.20",
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "net",
+            )
+            .unwrap();
+        assert_eq!(result.affected, 1);
+        let rules = manager.list().rules;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].remote_ip.as_deref(), Some("198.51.100.20"));
+        assert_eq!(rules[0].action, "block");
+        assert!(backend.state().applied[0].contains("_to_198.51.100.20"));
+
+        // 仅允许目标
+        let allow = manager
+            .add_program_target(
+                &exe,
+                RuleAction::Allow,
+                "198.51.100.21",
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+        assert_eq!(allow.affected, 1);
+        assert!(manager
+            .list()
+            .rules
+            .iter()
+            .any(|r| r.action == "allow" && r.remote_ip.as_deref() == Some("198.51.100.21")));
+
+        // 非法目标 IP、回环地址、空路径
+        assert!(matches!(
+            manager.add_program_target(
+                &exe,
+                RuleAction::Block,
+                "not-an-ip",
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            ),
+            Err(RuleError::Invalid(_))
+        ));
+        assert!(manager
+            .add_program_target(
+                &exe,
+                RuleAction::Block,
+                "127.0.0.1",
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .is_err());
+        assert!(matches!(
+            manager.add_program_target(
+                "",
+                RuleAction::Block,
+                "198.51.100.20",
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            ),
+            Err(RuleError::Invalid(_))
+        ));
+
+        // 删除带 remote_ip 规则也走 remove_rule
+        let rule_name = manager
+            .list()
+            .rules
+            .iter()
+            .find(|r| r.remote_ip.as_deref() == Some("198.51.100.20"))
+            .unwrap()
+            .name
+            .clone();
+        manager.delete_rule(&rule_name).unwrap();
+        assert!(!manager
+            .list()
+            .rules
+            .iter()
+            .any(|r| r.remote_ip.as_deref() == Some("198.51.100.20")));
+        assert!(!backend.state().removed.is_empty());
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn first_request_decisions_replace_existing_program_rules() {
+        let (base, paths, log) = temp_paths("firstreq");
+        let backend = MemoryBackend::new();
+        let manager = RuleManager::new(&paths, log, Arc::new(backend.clone()));
+        let (dir, exe) = temp_exe("firstreq", "Fresh.exe");
+
+        // 初始给程序一条 Block 规则，决策 allow 应清理旧规则
+        manager
+            .add_program(
+                &exe,
+                RuleAction::Block,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+        assert_eq!(manager.list().rules.len(), 1);
+
+        let result = manager
+            .apply_first_request_decision(&exe, "allow", None)
+            .unwrap();
+        assert_eq!(result.affected, 2, "1 cleaned + 1 added");
+        assert!(result.message.is_some());
+        let rules = manager.list().rules;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].action, "allow");
+        assert!(rules[0].remote_ip.is_none());
+
+        // 切换到 block_target：清理旧 allow，新增 allow + target block
+        manager
+            .apply_first_request_decision(&exe, "block_target", Some("203.0.113.5"))
+            .unwrap();
+        let rules: Vec<_> = manager
+            .list()
+            .rules
+            .into_iter()
+            .filter(|r| r.value.eq_ignore_ascii_case(&exe))
+            .collect();
+        assert_eq!(rules.len(), 2);
+        assert!(rules
+            .iter()
+            .any(|r| r.action == "allow" && r.remote_ip.is_none()));
+        assert!(rules
+            .iter()
+            .any(|r| { r.action == "block" && r.remote_ip.as_deref() == Some("203.0.113.5") }));
+
+        // 再切换到 allow_target：清理旧两条，仅保留目标 allow
+        manager
+            .apply_first_request_decision(&exe, "allow_target", Some("203.0.113.6"))
+            .unwrap();
+        let rules = manager.list().rules;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].action, "allow");
+        assert_eq!(rules[0].remote_ip.as_deref(), Some("203.0.113.6"));
+
+        // 再切换到 block：仅保留 block
+        manager
+            .apply_first_request_decision(&exe, "block", None)
+            .unwrap();
+        let rules = manager.list().rules;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].action, "block");
+        assert!(rules[0].remote_ip.is_none());
+
+        // 非法动作 / 缺少目标 / 受保护程序
+        assert!(matches!(
+            manager.apply_first_request_decision(&exe, "whatever", None),
+            Err(RuleError::Invalid(_))
+        ));
+        assert!(matches!(
+            manager.apply_first_request_decision(&exe, "allow_target", None),
+            Err(RuleError::Invalid(_))
+        ));
+        assert!(matches!(
+            manager.apply_first_request_decision(&exe, "block_target", Some("  ")),
+            Err(RuleError::Invalid(_))
+        ));
+        let protected_dir = std::env::temp_dir().join(format!(
+            "wag-rules-protected-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&protected_dir).unwrap();
+        let lsass = protected_dir.join("lsass.exe");
+        std::fs::write(&lsass, b"MZ").unwrap();
+        let err = manager
+            .apply_first_request_decision(&lsass.to_string_lossy(), "block", None)
+            .unwrap_err();
+        assert!(matches!(err, RuleError::Protected(_)), "{err}");
+        // 状态未被破坏（仍是 block 规则）
+        assert_eq!(manager.list().rules.len(), 1);
+        assert_eq!(manager.list().rules[0].action, "block");
+
+        // backend 失败时返回 Backend 错误且旧规则保持
+        backend.set_fail_apply(true);
+        let err = manager
+            .apply_first_request_decision(&exe, "allow", None)
+            .unwrap_err();
+        assert!(matches!(err, RuleError::Backend(_)), "{err}");
+        assert_eq!(manager.list().rules.len(), 1);
+        assert_eq!(manager.list().rules[0].action, "block");
+
+        let _ = std::fs::remove_dir_all(protected_dir);
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(base);
     }

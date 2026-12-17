@@ -1,33 +1,48 @@
 use crate::module::ServiceShared;
 use crate::rules::{parse_action, parse_expiry, parse_scope, RuleManager};
 use contracts::commands::{
-    AUDIT_CLEAR, AUDIT_CONFIGURE, AUTH_CHALLENGE, BLOCK_IPV6, BLOCK_LAN_DHCP, CLEAR_ANTISCAN,
-    CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, CLEAR_DNS_SECURITY, CLEAR_IPV6_SECURITY, CLEAR_LAN,
-    CLEAR_NAME_RESOLUTION, CLEAR_TRAFFIC, CONFIGURE_ANTISCAN, CONFIGURE_LAN, CONFIGURE_TRAFFIC,
-    GUARD_NEW_PROGRAM_BLOCK, GUARD_NEW_PROGRAM_RELEASE, PING, QUERY_ANTISCAN, QUERY_AUDIT,
-    QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_DNS_SECURITY, QUERY_IPV6_SECURITY, QUERY_LAN,
-    QUERY_NAME_RESOLUTION, QUERY_TRAFFIC, REBASELINE_CONFIG_INTEGRITY, RELEASE_ANTISCAN_BLOCK,
-    RESET_IPV6_BASELINE, RESET_LAN_BASELINE, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM,
-    RULES_CLEAR_ALL, RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE,
-    RULES_DELETE_FOR_GROUP, RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT, RULES_LIST,
-    RULES_PURGE_EXPIRED, RULES_SET_GROUP, SCAN_LAN, STATUS, STOP_LAN_SCAN, STRICT_DISABLE,
-    STRICT_ENABLE, STRICT_LOCKDOWN, STRICT_REFRESH, TRUST_IPV6, TRUST_LAN, UNTRUST_LAN,
+    ACK_IDS_ALERT, ACK_NETWORK_ALERT, ALERT_IDS_ACK, ALERT_IDS_ACK_ALL, ALERT_IDS_CLEAR,
+    ALERT_IDS_SUPPRESS, ALERT_NETWORK_ACK, ALERT_NETWORK_ACK_ALL, ALERT_NETWORK_CLEAR, AUDIT_CLEAR,
+    AUDIT_CONFIGURE, AUTH_CHALLENGE, AUTH_CHECK, BLOCK_IDS_ALERT, BLOCK_IPV6, BLOCK_LAN_DHCP,
+    BLOCK_NETWORK_ALERT, CLEAR_ANTISCAN, CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, CLEAR_DNS_SECURITY,
+    CLEAR_IDS, CLEAR_IPV6_SECURITY, CLEAR_LAN, CLEAR_NAME_RESOLUTION, CLEAR_NETWORK_ALERTS,
+    CLEAR_TRAFFIC, CONFIGURE_ANTISCAN, CONFIGURE_FIRST_REQUEST_PROMPTS, CONFIGURE_IDS,
+    CONFIGURE_INCIDENTS, CONFIGURE_LAN, CONFIGURE_NETWORK_DETECTION, CONFIGURE_TRAFFIC,
+    DECIDE_FIRST_REQUEST_PROMPT, GUARD_NEW_PROGRAM_BLOCK, GUARD_NEW_PROGRAM_RELEASE,
+    INCIDENT_VERDICT, PING, QUERY_ANTISCAN, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS,
+    QUERY_DNS_SECURITY, QUERY_FIRST_REQUEST_PROMPTS, QUERY_IDS_ALERTS, QUERY_INCIDENT,
+    QUERY_INCIDENTS, QUERY_IPV6_SECURITY, QUERY_LAN, QUERY_NAME_RESOLUTION,
+    QUERY_NETWORK_DETECTION, QUERY_PROCESS_PATHS, QUERY_TRAFFIC, REBASELINE_CONFIG_INTEGRITY,
+    RELEASE_ALL_NETWORK_BLOCKS, RELEASE_ANTISCAN_BLOCK, RELEASE_NETWORK_BLOCK, RESET_IPV6_BASELINE,
+    RESET_LAN_BASELINE, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM, RULES_CLEAR_ALL,
+    RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE, RULES_DELETE_FOR_GROUP,
+    RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT, RULES_LIST, RULES_PURGE_EXPIRED,
+    RULES_SET_GROUP, SCAN_LAN, STATUS, STOP_LAN_SCAN, STRICT_DISABLE, STRICT_ENABLE,
+    STRICT_LOCKDOWN, STRICT_REFRESH, SUPPRESS_IDS_ALERT, TRUST_IPV6, TRUST_LAN, UNTRUST_LAN,
 };
 use contracts::policy::{AccessLevel, ClientPermissions, CommandPolicyTable, RegisteredCommand};
 use contracts::protocol::{ModuleStatus, ServiceRequest, ServiceResponse, StatusPayload};
 use contracts::{
     commands::DECLARED_COMMANDS, AntiScanConfigureRequest, AuditConfigureRequest,
-    AuditQueryRequest, DnsQueryRequest, ErrorCode, LanBlockRequest, LanConfigureRequest,
-    RuleAddRequest, RuleDeleteForGroupRequest, RuleDeleteForProgramRequest, RuleDeleteRequest,
-    RuleExportRequest, RuleFolderRequest, RuleImportRequest, RuleSetGroupRequest,
-    StrictCommandRequest, TrafficConfigRequest, ValueRequest, PROTOCOL_VERSION, SERVICE_NAME,
-    SERVICE_VERSION,
+    AuditQueryRequest, AuthChallengeResponse, AuthCheckResponse, DnsQueryRequest, ErrorCode,
+    FirstRequestPromptConfigureRequest, FirstRequestPromptDecisionRequest, IdsCommandRequest,
+    IncidentCommandRequest, IncidentQueryRequest, IncidentsQuery, LanBlockRequest,
+    LanConfigureRequest, NetworkRequest, RuleAddRequest, RuleDeleteForGroupRequest,
+    RuleDeleteForProgramRequest, RuleDeleteRequest, RuleExportRequest, RuleFolderRequest,
+    RuleImportRequest, RuleSetGroupRequest, StrictCommandRequest, TrafficConfigRequest,
+    ValueRequest, PROTOCOL_VERSION, SERVICE_NAME, SERVICE_VERSION,
 };
 use rules::RuleError;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct PidsQuery {
+    #[serde(default)]
+    pids: Vec<u32>,
+}
 
 #[derive(Debug, Clone)]
 pub struct HandlerError {
@@ -95,6 +110,26 @@ fn to_value<T: serde::Serialize>(value: T) -> Result<Value, HandlerError> {
         .map_err(|e| HandlerError::new(ErrorCode::Internal, format!("序列化响应失败: {e}")))
 }
 
+fn map_text_error(err: String) -> HandlerError {
+    let code = if err.contains("未找到") {
+        ErrorCode::NotFound
+    } else if err.contains("已存在") {
+        ErrorCode::Conflict
+    } else if err.contains("不支持")
+        || err.contains("需要")
+        || err.contains("缺少")
+        || err.contains("不合法")
+        || err.contains("必须是")
+        || err.contains("不能为空")
+        || err.contains("无效")
+    {
+        ErrorCode::InvalidRequest
+    } else {
+        ErrorCode::Internal
+    };
+    HandlerError::new(code, err)
+}
+
 /// 命令路由器：唯一注册点，启动期用 `CommandPolicyTable` 对账，分发时校验协议版本与权限。
 pub struct CommandRouter {
     table: CommandPolicyTable,
@@ -129,6 +164,14 @@ impl CommandRouter {
             Arc::new(move |_req| {
                 let modules: Vec<ModuleStatus> = status_shared.modules_snapshot();
                 let summary = status_shared.rules.summary();
+                let (protected_mode, owner_sid, key_fingerprint, auth_rejections) =
+                    status_shared.status_protected_fields();
+                let ids_status = status_shared.ids.query().status;
+                let network_view = status_shared.network.query();
+                let incidents_status = status_shared
+                    .incidents
+                    .query(&IncidentsQuery::default())
+                    .status;
                 let payload = StatusPayload {
                     service_name: SERVICE_NAME.to_string(),
                     service_version: SERVICE_VERSION.to_string(),
@@ -145,6 +188,19 @@ impl CommandRouter {
                     strict_mode_lockdown_active: summary.strict_mode_lockdown_active,
                     strict_mode_lockdown_remaining_seconds: summary
                         .strict_mode_lockdown_remaining_seconds,
+                    protected_mode,
+                    owner_sid,
+                    key_fingerprint,
+                    auth_rejections,
+                    ids_enabled: ids_status.enabled,
+                    ids_collecting: ids_status.collecting,
+                    ids_alerts_new: ids_status.alerts_new.min(u32::MAX as usize) as u32,
+                    network_detection_enabled: network_view.settings.enabled,
+                    network_detection_collecting: network_view.status.collecting,
+                    network_alerts_new: network_view.status.alerts_new.min(u32::MAX as usize)
+                        as u32,
+                    incidents_active: incidents_status.active_incidents.min(u32::MAX as usize)
+                        as u32,
                 };
                 serde_json::to_value(payload).map_err(|e| {
                     HandlerError::new(ErrorCode::Internal, format!("序列化状态失败: {e}"))
@@ -152,14 +208,41 @@ impl CommandRouter {
             }),
         )?;
 
+        let challenge_shared = router.shared.clone();
         router.register(
             AUTH_CHALLENGE,
             "control-plane",
-            Arc::new(|_req| {
-                Err(HandlerError::new(
-                    ErrorCode::Unauthorized,
-                    "受保护模式握手尚未启用，auth.challenge 仅保留命令位。",
-                ))
+            Arc::new(move |_req| {
+                if challenge_shared.protected.is_some() {
+                    let (nonce, ttl) = challenge_shared
+                        .nonces
+                        .issue(std::time::Duration::from_secs(30));
+                    to_value(AuthChallengeResponse {
+                        nonce,
+                        expires_in_seconds: ttl,
+                        protected_mode: true,
+                    })
+                } else {
+                    Err(HandlerError::new(
+                        ErrorCode::Unauthorized,
+                        "受保护模式握手尚未启用，auth.challenge 仅保留命令位。",
+                    ))
+                }
+            }),
+        )?;
+
+        let check_shared = router.shared.clone();
+        router.register(
+            AUTH_CHECK,
+            "control-plane",
+            Arc::new(move |_req| {
+                let protected_mode = check_shared.protected.is_some();
+                to_value(AuthCheckResponse {
+                    authenticated: true,
+                    protected_mode,
+                    owner: protected_mode,
+                    elevated: false,
+                })
             }),
         )?;
 
@@ -168,6 +251,11 @@ impl CommandRouter {
         router.register_guard_handlers()?;
         router.register_antiscan_handlers()?;
         router.register_lan_handlers()?;
+        router.register_process_handlers()?;
+        router.register_first_request_handlers()?;
+        router.register_ids_handlers()?;
+        router.register_network_handlers()?;
+        router.register_incident_handlers()?;
         router.validate()?;
         Ok(router)
     }
@@ -205,16 +293,25 @@ impl CommandRouter {
                 let action = parse_action(params.action.as_deref()).map_err(map_rule_error)?;
                 let expiry = parse_expiry(params.expiry.as_deref());
                 let scope = parse_scope(params.scope.as_deref()).map_err(map_rule_error)?;
-                add_program_manager
-                    .add_program(
+                let group = params.group.as_deref().unwrap_or("");
+                let remote_ip = params
+                    .remote_ip
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                let result = if let Some(remote_ip) = remote_ip {
+                    add_program_manager.add_program_target(
                         &params.value,
                         action,
+                        remote_ip,
                         expiry,
                         scope,
-                        params.group.as_deref().unwrap_or(""),
+                        group,
                     )
-                    .map_err(map_rule_error)
-                    .and_then(to_value)
+                } else {
+                    add_program_manager.add_program(&params.value, action, expiry, scope, group)
+                };
+                result.map_err(map_rule_error).and_then(to_value)
             }),
         )?;
 
@@ -740,6 +837,311 @@ impl CommandRouter {
             CLEAR_NAME_RESOLUTION,
             "name-resolution",
             Arc::new(move |_req| to_value(name_clear.clear_category("name"))),
+        )?;
+        Ok(())
+    }
+
+    fn register_process_handlers(&mut self) -> Result<(), String> {
+        let process = self.shared.process.clone();
+        self.register(
+            QUERY_PROCESS_PATHS,
+            "process",
+            Arc::new(move |req| {
+                let params: PidsQuery = parse_params(req)?;
+                let map = process.query_process_paths(&params.pids);
+                let paths: BTreeMap<String, String> = map
+                    .into_iter()
+                    .map(|(pid, path)| (pid.to_string(), path))
+                    .collect();
+                to_value(json!({ "paths": paths }))
+            }),
+        )?;
+        Ok(())
+    }
+
+    fn register_first_request_handlers(&mut self) -> Result<(), String> {
+        let query = self.shared.first_request.clone();
+        self.register(
+            QUERY_FIRST_REQUEST_PROMPTS,
+            "first-request-guard",
+            Arc::new(move |_req| to_value(query.query())),
+        )?;
+
+        let configure = self.shared.first_request.clone();
+        self.register(
+            CONFIGURE_FIRST_REQUEST_PROMPTS,
+            "first-request-guard",
+            Arc::new(move |req| {
+                let params: FirstRequestPromptConfigureRequest = parse_params(req)?;
+                to_value(configure.configure(&params))
+            }),
+        )?;
+
+        let decide = self.shared.first_request.clone();
+        self.register(
+            DECIDE_FIRST_REQUEST_PROMPT,
+            "first-request-guard",
+            Arc::new(move |req| {
+                let params: FirstRequestPromptDecisionRequest = parse_params(req)?;
+                decide
+                    .decide(&params)
+                    .map_err(map_text_error)
+                    .and_then(to_value)
+            }),
+        )?;
+        Ok(())
+    }
+
+    fn register_ids_handlers(&mut self) -> Result<(), String> {
+        let query = self.shared.ids.clone();
+        self.register(
+            QUERY_IDS_ALERTS,
+            "ids",
+            Arc::new(move |_req| to_value(query.query())),
+        )?;
+
+        let configure = self.shared.ids.clone();
+        self.register(
+            CONFIGURE_IDS,
+            "ids",
+            Arc::new(move |req| {
+                let params: IdsCommandRequest = parse_params(req)?;
+                let settings = params.ids_settings.ok_or_else(|| {
+                    HandlerError::new(ErrorCode::InvalidRequest, "缺少 idsSettings 参数。")
+                })?;
+                to_value(configure.configure(&settings))
+            }),
+        )?;
+
+        for command in [ACK_IDS_ALERT, ALERT_IDS_ACK] {
+            let ack = self.shared.ids.clone();
+            self.register(
+                command,
+                "ids",
+                Arc::new(move |req| {
+                    let params: IdsCommandRequest = parse_params(req)?;
+                    ack.ack(params.ids_alert_id.as_deref())
+                        .map_err(map_text_error)
+                        .and_then(to_value)
+                }),
+            )?;
+        }
+
+        let ack_all = self.shared.ids.clone();
+        self.register(
+            ALERT_IDS_ACK_ALL,
+            "ids",
+            Arc::new(move |_req| ack_all.ack(None).map_err(map_text_error).and_then(to_value)),
+        )?;
+
+        for command in [SUPPRESS_IDS_ALERT, ALERT_IDS_SUPPRESS] {
+            let suppress = self.shared.ids.clone();
+            self.register(
+                command,
+                "ids",
+                Arc::new(move |req| {
+                    let params: IdsCommandRequest = parse_params(req)?;
+                    suppress
+                        .suppress(&params)
+                        .map_err(map_text_error)
+                        .and_then(to_value)
+                }),
+            )?;
+        }
+
+        for command in [CLEAR_IDS, ALERT_IDS_CLEAR] {
+            let clear = self.shared.ids.clone();
+            self.register(
+                command,
+                "ids",
+                Arc::new(move |_req| to_value(clear.clear())),
+            )?;
+        }
+
+        let block = self.shared.ids.clone();
+        self.register(
+            BLOCK_IDS_ALERT,
+            "ids",
+            Arc::new(move |req| {
+                let params: IdsCommandRequest = parse_params(req)?;
+                let alert_id = params
+                    .ids_alert_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        HandlerError::new(ErrorCode::InvalidRequest, "缺少 idsAlertId 参数。")
+                    })?;
+                block
+                    .block_alert(alert_id, params.ids_block_minutes)
+                    .map_err(map_text_error)
+                    .and_then(to_value)
+            }),
+        )?;
+        Ok(())
+    }
+
+    fn register_network_handlers(&mut self) -> Result<(), String> {
+        let query = self.shared.network.clone();
+        self.register(
+            QUERY_NETWORK_DETECTION,
+            "network",
+            Arc::new(move |_req| to_value(query.query())),
+        )?;
+
+        let configure = self.shared.network.clone();
+        self.register(
+            CONFIGURE_NETWORK_DETECTION,
+            "network",
+            Arc::new(move |req| {
+                let params: NetworkRequest = parse_params(req)?;
+                let settings = params.network_detection_settings.ok_or_else(|| {
+                    HandlerError::new(
+                        ErrorCode::InvalidRequest,
+                        "缺少 networkDetectionSettings 参数。",
+                    )
+                })?;
+                to_value(configure.configure(&settings))
+            }),
+        )?;
+
+        for command in [ACK_NETWORK_ALERT, ALERT_NETWORK_ACK] {
+            let ack = self.shared.network.clone();
+            self.register(
+                command,
+                "network",
+                Arc::new(move |req| {
+                    let params: NetworkRequest = parse_params(req)?;
+                    let alert_id = params
+                        .network_alert_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| {
+                            HandlerError::new(
+                                ErrorCode::InvalidRequest,
+                                "缺少 networkAlertId 参数。",
+                            )
+                        })?;
+                    ack.ack(alert_id).map_err(map_text_error).and_then(to_value)
+                }),
+            )?;
+        }
+
+        for command in [CLEAR_NETWORK_ALERTS, ALERT_NETWORK_CLEAR] {
+            let clear = self.shared.network.clone();
+            self.register(
+                command,
+                "network",
+                Arc::new(move |_req| to_value(clear.clear_alerts())),
+            )?;
+        }
+
+        let ack_all = self.shared.network.clone();
+        self.register(
+            ALERT_NETWORK_ACK_ALL,
+            "network",
+            Arc::new(move |_req| to_value(ack_all.ack_all())),
+        )?;
+
+        let block = self.shared.network.clone();
+        self.register(
+            BLOCK_NETWORK_ALERT,
+            "network",
+            Arc::new(move |req| {
+                let params: NetworkRequest = parse_params(req)?;
+                let alert_id = params
+                    .network_alert_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        HandlerError::new(ErrorCode::InvalidRequest, "缺少 networkAlertId 参数。")
+                    })?;
+                block
+                    .block_alert(
+                        alert_id,
+                        params.network_block_kind.as_deref(),
+                        params.network_block_target.as_deref(),
+                        params.network_block_minutes,
+                    )
+                    .map_err(map_text_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let release = self.shared.network.clone();
+        self.register(
+            RELEASE_NETWORK_BLOCK,
+            "network",
+            Arc::new(move |req| {
+                let params: NetworkRequest = parse_params(req)?;
+                let block_id = params
+                    .network_block_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        HandlerError::new(ErrorCode::InvalidRequest, "缺少 networkBlockId 参数。")
+                    })?;
+                to_value(release.release_block(block_id))
+            }),
+        )?;
+
+        let release_all = self.shared.network.clone();
+        self.register(
+            RELEASE_ALL_NETWORK_BLOCKS,
+            "network",
+            Arc::new(move |_req| to_value(release_all.release_all_blocks())),
+        )?;
+        Ok(())
+    }
+
+    fn register_incident_handlers(&mut self) -> Result<(), String> {
+        let query = self.shared.incidents.clone();
+        self.register(
+            QUERY_INCIDENTS,
+            "incidents",
+            Arc::new(move |req| {
+                let params: IncidentsQuery = parse_params(req)?;
+                to_value(query.query(&params))
+            }),
+        )?;
+
+        let detail = self.shared.incidents.clone();
+        self.register(
+            QUERY_INCIDENT,
+            "incidents",
+            Arc::new(move |req| {
+                let params: IncidentQueryRequest = parse_params(req)?;
+                to_value(detail.query_detail(&params))
+            }),
+        )?;
+
+        let configure = self.shared.incidents.clone();
+        self.register(
+            CONFIGURE_INCIDENTS,
+            "incidents",
+            Arc::new(move |req| {
+                let params: IncidentCommandRequest = parse_params(req)?;
+                let settings = params.incident_settings.ok_or_else(|| {
+                    HandlerError::new(ErrorCode::InvalidRequest, "缺少 incidentSettings 参数。")
+                })?;
+                to_value(configure.configure(&settings))
+            }),
+        )?;
+
+        let verdict = self.shared.incidents.clone();
+        self.register(
+            INCIDENT_VERDICT,
+            "incidents",
+            Arc::new(move |req| {
+                let params: IncidentCommandRequest = parse_params(req)?;
+                verdict
+                    .verdict(&params)
+                    .map_err(map_text_error)
+                    .and_then(to_value)
+            }),
         )?;
         Ok(())
     }
@@ -1748,6 +2150,287 @@ mod tests {
         let allowed = router.dispatch_with_permissions(&clear_name, elevated);
         assert!(allowed.ok, "{allowed:?}");
         let _result: contracts::ClearResult = serde_json::from_value(allowed.data).unwrap();
+
+        host.stop_all();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn process_auth_check_and_first_request_commands_flow_and_permissions() {
+        let (host, router, shared, backend, base) = setup_with_backend();
+        let elevated = ClientPermissions::elevated_admin();
+        let owner = ClientPermissions::owner_unelevated();
+
+        // process.paths（只读）
+        let resp = router.dispatch(&ServiceRequest::new(
+            QUERY_PROCESS_PATHS,
+            json!({"pids": [std::process::id()]}),
+        ));
+        assert!(resp.ok, "{resp:?}");
+        assert!(resp.data["paths"]
+            .as_object()
+            .unwrap()
+            .contains_key(&std::process::id().to_string()));
+        let empty = router.dispatch(&ServiceRequest::new(QUERY_PROCESS_PATHS, Value::Null));
+        assert!(empty.ok);
+
+        // auth.check 未保护模式
+        let check = router.dispatch(&ServiceRequest::new(AUTH_CHECK, Value::Null));
+        assert!(check.ok, "{check:?}");
+        let check_payload: AuthCheckResponse = serde_json::from_value(check.data).unwrap();
+        assert!(check_payload.authenticated);
+        assert!(!check_payload.protected_mode);
+        assert!(!check_payload.owner);
+        assert!(!check_payload.elevated);
+
+        // first-request query 默认启用但不活动
+        let query = router.dispatch(&ServiceRequest::new(
+            QUERY_FIRST_REQUEST_PROMPTS,
+            Value::Null,
+        ));
+        assert!(query.ok, "{query:?}");
+        let view: contracts::FirstRequestPromptView = serde_json::from_value(query.data).unwrap();
+        assert!(view.enabled);
+        assert!(!view.active);
+
+        // configure 是 Write：交互用户 NotElevated，提权可调用
+        let configure = ServiceRequest::new(
+            CONFIGURE_FIRST_REQUEST_PROMPTS,
+            json!({"enabled": true, "resetBaseline": false}),
+        );
+        let denied = router.dispatch(&configure);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&configure, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+
+        // 注入待处理提示
+        let (dir, exe) = temp_exe("firstreq");
+        shared.first_request.ingest_block_event_for_test(
+            wfp::BlockEvent {
+                time_unix_ms: 123456,
+                process_path: exe.clone(),
+                remote_address: "203.0.113.44".to_string(),
+                remote_port: 443,
+                protocol: 6,
+                filter_id: 1,
+                layer_id: 0,
+            },
+            123456,
+        );
+        let query = router.dispatch(&ServiceRequest::new(
+            QUERY_FIRST_REQUEST_PROMPTS,
+            Value::Null,
+        ));
+        let view: contracts::FirstRequestPromptView = serde_json::from_value(query.data).unwrap();
+        assert_eq!(view.pending.len(), 1);
+        let prompt_id = view.pending[0].id.clone();
+
+        // decide 是 Alert：交互用户拒绝；owner 免提权允许
+        let decide = ServiceRequest::new(
+            DECIDE_FIRST_REQUEST_PROMPT,
+            json!({"promptId": prompt_id, "action": "block_target", "targetIp": "198.51.100.9"}),
+        );
+        let denied = router.dispatch(&decide);
+        assert!(!denied.ok);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::Forbidden.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&decide, owner);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::FirstRequestPromptView = serde_json::from_value(allowed.data).unwrap();
+        assert!(view.pending.is_empty());
+        assert_eq!(view.history.last().unwrap().status, "blocked_target");
+        assert_eq!(
+            view.history.last().unwrap().decision_target.as_deref(),
+            Some("198.51.100.9")
+        );
+        assert!(backend
+            .state()
+            .applied
+            .iter()
+            .any(|name| name.contains("Allow")));
+        assert!(backend
+            .state()
+            .applied
+            .iter()
+            .any(|name| name.contains("Block") && name.contains("198.51.100.9")));
+
+        // 未知提示 → not_found
+        let missing = router.dispatch_with_permissions(
+            &ServiceRequest::new(
+                DECIDE_FIRST_REQUEST_PROMPT,
+                json!({"promptId": "fr-999", "action": "allow"}),
+            ),
+            owner,
+        );
+        assert!(!missing.ok);
+        assert_eq!(
+            missing.error_code.as_deref(),
+            Some(ErrorCode::NotFound.as_str())
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+        host.stop_all();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn ids_network_and_incident_commands_flow_and_permissions() {
+        let (host, router, shared, _backend, base) = setup_with_backend();
+        let elevated = ClientPermissions::elevated_admin();
+        let owner = ClientPermissions::owner_unelevated();
+
+        // ids 默认关闭
+        let ids_query = router.dispatch(&ServiceRequest::new(QUERY_IDS_ALERTS, Value::Null));
+        assert!(ids_query.ok, "{ids_query:?}");
+        let ids: contracts::IdsView = serde_json::from_value(ids_query.data).unwrap();
+        assert!(!ids.settings.enabled);
+        let configure_ids = ServiceRequest::new(
+            CONFIGURE_IDS,
+            json!({"idsSettings": {"enabled": true, "sensitivity": "standard", "retentionDays": 7}}),
+        );
+        assert_eq!(
+            router.dispatch(&configure_ids).error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&configure_ids, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let ids: contracts::IdsView = serde_json::from_value(allowed.data).unwrap();
+        assert!(ids.settings.enabled);
+        // 缺少 idsSettings
+        let bad_configure = router
+            .dispatch_with_permissions(&ServiceRequest::new(CONFIGURE_IDS, json!({})), elevated);
+        assert_eq!(
+            bad_configure.error_code.as_deref(),
+            Some(ErrorCode::InvalidRequest.as_str())
+        );
+        // alert.ids.clear：交互用户拒绝，owner 允许
+        let clear_alert = ServiceRequest::new(ALERT_IDS_CLEAR, Value::Null);
+        assert_eq!(
+            router.dispatch(&clear_alert).error_code.as_deref(),
+            Some(ErrorCode::Forbidden.as_str())
+        );
+        assert!(router.dispatch_with_permissions(&clear_alert, owner).ok);
+        // ack 单条不存在 → not_found
+        let ack_missing = router.dispatch_with_permissions(
+            &ServiceRequest::new(ACK_IDS_ALERT, json!({"idsAlertId": "ids-404"})),
+            elevated,
+        );
+        assert_eq!(
+            ack_missing.error_code.as_deref(),
+            Some(ErrorCode::NotFound.as_str())
+        );
+
+        // network 默认关闭、配置权限与持久化、告警注入与封禁/释放
+        let net_query = router.dispatch(&ServiceRequest::new(QUERY_NETWORK_DETECTION, Value::Null));
+        assert!(net_query.ok, "{net_query:?}");
+        let net: contracts::NetworkDetectionView = serde_json::from_value(net_query.data).unwrap();
+        assert!(!net.settings.enabled);
+        let configure_net = ServiceRequest::new(
+            CONFIGURE_NETWORK_DETECTION,
+            json!({"networkDetectionSettings": {"enabled": true, "ruleProfile": "standard", "retentionDays": 3}}),
+        );
+        assert_eq!(
+            router.dispatch(&configure_net).error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&configure_net, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let net: contracts::NetworkDetectionView = serde_json::from_value(allowed.data).unwrap();
+        assert!(net.settings.enabled);
+        assert_eq!(net.settings.rule_profile, "standard");
+        assert_eq!(net.settings.retention_days, 3);
+        assert!(!net.status.running, "未安装 Suricata 时不应运行");
+        assert!(net.status.last_error.is_some());
+
+        let line = r#"{"event_type":"alert","src_ip":"192.0.2.10","src_port":50000,"dest_ip":"203.0.113.66","dest_port":443,"proto":"TCP","timestamp":"2026-12-17T00:00:00Z","flow_id":7,"alert":{"signature_id":9001,"signature":"ET MALWARE Test C2","category":"Malware","severity":1}}"#;
+        let alert = shared
+            .network
+            .ingest_eve_line_for_test(line, corelib::clock::now_unix_ms())
+            .unwrap()
+            .expect("alert");
+        let block = router.dispatch_with_permissions(
+            &ServiceRequest::new(
+                BLOCK_NETWORK_ALERT,
+                json!({"networkAlertId": alert.id, "networkBlockMinutes": 15}),
+            ),
+            elevated,
+        );
+        assert!(block.ok, "{block:?}");
+        let net: contracts::NetworkDetectionView = serde_json::from_value(block.data).unwrap();
+        assert_eq!(net.blocks.len(), 1);
+        assert_eq!(net.alerts[0].block_state, "blocked");
+        let block_id = net.blocks[0].id.clone();
+        let release = router.dispatch_with_permissions(
+            &ServiceRequest::new(RELEASE_NETWORK_BLOCK, json!({"networkBlockId": block_id})),
+            elevated,
+        );
+        assert!(release.ok, "{release:?}");
+        let net: contracts::NetworkDetectionView = serde_json::from_value(release.data).unwrap();
+        assert!(net.blocks.is_empty());
+        assert_eq!(net.alerts[0].block_state, "none");
+        let clear_net = ServiceRequest::new(ALERT_NETWORK_CLEAR, Value::Null);
+        assert_eq!(
+            router.dispatch(&clear_net).error_code.as_deref(),
+            Some(ErrorCode::Forbidden.as_str())
+        );
+        let cleared = router.dispatch_with_permissions(&clear_net, owner);
+        assert!(cleared.ok, "{cleared:?}");
+        let net: contracts::NetworkDetectionView = serde_json::from_value(cleared.data).unwrap();
+        assert!(net.alerts.is_empty());
+
+        // incidents 查询/配置/裁决
+        let inc_query = router.dispatch(&ServiceRequest::new(QUERY_INCIDENTS, Value::Null));
+        assert!(inc_query.ok, "{inc_query:?}");
+        let inc: contracts::IncidentsView = serde_json::from_value(inc_query.data).unwrap();
+        assert!(inc.settings.script_delivery_enabled);
+        assert!(inc.incidents.is_empty());
+        let detail = router.dispatch(&ServiceRequest::new(
+            QUERY_INCIDENT,
+            json!({"incidentId": 42}),
+        ));
+        assert!(detail.ok, "{detail:?}");
+        let detail: contracts::IncidentDetailView = serde_json::from_value(detail.data).unwrap();
+        assert!(detail.incident.is_none());
+        let configure_inc = ServiceRequest::new(
+            CONFIGURE_INCIDENTS,
+            json!({"incidentSettings": {"scriptDeliveryEnabled": false, "lolbinC2Enabled": true, "blockEvasionEnabled": false}}),
+        );
+        assert_eq!(
+            router.dispatch(&configure_inc).error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&configure_inc, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let inc: contracts::IncidentsView = serde_json::from_value(allowed.data).unwrap();
+        assert!(!inc.settings.script_delivery_enabled);
+        assert!(!inc.settings.block_evasion_enabled);
+        let verdict_missing = router.dispatch_with_permissions(
+            &ServiceRequest::new(
+                INCIDENT_VERDICT,
+                json!({"incidentId": 999, "incidentVerdict": "allowed"}),
+            ),
+            elevated,
+        );
+        assert_eq!(
+            verdict_missing.error_code.as_deref(),
+            Some(ErrorCode::NotFound.as_str())
+        );
+        let verdict_bad = router.dispatch_with_permissions(
+            &ServiceRequest::new(
+                INCIDENT_VERDICT,
+                json!({"incidentId": 1, "incidentVerdict": "bogus"}),
+            ),
+            elevated,
+        );
+        assert_eq!(
+            verdict_bad.error_code.as_deref(),
+            Some(ErrorCode::InvalidRequest.as_str())
+        );
 
         host.stop_all();
         let _ = std::fs::remove_dir_all(base);
