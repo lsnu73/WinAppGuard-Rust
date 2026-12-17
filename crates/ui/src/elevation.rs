@@ -12,10 +12,22 @@ pub fn send_command(command: &str, params: Value) -> Result<ServiceResponse, Str
     let response = PipeClient::new()
         .request(&request, Duration::from_secs(2))
         .map_err(|err| err.to_string())?;
-    if response.error_code.as_deref() != Some("not_elevated") {
+    if !needs_elevation(&response) {
         return Ok(response);
     }
     spawn_elevated_helper(&request)
+}
+
+/// 直接调用被服务拒绝为权限不足时，尝试通过 UAC 提权助手重发同一条请求。
+/// 受保护模式所有者已签名请求时通常直接成功，不会走到这里。
+fn needs_elevation(response: &ServiceResponse) -> bool {
+    if response.ok {
+        return false;
+    }
+    matches!(
+        response.error_code.as_deref(),
+        Some("not_elevated" | "forbidden" | "unauthorized")
+    )
 }
 
 fn spawn_elevated_helper(request: &ServiceRequest) -> Result<ServiceResponse, String> {
@@ -82,6 +94,25 @@ fn elevated_script(svc: &str, request_path: &str, response_path: &str) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elevation_is_attempted_for_permission_errors_only() {
+        let mut resp = ServiceResponse::ok(1, serde_json::Value::Null);
+        assert!(!needs_elevation(&resp));
+        for code in ["not_elevated", "forbidden", "unauthorized"] {
+            resp.ok = false;
+            resp.error_code = Some(code.to_string());
+            assert!(needs_elevation(&resp), "{code}");
+        }
+        for code in ["not_found", "invalid_request", "conflict", "internal"] {
+            resp.ok = false;
+            resp.error_code = Some(code.to_string());
+            assert!(!needs_elevation(&resp), "{code}");
+        }
+        resp.ok = false;
+        resp.error_code = None;
+        assert!(!needs_elevation(&resp));
+    }
 
     #[test]
     fn elevated_script_quotes_paths() {

@@ -14,6 +14,8 @@ pub enum Text {
     NavLogs,
     NavDns,
     NavIds,
+    NavNetworkDetection,
+    NavIncidents,
     NavSettings,
     StatusOnline,
     StatusOffline,
@@ -37,6 +39,7 @@ pub enum Text {
     ConnectionsCount,
     Language,
     Theme,
+    ThemeAuto,
     ThemeDark,
     ThemeLight,
     DataPaths,
@@ -45,7 +48,6 @@ pub enum Text {
     SettingsFile,
     About,
     AboutBody,
-    PlaceholderNote,
     UnknownProcess,
     Protocol,
 }
@@ -100,6 +102,10 @@ impl Lang {
             (Self::En, Text::NavDns) => "DNS",
             (Self::Zh, Text::NavIds) => "IDS",
             (Self::En, Text::NavIds) => "IDS",
+            (Self::Zh, Text::NavNetworkDetection) => "网络检测",
+            (Self::En, Text::NavNetworkDetection) => "Network Detection",
+            (Self::Zh, Text::NavIncidents) => "事件链",
+            (Self::En, Text::NavIncidents) => "Incidents",
             (Self::Zh, Text::NavSettings) => "设置",
             (Self::En, Text::NavSettings) => "Settings",
             (Self::Zh, Text::StatusOnline) => "服务在线",
@@ -146,10 +152,12 @@ impl Lang {
             (Self::En, Text::Language) => "Language",
             (Self::Zh, Text::Theme) => "主题",
             (Self::En, Text::Theme) => "Theme",
-            (Self::Zh, Text::ThemeDark) => "深色",
-            (Self::En, Text::ThemeDark) => "Dark",
-            (Self::Zh, Text::ThemeLight) => "浅色",
-            (Self::En, Text::ThemeLight) => "Light",
+            (Self::Zh, Text::ThemeAuto) => "跟随系统",
+            (Self::En, Text::ThemeAuto) => "Follow system",
+            (Self::Zh, Text::ThemeDark) => "深色（黑色）",
+            (Self::En, Text::ThemeDark) => "Dark (black)",
+            (Self::Zh, Text::ThemeLight) => "浅色（白色）",
+            (Self::En, Text::ThemeLight) => "Light (white)",
             (Self::Zh, Text::DataPaths) => "数据目录",
             (Self::En, Text::DataPaths) => "Data Directories",
             (Self::Zh, Text::ServiceDataDir) => "服务数据目录",
@@ -161,16 +169,10 @@ impl Lang {
             (Self::Zh, Text::About) => "关于",
             (Self::En, Text::About) => "About",
             (Self::Zh, Text::AboutBody) => {
-                "P1 核心防火墙闭环：连接扫描与筛选汇总、规则管理、分组、限时到期、导入导出、严格模式与临时锁网；P2 记录审计与 DNS 采集、本机配置完整性对比；P3 流量统计：按程序累计上传/下载、实时速率与 5 分钟曲线（基于 Npcap 解析 TCP/UDP 头，不含载荷，累计值跨服务重启保留）；P4 新程序联网提醒：首次联网程序基线与新程序提醒、自动阻止通道；P5 反扫描：端口扫描检测、事件与临时封禁；P6 局域网安全：ARP/DHCP 设备发现、IPv6、DNS 与名称解析安全事件。"
+                "P1 核心防火墙闭环：连接扫描与筛选汇总、规则管理、分组、限时到期、导入导出、严格模式与临时锁网；P2 记录审计与 DNS 采集、本机配置完整性对比；P3 流量统计：按程序累计上传/下载、实时速率与 5 分钟曲线（基于 Npcap 解析 TCP/UDP 头，不含载荷，累计值跨服务重启保留）；P4 新程序联网提醒：首次联网程序基线与新程序提醒、自动阻止通道；P5 反扫描：端口扫描检测、事件与临时封禁；P6 局域网安全：ARP/DHCP 设备发现、IPv6、DNS 与名称解析安全事件；P7 IDS 与网络检测：异常流量告警、IOC 匹配、Suricata 规则检测与临时封禁；P8 事件链：脚本投递、LOLBin C2 与阻断规避关联分析与裁决；P9 受保护模式：所有者密钥签名与提权通道。"
             }
             (Self::En, Text::AboutBody) => {
-                "P1 core firewall loop: connection scan with filters and summary, rule management, groups, expiry, import/export, strict mode and timed lockdown; P2 audit and DNS logging plus local config integrity; P3 traffic stats: per-program upload/download totals, live rates and a 5-minute chart (Npcap TCP/UDP header parsing without payload; totals persist across service restarts); P4 new program alerts: baseline and first-seen network alerts with an auto-block path; P5 anti-scan: port scan detection, events and temporary blocks; P6 LAN security: ARP/DHCP device discovery plus IPv6, DNS and name resolution security events."
-            }
-            (Self::Zh, Text::PlaceholderNote) => {
-                "该页面将在后续阶段接入服务能力（P1–P6 其余页面均已可用，仅 IDS 仍为占位）。"
-            }
-            (Self::En, Text::PlaceholderNote) => {
-                "This page will be wired to the service in a later phase (all P1-P6 pages are available; only IDS is still a placeholder)."
+                "P1 core firewall loop: connection scan with filters and summary, rule management, groups, expiry, import/export, strict mode and timed lockdown; P2 audit and DNS logging plus local config integrity; P3 traffic stats: per-program upload/download totals, live rates and a 5-minute chart (Npcap TCP/UDP header parsing without payload; totals persist across service restarts); P4 new program alerts: baseline and first-seen network alerts with an auto-block path; P5 anti-scan: port scan detection, events and temporary blocks; P6 LAN security: ARP/DHCP device discovery plus IPv6, DNS and name resolution security events; P7 IDS and network detection: anomaly alerts, IOC matching, Suricata rule detection and temporary blocks; P8 incidents: script delivery, LOLBin C2 and block evasion correlation with verdicts; P9 protected mode: owner-key request signing and elevated command path."
             }
             (Self::Zh, Text::UnknownProcess) => "(未知进程)",
             (Self::En, Text::UnknownProcess) => "(unknown process)",
@@ -198,7 +200,8 @@ mod tests {
         for lang in Lang::ALL {
             assert!(!lang.text(Text::NavConnections).is_empty());
             assert!(!lang.text(Text::NavSettings).is_empty());
-            assert!(!lang.text(Text::PlaceholderNote).is_empty());
+            assert!(!lang.text(Text::NavNetworkDetection).is_empty());
+            assert!(!lang.text(Text::ThemeAuto).is_empty());
         }
     }
 
@@ -214,6 +217,8 @@ mod tests {
             NavLogs,
             NavDns,
             NavIds,
+            NavNetworkDetection,
+            NavIncidents,
             NavSettings,
             StatusOnline,
             StatusOffline,
@@ -237,6 +242,7 @@ mod tests {
             ConnectionsCount,
             Language,
             Theme,
+            ThemeAuto,
             ThemeDark,
             ThemeLight,
             DataPaths,
@@ -245,7 +251,6 @@ mod tests {
             SettingsFile,
             About,
             AboutBody,
-            PlaceholderNote,
             UnknownProcess,
             Protocol,
         ];

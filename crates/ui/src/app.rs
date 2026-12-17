@@ -5,31 +5,42 @@ use crate::new_programs::{
     connection_paths, filtered_new_programs, NewProgramRecord, NewProgramStore, ToastThrottle,
 };
 use crate::p1::{
-    expiry_display, filtered_connections, rule_state_for, summarize_connections, ConnectionFilter,
-    RuleState, SortColumn,
+    expiry_display, filtered_connections, rule_state_for, sort_summaries, summarize_connections,
+    ConnectionFilter, RuleState, SortColumn, SummarySortColumn,
 };
 use crate::refresh::{RefreshTask, UiRefreshScheduler};
-use crate::theme;
+use crate::theme::{self, ThemeMode};
 use crate::tray::{TrayAction, TrayHandle};
+use crate::ProtectedBootInfo;
 use chrono::{Local, TimeZone};
 use contracts::commands::{
-    AUDIT_CLEAR, AUDIT_CONFIGURE, BLOCK_IPV6, BLOCK_LAN_DHCP, CLEAR_ANTISCAN,
-    CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, CLEAR_DNS_SECURITY, CLEAR_IPV6_SECURITY, CLEAR_LAN,
-    CLEAR_NAME_RESOLUTION, CLEAR_TRAFFIC, CONFIGURE_ANTISCAN, CONFIGURE_LAN, CONFIGURE_TRAFFIC,
-    GUARD_NEW_PROGRAM_BLOCK, GUARD_NEW_PROGRAM_RELEASE, QUERY_ANTISCAN, QUERY_AUDIT,
-    QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_DNS_SECURITY, QUERY_IPV6_SECURITY, QUERY_LAN,
-    QUERY_NAME_RESOLUTION, QUERY_TRAFFIC, REBASELINE_CONFIG_INTEGRITY, RELEASE_ANTISCAN_BLOCK,
-    RESET_IPV6_BASELINE, RESET_LAN_BASELINE, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM,
-    RULES_CLEAR_ALL, RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE,
-    RULES_DELETE_FOR_GROUP, RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT, RULES_LIST,
-    RULES_SET_GROUP, SCAN_LAN, STOP_LAN_SCAN, STRICT_DISABLE, STRICT_ENABLE, STRICT_LOCKDOWN,
-    STRICT_REFRESH, TRUST_IPV6, TRUST_LAN, UNTRUST_LAN,
+    ALERT_IDS_ACK, ALERT_IDS_ACK_ALL, ALERT_IDS_CLEAR, ALERT_IDS_SUPPRESS, ALERT_NETWORK_ACK,
+    ALERT_NETWORK_ACK_ALL, ALERT_NETWORK_CLEAR, AUDIT_CLEAR, AUDIT_CONFIGURE, BLOCK_IDS_ALERT,
+    BLOCK_IPV6, BLOCK_LAN_DHCP, BLOCK_NETWORK_ALERT, CLEAR_ANTISCAN, CLEAR_CONFIG_INTEGRITY,
+    CLEAR_DNS, CLEAR_DNS_SECURITY, CLEAR_IPV6_SECURITY, CLEAR_LAN, CLEAR_NAME_RESOLUTION,
+    CLEAR_TRAFFIC, CONFIGURE_ANTISCAN, CONFIGURE_FIRST_REQUEST_PROMPTS, CONFIGURE_IDS,
+    CONFIGURE_INCIDENTS, CONFIGURE_LAN, CONFIGURE_NETWORK_DETECTION, CONFIGURE_TRAFFIC,
+    DECIDE_FIRST_REQUEST_PROMPT, GUARD_NEW_PROGRAM_BLOCK, GUARD_NEW_PROGRAM_RELEASE,
+    INCIDENT_VERDICT, QUERY_ANTISCAN, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS,
+    QUERY_DNS_SECURITY, QUERY_FIRST_REQUEST_PROMPTS, QUERY_IDS_ALERTS, QUERY_INCIDENT,
+    QUERY_INCIDENTS, QUERY_IPV6_SECURITY, QUERY_LAN, QUERY_NAME_RESOLUTION,
+    QUERY_NETWORK_DETECTION, QUERY_TRAFFIC, REBASELINE_CONFIG_INTEGRITY,
+    RELEASE_ALL_NETWORK_BLOCKS, RELEASE_ANTISCAN_BLOCK, RELEASE_NETWORK_BLOCK, RESET_IPV6_BASELINE,
+    RESET_LAN_BASELINE, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM, RULES_CLEAR_ALL,
+    RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE, RULES_DELETE_FOR_GROUP,
+    RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT, RULES_LIST, RULES_SET_GROUP, SCAN_LAN,
+    STOP_LAN_SCAN, STRICT_DISABLE, STRICT_ENABLE, STRICT_LOCKDOWN, STRICT_REFRESH, TRUST_IPV6,
+    TRUST_LAN, UNTRUST_LAN,
 };
 use contracts::{
     AntiScanBlockDto, AntiScanView, AuditQueryResult, ConfigIntegrityView, DnsQueryResult,
-    LanBlockDto, LanEventDto, LanView, ModuleState, PipeClient, RuleDto, RuleExportResult,
-    RulesView, SecurityView, ServiceRequest, StatusPayload, TrafficProgramDto, TrafficSeriesDto,
-    TrafficView, PROTOCOL_VERSION,
+    FirstRequestPromptDto, FirstRequestPromptView, IdsAlertDto, IdsCommandRequest, IdsSettingsDto,
+    IdsSuppressionDto, IdsView, IncidentCommandRequest, IncidentDetailView, IncidentDto,
+    IncidentQueryRequest, IncidentSettingsDto, IncidentsView, LanBlockDto, LanEventDto, LanView,
+    ModuleState, NetworkAlertDto, NetworkDetectionSettingsDto, NetworkDetectionView,
+    NetworkRequest, PipeClient, RuleDto, RuleExportResult, RulesView, SecurityView, ServiceRequest,
+    StatusPayload, TrafficProgramDto, TrafficSeriesDto, TrafficView, NETWORK_RULE_CATEGORIES,
+    PROTOCOL_VERSION,
 };
 use corelib::{
     verify_authenticode, AppPaths, JsonStateFile, ProcessPathCache, SignatureStatus, TcpConnection,
@@ -39,6 +50,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -59,6 +71,19 @@ const TRAFFIC_IN_COLOR: egui::Color32 = egui::Color32::from_rgb(0x3b, 0x82, 0xf6
 const TRAFFIC_OUT_COLOR: egui::Color32 = egui::Color32::from_rgb(0xd9, 0x7a, 0x1f);
 const TRAFFIC_WARN_COLOR: egui::Color32 = egui::Color32::from_rgb(0xd9, 0x3c, 0x3c);
 const TRAFFIC_CAUTION_COLOR: egui::Color32 = egui::Color32::from_rgb(0xc9, 0x8b, 0x1f);
+const IDS_SENSITIVITIES: [&str; 2] = ["standard", "conservative"];
+const IDS_RETENTION_DAYS: [u32; 4] = [1, 3, 7, 30];
+const IDS_IOC_MIN_CONFIDENCE: [i32; 4] = [50, 75, 90, 100];
+const NETWORK_PROFILES: [&str; 3] = ["curated", "standard", "full"];
+const NETWORK_RETENTION_DAYS: [u32; 4] = [1, 3, 7, 30];
+const NETWORK_BLOCK_KINDS: [&str; 3] = ["ip-port", "ip", "connection"];
+const NETWORK_UNCATEGORIZED: &str = "__uncategorized__";
+const INCIDENT_STATUS_FILTERS: [&str; 4] = ["all", "active", "resolved", "dismissed"];
+const INCIDENT_STORY_FILTERS: [&str; 4] = ["all", "script_delivery", "lolbin_c2", "block_evasion"];
+const INCIDENT_MIN_CONFIDENCES: [i32; 3] = [0, 60, 80];
+const INCIDENT_VERDICTS: [&str; 4] = ["false_positive", "resolved", "allowed", "blocked"];
+const INCIDENT_ALERT_CONFIDENCE: i32 = 80;
+const PROMPT_HISTORY_LIMIT: usize = 50;
 const TRAFFIC_OK_COLOR: egui::Color32 = egui::Color32::from_rgb(0x2e, 0xa0, 0x43);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,11 +97,13 @@ enum UiPage {
     Logs,
     Dns,
     Ids,
+    NetworkDetection,
+    Incidents,
     Settings,
 }
 
 impl UiPage {
-    const ALL: [UiPage; 10] = [
+    const ALL: [UiPage; 12] = [
         UiPage::Connections,
         UiPage::Traffic,
         UiPage::Protection,
@@ -86,6 +113,8 @@ impl UiPage {
         UiPage::Logs,
         UiPage::Dns,
         UiPage::Ids,
+        UiPage::NetworkDetection,
+        UiPage::Incidents,
         UiPage::Settings,
     ];
 
@@ -101,6 +130,8 @@ impl UiPage {
                 UiPage::Logs => Text::NavLogs,
                 UiPage::Dns => Text::NavDns,
                 UiPage::Ids => Text::NavIds,
+                UiPage::NetworkDetection => Text::NavNetworkDetection,
+                UiPage::Incidents => Text::NavIncidents,
                 UiPage::Settings => Text::NavSettings,
                 UiPage::NewPrograms => unreachable!(),
             }),
@@ -159,11 +190,11 @@ impl LanSubTab {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Serialize)]
 struct UiSettings {
     language: String,
-    dark: bool,
+    #[serde(rename = "themeMode")]
+    theme_mode: ThemeMode,
     new_program_mode_enabled: bool,
     new_program_auto_block: bool,
 }
@@ -172,10 +203,41 @@ impl Default for UiSettings {
     fn default() -> Self {
         Self {
             language: Lang::Zh.code().to_string(),
-            dark: true,
+            theme_mode: ThemeMode::Auto,
             new_program_mode_enabled: false,
             new_program_auto_block: false,
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for UiSettings {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Debug, Default, Deserialize)]
+        #[serde(default)]
+        struct RawSettings {
+            language: Option<String>,
+            #[serde(rename = "themeMode")]
+            theme_mode: Option<ThemeMode>,
+            dark: Option<bool>,
+            new_program_mode_enabled: bool,
+            new_program_auto_block: bool,
+        }
+
+        let raw = RawSettings::deserialize(deserializer)?;
+        let theme_mode = raw.theme_mode.unwrap_or(match raw.dark {
+            Some(true) => ThemeMode::Dark,
+            Some(false) => ThemeMode::Light,
+            None => ThemeMode::Auto,
+        });
+        Ok(Self {
+            language: raw.language.unwrap_or_else(|| Lang::Zh.code().to_string()),
+            theme_mode,
+            new_program_mode_enabled: raw.new_program_mode_enabled,
+            new_program_auto_block: raw.new_program_auto_block,
+        })
     }
 }
 
@@ -234,6 +296,33 @@ struct DnsSecurityMsg {
 
 struct NameResolutionMsg {
     result: Result<SecurityView, String>,
+}
+
+struct IdsMsg {
+    result: Result<IdsView, String>,
+}
+
+struct NetworkMsg {
+    result: Result<NetworkDetectionView, String>,
+}
+
+struct IncidentsMsg {
+    result: Result<IncidentsView, String>,
+}
+
+struct IncidentDetailMsg {
+    result: Result<IncidentDetailView, String>,
+    verdict_label: Option<String>,
+}
+
+struct FirstRequestMsg {
+    result: Result<FirstRequestPromptView, String>,
+}
+
+struct FirstRequestOpMsg {
+    result: Result<FirstRequestPromptView, String>,
+    label: String,
+    decided_prompt_id: Option<String>,
 }
 
 struct OpMsg {
@@ -310,7 +399,10 @@ fn dns_query_params(search: &str, offset: u32) -> Value {
 pub struct WagApp {
     paths: AppPaths,
     lang: Lang,
-    dark: bool,
+    theme_mode: ThemeMode,
+    last_system_dark: bool,
+    last_theme_check_ms: u64,
+    protected_info: ProtectedBootInfo,
     page: UiPage,
     settings_store: JsonStateFile<UiSettings>,
     scheduler: UiRefreshScheduler,
@@ -336,6 +428,8 @@ pub struct WagApp {
     summary_by_program: bool,
     sort_column: Option<SortColumn>,
     sort_ascending: bool,
+    summary_sort_column: Option<SummarySortColumn>,
+    summary_sort_ascending: bool,
     rules: Vec<RuleDto>,
     rules_revision: u64,
     rules_error: Option<String>,
@@ -433,6 +527,80 @@ pub struct WagApp {
     pending_auto_blocks: VecDeque<String>,
     last_new_program_save_ms: u64,
     nt_confirm_clear: Option<&'static str>,
+    ids_tx: Sender<IdsMsg>,
+    ids_rx: Receiver<IdsMsg>,
+    network_tx: Sender<NetworkMsg>,
+    network_rx: Receiver<NetworkMsg>,
+    incidents_tx: Sender<IncidentsMsg>,
+    incidents_rx: Receiver<IncidentsMsg>,
+    incident_detail_tx: Sender<IncidentDetailMsg>,
+    incident_detail_rx: Receiver<IncidentDetailMsg>,
+    first_request_tx: Sender<FirstRequestMsg>,
+    first_request_rx: Receiver<FirstRequestMsg>,
+    first_request_op_tx: Sender<FirstRequestOpMsg>,
+    first_request_op_rx: Receiver<FirstRequestOpMsg>,
+    ids_view: Option<IdsView>,
+    ids_error: Option<String>,
+    ids_enabled_input: bool,
+    ids_sensitivity_input: String,
+    ids_retention_input: u32,
+    ids_beaconing_input: bool,
+    ids_scan_input: bool,
+    ids_lateral_input: bool,
+    ids_dns_input: bool,
+    ids_ioc_input: bool,
+    ids_ioc_min_confidence_input: i32,
+    ids_input_synced: bool,
+    ids_search: String,
+    ids_only_unread: bool,
+    ids_block_minutes_input: u32,
+    ids_confirm_clear: bool,
+    ids_selected_alert: Option<String>,
+    ids_supp_rule_input: String,
+    ids_supp_process_input: String,
+    ids_supp_target_input: String,
+    ids_supp_duration_input: usize,
+    network_view: Option<NetworkDetectionView>,
+    network_error: Option<String>,
+    network_enabled_input: bool,
+    network_profile_input: String,
+    network_notify_input: bool,
+    network_retention_input: u32,
+    network_categories_input: [bool; 8],
+    network_device_input: String,
+    network_input_synced: bool,
+    network_search: String,
+    network_confidence_filter: i32,
+    network_category_filter: String,
+    network_block_kind_input: String,
+    network_block_target_input: String,
+    network_block_minutes_input: u32,
+    network_confirm_clear: bool,
+    network_selected_alert: Option<String>,
+    incidents_view: Option<IncidentsView>,
+    incidents_error: Option<String>,
+    incidents_settings_synced: bool,
+    incidents_script_input: bool,
+    incidents_lolbin_input: bool,
+    incidents_evasion_input: bool,
+    incidents_status_filter: String,
+    incidents_story_filter: String,
+    incidents_min_confidence_input: i32,
+    incidents_search: String,
+    incidents_selected_id: Option<i64>,
+    incident_detail: Option<IncidentDetailView>,
+    incident_detail_error: Option<String>,
+    incident_view_timeline: bool,
+    incident_verdict_input: String,
+    incident_verdict_reason_input: String,
+    seen_active_incidents: HashSet<i64>,
+    incident_banner: Option<IncidentDto>,
+    first_request_view: Option<FirstRequestPromptView>,
+    first_request_error: Option<String>,
+    first_request_dismissed: HashSet<String>,
+    first_request_search: String,
+    first_request_busy: bool,
+    first_request_confirm_reset: bool,
     op_in_flight: bool,
     op_status: Option<(bool, String)>,
     autostart_enabled: bool,
@@ -443,7 +611,11 @@ pub struct WagApp {
 }
 
 impl WagApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, start_hidden: bool) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        start_hidden: bool,
+        protected_info: ProtectedBootInfo,
+    ) -> Self {
         let paths = AppPaths::from_env();
         let _ = paths.ensure_local_dirs();
 
@@ -455,14 +627,18 @@ impl WagApp {
             .map(|outcome| outcome.value)
             .unwrap_or_default();
         let lang = Lang::from_code(&loaded.language);
-        let dark = loaded.dark;
+        let theme_mode = loaded.theme_mode;
+        let last_system_dark = theme::system_prefers_dark();
         let new_program_mode_enabled = loaded.new_program_mode_enabled;
         let new_program_auto_block = loaded.new_program_auto_block;
         let new_program_store =
             NewProgramStore::load(paths.local_data_dir().join("first-seen-programs.json"));
 
         theme::install_fonts(&cc.egui_ctx);
-        theme::apply(&cc.egui_ctx, dark);
+        theme::apply_resolved(
+            &cc.egui_ctx,
+            theme::resolve_dark(theme_mode, last_system_dark),
+        );
 
         let (status_tx, status_rx) = mpsc::channel();
         let (conn_tx, conn_rx) = mpsc::channel();
@@ -477,11 +653,20 @@ impl WagApp {
         let (ipv6_tx, ipv6_rx) = mpsc::channel();
         let (dns_sec_tx, dns_sec_rx) = mpsc::channel();
         let (name_res_tx, name_res_rx) = mpsc::channel();
+        let (ids_tx, ids_rx) = mpsc::channel();
+        let (network_tx, network_rx) = mpsc::channel();
+        let (incidents_tx, incidents_rx) = mpsc::channel();
+        let (incident_detail_tx, incident_detail_rx) = mpsc::channel();
+        let (first_request_tx, first_request_rx) = mpsc::channel();
+        let (first_request_op_tx, first_request_op_rx) = mpsc::channel();
 
         Self {
             paths,
             lang,
-            dark,
+            theme_mode,
+            last_system_dark,
+            last_theme_check_ms: 0,
+            protected_info,
             page: UiPage::Connections,
             settings_store,
             scheduler: UiRefreshScheduler::new(true),
@@ -507,6 +692,8 @@ impl WagApp {
             summary_by_program: false,
             sort_column: None,
             sort_ascending: true,
+            summary_sort_column: None,
+            summary_sort_ascending: true,
             rules: Vec::new(),
             rules_revision: 0,
             rules_error: None,
@@ -604,6 +791,80 @@ impl WagApp {
             pending_auto_blocks: VecDeque::new(),
             last_new_program_save_ms: 0,
             nt_confirm_clear: None,
+            ids_tx,
+            ids_rx,
+            network_tx,
+            network_rx,
+            incidents_tx,
+            incidents_rx,
+            incident_detail_tx,
+            incident_detail_rx,
+            first_request_tx,
+            first_request_rx,
+            first_request_op_tx,
+            first_request_op_rx,
+            ids_view: None,
+            ids_error: None,
+            ids_enabled_input: true,
+            ids_sensitivity_input: "standard".to_string(),
+            ids_retention_input: 30,
+            ids_beaconing_input: true,
+            ids_scan_input: true,
+            ids_lateral_input: true,
+            ids_dns_input: true,
+            ids_ioc_input: true,
+            ids_ioc_min_confidence_input: 75,
+            ids_input_synced: false,
+            ids_search: String::new(),
+            ids_only_unread: false,
+            ids_block_minutes_input: 10,
+            ids_confirm_clear: false,
+            ids_selected_alert: None,
+            ids_supp_rule_input: "*".to_string(),
+            ids_supp_process_input: String::new(),
+            ids_supp_target_input: String::new(),
+            ids_supp_duration_input: 0,
+            network_view: None,
+            network_error: None,
+            network_enabled_input: false,
+            network_profile_input: "curated".to_string(),
+            network_notify_input: true,
+            network_retention_input: 30,
+            network_categories_input: [true, true, true, true, true, false, true, true],
+            network_device_input: String::new(),
+            network_input_synced: false,
+            network_search: String::new(),
+            network_confidence_filter: 0,
+            network_category_filter: String::new(),
+            network_block_kind_input: "ip-port".to_string(),
+            network_block_target_input: String::new(),
+            network_block_minutes_input: 10,
+            network_confirm_clear: false,
+            network_selected_alert: None,
+            incidents_view: None,
+            incidents_error: None,
+            incidents_settings_synced: false,
+            incidents_script_input: true,
+            incidents_lolbin_input: true,
+            incidents_evasion_input: true,
+            incidents_status_filter: "all".to_string(),
+            incidents_story_filter: "all".to_string(),
+            incidents_min_confidence_input: 0,
+            incidents_search: String::new(),
+            incidents_selected_id: None,
+            incident_detail: None,
+            incident_detail_error: None,
+            incident_view_timeline: true,
+            incident_verdict_input: "resolved".to_string(),
+            incident_verdict_reason_input: String::new(),
+            seen_active_incidents: HashSet::new(),
+            incident_banner: None,
+            first_request_view: None,
+            first_request_error: None,
+            first_request_dismissed: HashSet::new(),
+            first_request_search: String::new(),
+            first_request_busy: false,
+            first_request_confirm_reset: false,
             op_in_flight: false,
             op_status: None,
             autostart_enabled: autostart::is_enabled(),
@@ -625,7 +886,7 @@ impl WagApp {
     fn save_settings(&self) {
         let value = UiSettings {
             language: self.lang.code().to_string(),
-            dark: self.dark,
+            theme_mode: self.theme_mode,
             new_program_mode_enabled: self.new_program_mode_enabled,
             new_program_auto_block: self.new_program_auto_block,
         };
@@ -788,6 +1049,107 @@ impl WagApp {
                 Err(err) => self.name_res_error = Some(err),
             }
         }
+        while let Ok(msg) = self.ids_rx.try_recv() {
+            self.scheduler.mark_finished(RefreshTask::Ids);
+            match msg.result {
+                Ok(view) => {
+                    if !self.ids_input_synced {
+                        self.sync_ids_inputs(&view.settings);
+                        self.ids_input_synced = true;
+                    }
+                    self.ids_view = Some(view);
+                    self.ids_error = None;
+                }
+                Err(err) => self.ids_error = Some(err),
+            }
+        }
+        while let Ok(msg) = self.network_rx.try_recv() {
+            self.scheduler.mark_finished(RefreshTask::NetworkDetection);
+            match msg.result {
+                Ok(view) => {
+                    if !self.network_input_synced {
+                        self.sync_network_inputs(&view.settings);
+                        self.network_input_synced = true;
+                    }
+                    self.network_view = Some(view);
+                    self.network_error = None;
+                }
+                Err(err) => self.network_error = Some(err),
+            }
+        }
+        let mut incidents_refresh_needed = false;
+        while let Ok(msg) = self.incidents_rx.try_recv() {
+            self.scheduler.mark_finished(RefreshTask::Incidents);
+            match msg.result {
+                Ok(view) => {
+                    if !self.incidents_settings_synced {
+                        self.sync_incident_inputs(&view.settings);
+                        self.incidents_settings_synced = true;
+                    }
+                    if let Some(incident) = detect_new_active_incidents(
+                        &view.incidents,
+                        &mut self.seen_active_incidents,
+                    ) {
+                        self.incident_banner = Some(incident);
+                        self.update_tray_tooltip();
+                    }
+                    self.incidents_view = Some(view);
+                    self.incidents_error = None;
+                }
+                Err(err) => self.incidents_error = Some(err),
+            }
+        }
+        while let Ok(msg) = self.incident_detail_rx.try_recv() {
+            match msg.result {
+                Ok(detail) => {
+                    self.incident_detail = Some(detail);
+                    self.incident_detail_error = None;
+                    if let Some(label) = msg.verdict_label {
+                        self.op_status = Some((true, format!("{label}: OK")));
+                        incidents_refresh_needed = true;
+                    }
+                }
+                Err(err) => {
+                    if let Some(label) = msg.verdict_label {
+                        self.op_status = Some((false, format!("{label}: {err}")));
+                    } else {
+                        self.incident_detail_error = Some(err);
+                    }
+                }
+            }
+        }
+        if incidents_refresh_needed {
+            let now = self.now_ms();
+            if self.scheduler.force_start(RefreshTask::Incidents, now) {
+                self.spawn_incidents_query();
+            }
+        }
+        while let Ok(msg) = self.first_request_rx.try_recv() {
+            self.scheduler
+                .mark_finished(RefreshTask::FirstRequestPrompt);
+            match msg.result {
+                Ok(view) => {
+                    self.apply_first_request_view(view);
+                    self.first_request_error = None;
+                }
+                Err(err) => self.first_request_error = Some(err),
+            }
+        }
+        while let Ok(msg) = self.first_request_op_rx.try_recv() {
+            self.first_request_busy = false;
+            match msg.result {
+                Ok(view) => {
+                    self.apply_first_request_view(view);
+                    if let Some(id) = &msg.decided_prompt_id {
+                        self.first_request_dismissed.remove(id);
+                    }
+                    self.op_status = Some((true, format!("{}: OK", msg.label)));
+                }
+                Err(err) => {
+                    self.op_status = Some((false, format!("{}: {err}", msg.label)));
+                }
+            }
+        }
         let mut op_finished = false;
         while let Ok(msg) = self.op_rx.try_recv() {
             self.op_in_flight = false;
@@ -817,6 +1179,27 @@ impl WagApp {
             if self.page == UiPage::Traffic && self.scheduler.force_start(RefreshTask::Traffic, now)
             {
                 self.spawn_traffic_query();
+            }
+            if self.page == UiPage::Ids && self.scheduler.force_start(RefreshTask::Ids, now) {
+                self.spawn_ids_query();
+            }
+            if self.page == UiPage::NetworkDetection
+                && self
+                    .scheduler
+                    .force_start(RefreshTask::NetworkDetection, now)
+            {
+                self.spawn_network_query();
+            }
+            if self.page == UiPage::Incidents
+                && self.scheduler.force_start(RefreshTask::Incidents, now)
+            {
+                self.spawn_incidents_query();
+            }
+            if self
+                .scheduler
+                .force_start(RefreshTask::FirstRequestPrompt, now)
+            {
+                self.spawn_first_request_query();
             }
         }
     }
@@ -934,10 +1317,8 @@ impl WagApp {
         }
         if let Some(alert) = self.toast_queue.pop_front() {
             self.toast_throttle.mark_emitted(now_unix);
-            if let Some(tray) = &self.tray {
-                tray.set_tooltip(lang_tray_tooltip(self.lang, true));
-            }
             self.new_program_toast = Some(alert);
+            self.update_tray_tooltip();
         }
     }
 
@@ -962,6 +1343,27 @@ impl WagApp {
         self.refresh_protection_visible(now_ms, false);
         if self.page == UiPage::Traffic && self.scheduler.try_start(RefreshTask::Traffic, now_ms) {
             self.spawn_traffic_query();
+        }
+        if self.page == UiPage::Ids && self.scheduler.try_start(RefreshTask::Ids, now_ms) {
+            self.spawn_ids_query();
+        }
+        if self.page == UiPage::NetworkDetection
+            && self
+                .scheduler
+                .try_start(RefreshTask::NetworkDetection, now_ms)
+        {
+            self.spawn_network_query();
+        }
+        if self.page == UiPage::Incidents
+            && self.scheduler.try_start(RefreshTask::Incidents, now_ms)
+        {
+            self.spawn_incidents_query();
+        }
+        if self
+            .scheduler
+            .try_start_always(RefreshTask::FirstRequestPrompt, now_ms)
+        {
+            self.spawn_first_request_query();
         }
     }
 
@@ -990,6 +1392,27 @@ impl WagApp {
         if self.page == UiPage::Traffic && self.scheduler.force_start(RefreshTask::Traffic, now_ms)
         {
             self.spawn_traffic_query();
+        }
+        if self.page == UiPage::Ids && self.scheduler.force_start(RefreshTask::Ids, now_ms) {
+            self.spawn_ids_query();
+        }
+        if self.page == UiPage::NetworkDetection
+            && self
+                .scheduler
+                .force_start(RefreshTask::NetworkDetection, now_ms)
+        {
+            self.spawn_network_query();
+        }
+        if self.page == UiPage::Incidents
+            && self.scheduler.force_start(RefreshTask::Incidents, now_ms)
+        {
+            self.spawn_incidents_query();
+        }
+        if self
+            .scheduler
+            .force_start(RefreshTask::FirstRequestPrompt, now_ms)
+        {
+            self.spawn_first_request_query();
         }
     }
 
@@ -1227,6 +1650,286 @@ impl WagApp {
             self.scheduler.mark_finished(RefreshTask::Lan);
             self.name_res_view = None;
             self.name_res_error = Some("无法创建名称解析查询线程".to_string());
+        }
+    }
+
+    fn spawn_ids_query(&mut self) {
+        let tx = self.ids_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ui-ids".to_string())
+            .spawn(move || {
+                let result = fetch_query::<IdsView>(QUERY_IDS_ALERTS, Value::Null);
+                let _ = tx.send(IdsMsg { result });
+            })
+            .is_ok();
+        if !spawned {
+            self.scheduler.mark_finished(RefreshTask::Ids);
+            self.ids_error = Some("无法创建 IDS 查询线程".to_string());
+        }
+    }
+
+    fn spawn_network_query(&mut self) {
+        let tx = self.network_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ui-network".to_string())
+            .spawn(move || {
+                let result =
+                    fetch_query::<NetworkDetectionView>(QUERY_NETWORK_DETECTION, Value::Null);
+                let _ = tx.send(NetworkMsg { result });
+            })
+            .is_ok();
+        if !spawned {
+            self.scheduler.mark_finished(RefreshTask::NetworkDetection);
+            self.network_error = Some("无法创建网络检测查询线程".to_string());
+        }
+    }
+
+    fn spawn_incidents_query(&mut self) {
+        let tx = self.incidents_tx.clone();
+        let params = incidents_query_params(
+            &self.incidents_status_filter,
+            &self.incidents_story_filter,
+            self.incidents_min_confidence_input,
+        );
+        let spawned = std::thread::Builder::new()
+            .name("ui-incidents".to_string())
+            .spawn(move || {
+                let result = fetch_query::<IncidentsView>(QUERY_INCIDENTS, params);
+                let _ = tx.send(IncidentsMsg { result });
+            })
+            .is_ok();
+        if !spawned {
+            self.scheduler.mark_finished(RefreshTask::Incidents);
+            self.incidents_error = Some("无法创建事件链查询线程".to_string());
+        }
+    }
+
+    fn spawn_incident_detail_query(&mut self, incident_id: i64) {
+        let tx = self.incident_detail_tx.clone();
+        let params = serde_json::to_value(IncidentQueryRequest { incident_id })
+            .unwrap_or_else(|_| json!({ "incidentId": incident_id }));
+        let spawned = std::thread::Builder::new()
+            .name("ui-incident-detail".to_string())
+            .spawn(move || {
+                let result = fetch_query::<IncidentDetailView>(QUERY_INCIDENT, params);
+                let _ = tx.send(IncidentDetailMsg {
+                    result,
+                    verdict_label: None,
+                });
+            })
+            .is_ok();
+        if !spawned {
+            self.incident_detail_error = Some("无法创建事件链详情查询线程".to_string());
+        }
+    }
+
+    fn spawn_incident_verdict(&mut self, incident_id: i64) {
+        let tx = self.incident_detail_tx.clone();
+        let label = format!(
+            "{} {incident_id}",
+            self.lang.pick("提交事件链裁决", "Submit incident verdict")
+        );
+        let reason = self.incident_verdict_reason_input.trim().to_string();
+        let request = IncidentCommandRequest {
+            incident_id,
+            incident_verdict: Some(self.incident_verdict_input.clone()),
+            incident_verdict_reason: if reason.is_empty() {
+                None
+            } else {
+                Some(reason)
+            },
+            incident_settings: None,
+        };
+        let params =
+            serde_json::to_value(request).unwrap_or_else(|_| json!({ "incidentId": incident_id }));
+        let spawned = std::thread::Builder::new()
+            .name("ui-incident-verdict".to_string())
+            .spawn(move || {
+                let result = elevation::send_command(INCIDENT_VERDICT, params).and_then(|resp| {
+                    if resp.ok {
+                        serde_json::from_value::<IncidentDetailView>(resp.data)
+                            .map_err(|err| err.to_string())
+                    } else {
+                        Err(resp
+                            .message
+                            .or(resp.error_code)
+                            .unwrap_or_else(|| "未知错误".to_string()))
+                    }
+                });
+                let _ = tx.send(IncidentDetailMsg {
+                    result,
+                    verdict_label: Some(label),
+                });
+            })
+            .is_ok();
+        if !spawned {
+            self.op_status = Some((false, "无法创建裁决提交线程".to_string()));
+        }
+    }
+
+    fn spawn_first_request_query(&mut self) {
+        let tx = self.first_request_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ui-first-request".to_string())
+            .spawn(move || {
+                let result =
+                    fetch_query::<FirstRequestPromptView>(QUERY_FIRST_REQUEST_PROMPTS, Value::Null);
+                let _ = tx.send(FirstRequestMsg { result });
+            })
+            .is_ok();
+        if !spawned {
+            self.scheduler
+                .mark_finished(RefreshTask::FirstRequestPrompt);
+            self.first_request_error = Some("无法创建首次联网请求查询线程".to_string());
+        }
+    }
+
+    fn spawn_first_request_op(
+        &mut self,
+        command: &'static str,
+        params: Value,
+        label: String,
+        decided_prompt_id: Option<String>,
+    ) {
+        if self.first_request_busy {
+            return;
+        }
+        self.first_request_busy = true;
+        let tx = self.first_request_op_tx.clone();
+        let thread_label = label.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ui-first-request-op".to_string())
+            .spawn(move || {
+                let result = elevation::send_command(command, params).and_then(|resp| {
+                    if resp.ok {
+                        serde_json::from_value::<FirstRequestPromptView>(resp.data)
+                            .map_err(|err| err.to_string())
+                    } else {
+                        Err(resp
+                            .message
+                            .or(resp.error_code)
+                            .unwrap_or_else(|| "未知错误".to_string()))
+                    }
+                });
+                let _ = tx.send(FirstRequestOpMsg {
+                    result,
+                    label: thread_label,
+                    decided_prompt_id,
+                });
+            })
+            .is_ok();
+        if !spawned {
+            self.first_request_busy = false;
+            self.op_status = Some((false, format!("{label}: 无法创建操作线程")));
+        }
+    }
+
+    fn spawn_first_request_decision(
+        &mut self,
+        prompt: &FirstRequestPromptDto,
+        action: &'static str,
+    ) {
+        let (action_label_zh, action_label_en) = first_request_action_label(action);
+        let name = if prompt.process_name.trim().is_empty() {
+            prompt.process_path.as_str()
+        } else {
+            prompt.process_name.as_str()
+        };
+        let label = format!(
+            "{} {name} ({action_label_zh}/{action_label_en})",
+            self.lang.pick("首次联网请求", "First network request")
+        );
+        let params = first_request_decision_params(prompt, action);
+        self.spawn_first_request_op(
+            DECIDE_FIRST_REQUEST_PROMPT,
+            params,
+            label,
+            Some(prompt.id.clone()),
+        );
+    }
+
+    fn apply_first_request_view(&mut self, view: FirstRequestPromptView) {
+        let pending_ids: HashSet<String> = view.pending.iter().map(|p| p.id.clone()).collect();
+        self.first_request_dismissed
+            .retain(|id| pending_ids.contains(id));
+        self.first_request_view = Some(view);
+    }
+
+    fn sync_ids_inputs(&mut self, settings: &IdsSettingsDto) {
+        self.ids_enabled_input = settings.enabled;
+        self.ids_sensitivity_input = if settings.sensitivity == "conservative" {
+            "conservative".to_string()
+        } else {
+            "standard".to_string()
+        };
+        self.ids_retention_input = IDS_RETENTION_DAYS
+            .iter()
+            .copied()
+            .find(|days| *days == settings.retention_days)
+            .unwrap_or(30);
+        self.ids_beaconing_input = settings.beaconing_rule;
+        self.ids_scan_input = settings.scan_rule;
+        self.ids_lateral_input = settings.lateral_rule;
+        self.ids_dns_input = settings.dns_rule;
+        self.ids_ioc_input = settings.ioc_rule;
+        self.ids_ioc_min_confidence_input =
+            if IDS_IOC_MIN_CONFIDENCE.contains(&settings.ioc_min_confidence) {
+                settings.ioc_min_confidence
+            } else {
+                75
+            };
+    }
+
+    fn sync_network_inputs(&mut self, settings: &NetworkDetectionSettingsDto) {
+        self.network_enabled_input = settings.enabled;
+        self.network_profile_input = if NETWORK_PROFILES.contains(&settings.rule_profile.as_str()) {
+            settings.rule_profile.clone()
+        } else {
+            "curated".to_string()
+        };
+        self.network_notify_input = settings.notify;
+        self.network_retention_input = NETWORK_RETENTION_DAYS
+            .iter()
+            .copied()
+            .find(|days| *days == settings.retention_days)
+            .unwrap_or(30);
+        for (index, category) in NETWORK_RULE_CATEGORIES.iter().enumerate() {
+            self.network_categories_input[index] = settings
+                .enabled_rule_categories
+                .iter()
+                .any(|enabled| enabled.eq_ignore_ascii_case(category));
+        }
+        self.network_device_input = settings.capture_device_id.clone();
+    }
+
+    fn sync_incident_inputs(&mut self, settings: &IncidentSettingsDto) {
+        self.incidents_script_input = settings.script_delivery_enabled;
+        self.incidents_lolbin_input = settings.lolbin_c2_enabled;
+        self.incidents_evasion_input = settings.block_evasion_enabled;
+    }
+
+    fn update_tray_tooltip(&self) {
+        if let Some(tray) = &self.tray {
+            tray.set_tooltip(lang_tray_tooltip(
+                self.lang,
+                self.new_program_toast.is_some(),
+                self.incident_banner.is_some(),
+            ));
+        }
+    }
+
+    fn maybe_update_system_theme(&mut self, ctx: &egui::Context, now_ms: u64) {
+        if self.theme_mode != ThemeMode::Auto {
+            return;
+        }
+        if now_ms.saturating_sub(self.last_theme_check_ms) < 3000 {
+            return;
+        }
+        self.last_theme_check_ms = now_ms;
+        let system_dark = theme::system_prefers_dark();
+        if system_dark != self.last_system_dark {
+            self.last_system_dark = system_dark;
+            theme::apply_resolved(ctx, theme::resolve_dark(self.theme_mode, system_dark));
         }
     }
 
@@ -1503,9 +2206,7 @@ impl WagApp {
             });
             if dismiss {
                 self.new_program_toast = None;
-                if let Some(tray) = &self.tray {
-                    tray.set_tooltip(lang_tray_tooltip(self.lang, false));
-                }
+                self.update_tray_tooltip();
             }
         }
         ui.add_space(4.0);
@@ -1522,6 +2223,9 @@ impl WagApp {
                 self.page = page;
                 self.nt_confirm_clear = None;
                 self.new_program_confirm_clear = false;
+                self.ids_confirm_clear = false;
+                self.network_confirm_clear = false;
+                self.first_request_confirm_reset = false;
                 if page == UiPage::NewPrograms
                     && self.new_program_mode_enabled
                     && self.connections.is_empty()
@@ -1549,14 +2253,10 @@ impl WagApp {
             UiPage::Traffic => self.traffic_page(ui),
             UiPage::Protection => self.protection_page(ui),
             UiPage::Settings => self.settings_page(ui),
-            UiPage::Ids => self.placeholder_page(ui, UiPage::Ids),
+            UiPage::Ids => self.ids_page(ui),
+            UiPage::NetworkDetection => self.network_detection_page(ui),
+            UiPage::Incidents => self.incidents_page(ui),
         }
-    }
-
-    fn placeholder_page(&mut self, ui: &mut egui::Ui, page: UiPage) {
-        ui.heading(page.title(self.lang));
-        ui.add_space(12.0);
-        ui.label(self.t(Text::PlaceholderNote));
     }
 
     fn connections_page(&mut self, ui: &mut egui::Ui) {
@@ -1609,34 +2309,6 @@ impl WagApp {
                 lang.pick("按程序汇总", "Group by program"),
             );
         });
-        ui.horizontal(|ui| {
-            let sort_label = |col: Option<SortColumn>| match col {
-                None => lang.pick("不排序", "Unsorted"),
-                Some(SortColumn::Process) => lang.pick("进程", "Process"),
-                Some(SortColumn::Pid) => "PID",
-                Some(SortColumn::Local) => lang.pick("本地地址", "Local"),
-                Some(SortColumn::Remote) => lang.pick("远端地址", "Remote"),
-                Some(SortColumn::State) => lang.pick("状态", "State"),
-                Some(SortColumn::Path) => lang.pick("路径", "Path"),
-            };
-            ui.label(lang.pick("排序", "Sort"));
-            egui::ComboBox::from_id_salt("connection_sort")
-                .selected_text(sort_label(self.sort_column))
-                .show_ui(ui, |ui| {
-                    for (value, label) in [
-                        (None, lang.pick("不排序", "Unsorted")),
-                        (Some(SortColumn::Process), lang.pick("进程", "Process")),
-                        (Some(SortColumn::Pid), "PID"),
-                        (Some(SortColumn::Local), lang.pick("本地地址", "Local")),
-                        (Some(SortColumn::Remote), lang.pick("远端地址", "Remote")),
-                        (Some(SortColumn::State), lang.pick("状态", "State")),
-                        (Some(SortColumn::Path), lang.pick("路径", "Path")),
-                    ] {
-                        ui.selectable_value(&mut self.sort_column, value, label);
-                    }
-                });
-            ui.checkbox(&mut self.sort_ascending, lang.pick("升序", "Ascending"));
-        });
         ui.add_space(6.0);
 
         if let Some(err) = &self.connections_error {
@@ -1665,37 +2337,129 @@ impl WagApp {
             return;
         }
 
+        let raw_sort_column = self.sort_column;
+        let raw_sort_ascending = self.sort_ascending;
+        let summary_sort_column = self.summary_sort_column;
+        let summary_sort_ascending = self.summary_sort_ascending;
+        let mut pending_raw_sort: Option<(SortColumn, bool)> = None;
+        let mut pending_summary_sort: Option<(SummarySortColumn, bool)> = None;
+
         if self.summary_by_program {
-            let summaries = summarize_connections(&filtered);
+            let mut summaries = summarize_connections(&filtered);
+            sort_summaries(
+                &mut summaries,
+                summary_sort_column,
+                summary_sort_ascending,
+                |summary| summary_rule_sort_key(summary, &rules, lang),
+                |summary| summary_sign_sort_key(summary, &signatures, lang),
+            );
+            // Path 列必须为非 resizable 的 remainder，才能随窗口宽度重新分配并铺满表格。
             egui_extras::TableBuilder::new(ui)
                 .striped(true)
                 .resizable(true)
+                .auto_shrink([false, false])
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(egui_extras::Column::initial(115.0).clip(true))
-                .column(egui_extras::Column::exact(64.0))
-                .column(egui_extras::Column::exact(48.0))
-                .column(egui_extras::Column::initial(140.0).clip(true))
-                .column(egui_extras::Column::initial(108.0).clip(true))
-                .column(egui_extras::Column::initial(60.0).clip(true))
-                .column(egui_extras::Column::exact(62.0))
-                .column(egui_extras::Column::remainder().clip(true))
-                .column(egui_extras::Column::exact(160.0))
-                .header(24.0, |mut header| {
-                    for key in [
-                        lang.text(Text::ColumnProcess),
-                        lang.text(Text::ColumnPid),
-                        lang.text(Text::ConnectionsCount),
-                        lang.text(Text::ColumnRemote),
-                        lang.text(Text::ColumnState),
-                        lang.pick("规则", "Rule"),
-                        lang.pick("签名", "Sign"),
-                        lang.text(Text::ColumnPath),
-                        lang.pick("操作", "Actions"),
-                    ] {
-                        header.col(|ui| {
-                            ui.strong(key);
-                        });
-                    }
+                .column(egui_extras::Column::initial(88.0).clip(true))
+                .column(egui_extras::Column::exact(40.0))
+                .column(egui_extras::Column::exact(80.0))
+                .column(egui_extras::Column::initial(84.0).clip(true))
+                .column(egui_extras::Column::initial(72.0).clip(true))
+                .column(egui_extras::Column::initial(56.0).clip(true))
+                .column(egui_extras::Column::exact(54.0))
+                .column(egui_extras::Column::remainder().clip(true).resizable(false))
+                .column(egui_extras::Column::exact(124.0))
+                .header(26.0, |mut header| {
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.text(Text::ColumnProcess),
+                            lang,
+                            SummarySortColumn::Process,
+                            summary_sort_column,
+                            summary_sort_ascending,
+                            &mut pending_summary_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.text(Text::ColumnPid),
+                            lang,
+                            SummarySortColumn::Pid,
+                            summary_sort_column,
+                            summary_sort_ascending,
+                            &mut pending_summary_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.text(Text::ConnectionsCount),
+                            lang,
+                            SummarySortColumn::Connections,
+                            summary_sort_column,
+                            summary_sort_ascending,
+                            &mut pending_summary_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.text(Text::ColumnRemote),
+                            lang,
+                            SummarySortColumn::Remote,
+                            summary_sort_column,
+                            summary_sort_ascending,
+                            &mut pending_summary_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.text(Text::ColumnState),
+                            lang,
+                            SummarySortColumn::State,
+                            summary_sort_column,
+                            summary_sort_ascending,
+                            &mut pending_summary_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.pick("规则", "Rule"),
+                            lang,
+                            SummarySortColumn::Rule,
+                            summary_sort_column,
+                            summary_sort_ascending,
+                            &mut pending_summary_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.pick("签名", "Sign"),
+                            lang,
+                            SummarySortColumn::Sign,
+                            summary_sort_column,
+                            summary_sort_ascending,
+                            &mut pending_summary_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.text(Text::ColumnPath),
+                            lang,
+                            SummarySortColumn::Path,
+                            summary_sort_column,
+                            summary_sort_ascending,
+                            &mut pending_summary_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        ui.strong(lang.pick("操作", "Actions"));
+                    });
                 })
                 .body(|body| {
                     body.rows(22.0, summaries.len(), |mut row| {
@@ -1751,35 +2515,97 @@ impl WagApp {
                     });
                 });
         } else {
+            // Path 列必须为非 resizable 的 remainder，才能随窗口宽度重新分配并铺满表格。
             egui_extras::TableBuilder::new(ui)
                 .striped(true)
                 .resizable(true)
+                .auto_shrink([false, false])
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(egui_extras::Column::initial(115.0).clip(true))
-                .column(egui_extras::Column::exact(48.0))
-                .column(egui_extras::Column::initial(130.0).clip(true))
-                .column(egui_extras::Column::initial(130.0).clip(true))
-                .column(egui_extras::Column::initial(74.0).clip(true))
-                .column(egui_extras::Column::exact(60.0))
-                .column(egui_extras::Column::exact(62.0))
-                .column(egui_extras::Column::remainder().clip(true))
-                .column(egui_extras::Column::exact(160.0))
-                .header(24.0, |mut header| {
-                    for key in [
-                        lang.text(Text::ColumnProcess),
-                        lang.text(Text::ColumnPid),
-                        lang.text(Text::ColumnLocal),
-                        lang.text(Text::ColumnRemote),
-                        lang.text(Text::ColumnState),
-                        lang.pick("规则", "Rule"),
-                        lang.pick("签名", "Sign"),
-                        lang.text(Text::ColumnPath),
-                        lang.pick("操作", "Actions"),
-                    ] {
-                        header.col(|ui| {
-                            ui.strong(key);
-                        });
-                    }
+                .column(egui_extras::Column::initial(88.0).clip(true))
+                .column(egui_extras::Column::exact(42.0))
+                .column(egui_extras::Column::initial(92.0).clip(true))
+                .column(egui_extras::Column::initial(92.0).clip(true))
+                .column(egui_extras::Column::initial(66.0).clip(true))
+                .column(egui_extras::Column::exact(56.0))
+                .column(egui_extras::Column::exact(54.0))
+                .column(egui_extras::Column::remainder().clip(true).resizable(false))
+                .column(egui_extras::Column::exact(124.0))
+                .header(26.0, |mut header| {
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.text(Text::ColumnProcess),
+                            lang,
+                            SortColumn::Process,
+                            raw_sort_column,
+                            raw_sort_ascending,
+                            &mut pending_raw_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.text(Text::ColumnPid),
+                            lang,
+                            SortColumn::Pid,
+                            raw_sort_column,
+                            raw_sort_ascending,
+                            &mut pending_raw_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.text(Text::ColumnLocal),
+                            lang,
+                            SortColumn::Local,
+                            raw_sort_column,
+                            raw_sort_ascending,
+                            &mut pending_raw_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.text(Text::ColumnRemote),
+                            lang,
+                            SortColumn::Remote,
+                            raw_sort_column,
+                            raw_sort_ascending,
+                            &mut pending_raw_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.text(Text::ColumnState),
+                            lang,
+                            SortColumn::State,
+                            raw_sort_column,
+                            raw_sort_ascending,
+                            &mut pending_raw_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        ui.strong(lang.pick("规则", "Rule"));
+                    });
+                    header.col(|ui| {
+                        ui.strong(lang.pick("签名", "Sign"));
+                    });
+                    header.col(|ui| {
+                        sortable_header(
+                            ui,
+                            lang.text(Text::ColumnPath),
+                            lang,
+                            SortColumn::Path,
+                            raw_sort_column,
+                            raw_sort_ascending,
+                            &mut pending_raw_sort,
+                        );
+                    });
+                    header.col(|ui| {
+                        ui.strong(lang.pick("操作", "Actions"));
+                    });
                 })
                 .body(|body| {
                     body.rows(22.0, filtered.len(), |mut row| {
@@ -1833,6 +2659,16 @@ impl WagApp {
                         });
                     });
                 });
+        }
+        if let Some((column, ascending)) = pending_summary_sort {
+            self.summary_sort_column = Some(column);
+            self.summary_sort_ascending = ascending;
+            ui.ctx().request_repaint();
+        }
+        if let Some((column, ascending)) = pending_raw_sort {
+            self.sort_column = Some(column);
+            self.sort_ascending = ascending;
+            ui.ctx().request_repaint();
         }
         self.flush_actions(pending);
     }
@@ -2510,6 +3346,9 @@ impl WagApp {
             );
         }
         ui.add_space(4.0);
+        self.first_request_prompt_section(ui);
+        ui.add_space(6.0);
+        ui.separator();
 
         let mut mode = self.new_program_mode_enabled;
         let mut auto_block = self.new_program_auto_block;
@@ -5197,9 +6036,2124 @@ impl WagApp {
         self.flush_actions(pending);
     }
 
+    fn ids_page(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let view = self.ids_view.clone();
+        let local_error = self.ids_error.clone();
+        let mut manual_refresh = false;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(lang.text(Text::NavIds));
+            ui.separator();
+            if self.scheduler.is_in_flight(RefreshTask::Ids) {
+                ui.label(lang.pick("刷新中…", "Refreshing…"));
+            } else {
+                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+            }
+            if ui.button(lang.text(Text::Refresh)).clicked() {
+                manual_refresh = true;
+            }
+        });
+        if manual_refresh {
+            let now = self.now_ms();
+            self.request_manual_refresh(now);
+        }
+        if let Some(err) = &local_error {
+            ui.colored_label(
+                TRAFFIC_WARN_COLOR,
+                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
+            );
+        }
+        if let Some(view) = &view {
+            let status = &view.status;
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(lang.pick("状态", "Status"));
+                ui.separator();
+                if status.enabled {
+                    ui.colored_label(TRAFFIC_OK_COLOR, lang.pick("已启用", "Enabled"));
+                } else {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("未启用", "Disabled"));
+                }
+                ui.separator();
+                if status.collecting {
+                    ui.colored_label(TRAFFIC_OK_COLOR, lang.pick("采集中", "Collecting"));
+                } else {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("未采集", "Not collecting"));
+                }
+                ui.separator();
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("敏感度", "Sensitivity"),
+                    ids_sensitivity_label(&status.sensitivity, lang)
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("流数量", "Flows"),
+                    status.flow_count
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{}: {} / {} {}",
+                    lang.pick("事件", "Events"),
+                    status.events_seen,
+                    lang.pick("丢失", "lost"),
+                    status.events_lost
+                ));
+                ui.separator();
+                let alert_text = format!(
+                    "{}: {} / {}",
+                    lang.pick("告警（新/总）", "Alerts (new/total)"),
+                    status.alerts_new,
+                    status.alerts_total
+                );
+                if status.alerts_new > 0 {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, alert_text);
+                } else {
+                    ui.label(alert_text);
+                }
+                ui.separator();
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("抑制数", "Suppressions"),
+                    status.suppression_count
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "IOC: {} ({} {}, {} {})",
+                    if status.ioc_loaded {
+                        lang.pick("已加载", "loaded")
+                    } else {
+                        lang.pick("未加载", "not loaded")
+                    },
+                    lang.pick("条数", "count"),
+                    status.ioc_count,
+                    lang.pick("最低置信度", "min confidence"),
+                    status.ioc_min_confidence
+                ));
+                if status.ioc_enabled {
+                    ui.separator();
+                    ui.label(format!(
+                        "{}: {}",
+                        lang.pick("IOC 匹配", "IOC matches"),
+                        status.ioc_matches
+                    ));
+                }
+                ui.separator();
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("IOC 来源时间", "IOC source"),
+                    status
+                        .ioc_source_unix_ms
+                        .map(format_local_time)
+                        .unwrap_or_else(|| "-".to_string())
+                ));
+                if let Some(last_alert) = status.last_alert_unix_ms {
+                    ui.separator();
+                    ui.label(format!(
+                        "{}: {}",
+                        lang.pick("最近告警", "Last alert"),
+                        format_local_time(last_alert)
+                    ));
+                }
+            });
+            if let Some(err) = status
+                .ioc_last_error
+                .as_deref()
+                .map(str::trim)
+                .filter(|err| !err.is_empty())
+            {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    format!("{}: {err}", lang.pick("IOC 最近错误", "IOC last error")),
+                );
+            }
+        } else if local_error.is_none() {
+            ui.label(lang.pick("正在查询 IDS 状态…", "Loading IDS status…"));
+        }
+        ui.add_space(4.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(
+                &mut self.ids_enabled_input,
+                lang.pick("启用 IDS", "Enable IDS"),
+            );
+            ui.separator();
+            ui.label(lang.pick("敏感度", "Sensitivity"));
+            egui::ComboBox::from_id_salt("ids_sensitivity")
+                .selected_text(ids_sensitivity_label(&self.ids_sensitivity_input, lang))
+                .show_ui(ui, |ui| {
+                    for option in IDS_SENSITIVITIES {
+                        ui.selectable_value(
+                            &mut self.ids_sensitivity_input,
+                            option.to_string(),
+                            ids_sensitivity_label(option, lang),
+                        );
+                    }
+                });
+            ui.separator();
+            ui.label(lang.pick("保留天数", "Retention"));
+            let unit = lang.pick("天", "days");
+            egui::ComboBox::from_id_salt("ids_retention")
+                .selected_text(format!("{} {unit}", self.ids_retention_input))
+                .show_ui(ui, |ui| {
+                    for days in IDS_RETENTION_DAYS {
+                        ui.selectable_value(
+                            &mut self.ids_retention_input,
+                            days,
+                            format!("{days} {unit}"),
+                        );
+                    }
+                });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(
+                &mut self.ids_beaconing_input,
+                lang.pick("Beaconing 检测", "Beaconing rule"),
+            );
+            ui.checkbox(&mut self.ids_scan_input, lang.pick("扫描检测", "Scan rule"));
+            ui.checkbox(
+                &mut self.ids_lateral_input,
+                lang.pick("横向移动检测", "Lateral movement rule"),
+            );
+            ui.checkbox(&mut self.ids_dns_input, lang.pick("DNS 检测", "DNS rule"));
+            ui.checkbox(&mut self.ids_ioc_input, lang.pick("IOC 检测", "IOC rule"));
+            ui.separator();
+            ui.label(lang.pick("IOC 最低置信度", "IOC min confidence"));
+            egui::ComboBox::from_id_salt("ids_ioc_min_confidence")
+                .selected_text(self.ids_ioc_min_confidence_input.to_string())
+                .show_ui(ui, |ui| {
+                    for value in IDS_IOC_MIN_CONFIDENCE {
+                        ui.selectable_value(
+                            &mut self.ids_ioc_min_confidence_input,
+                            value,
+                            value.to_string(),
+                        );
+                    }
+                });
+        });
+        let mut apply_ids = false;
+        ui.horizontal(|ui| {
+            if ui.button(lang.pick("应用设置", "Apply settings")).clicked() {
+                apply_ids = true;
+            }
+        });
+        if apply_ids {
+            let settings = IdsSettingsDto {
+                enabled: self.ids_enabled_input,
+                sensitivity: if self.ids_sensitivity_input == "conservative" {
+                    "conservative".to_string()
+                } else {
+                    "standard".to_string()
+                },
+                retention_days: self.ids_retention_input,
+                beaconing_rule: self.ids_beaconing_input,
+                scan_rule: self.ids_scan_input,
+                lateral_rule: self.ids_lateral_input,
+                dns_rule: self.ids_dns_input,
+                ioc_rule: self.ids_ioc_input,
+                ioc_min_confidence: self.ids_ioc_min_confidence_input,
+            };
+            let request = IdsCommandRequest {
+                ids_settings: Some(settings),
+                ..Default::default()
+            };
+            pending.push(PendingAction {
+                command: CONFIGURE_IDS,
+                params: serde_json::to_value(request).unwrap_or(Value::Null),
+                label: lang.pick("应用 IDS 设置", "Apply IDS settings").to_string(),
+            });
+        }
+        ui.add_space(6.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(lang.pick("IDS 告警", "IDS alerts"));
+            ui.separator();
+            ui.label(lang.text(Text::Search));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.ids_search)
+                    .hint_text(lang.pick(
+                        "搜索规则、进程、目标、证据或远端",
+                        "Filter by rule, process, target, evidence or remote",
+                    ))
+                    .desired_width(220.0),
+            );
+            ui.checkbox(
+                &mut self.ids_only_unread,
+                lang.pick("只看未读", "Only unread"),
+            );
+            ui.separator();
+            if ui.button(lang.pick("全部已读", "Ack all")).clicked() {
+                pending.push(PendingAction {
+                    command: ALERT_IDS_ACK_ALL,
+                    params: Value::Null,
+                    label: lang
+                        .pick("全部 IDS 告警标为已读", "Ack all IDS alerts")
+                        .to_string(),
+                });
+            }
+            if ui.button(lang.pick("清空…", "Clear…")).clicked() {
+                self.ids_confirm_clear = true;
+            }
+        });
+        if self.ids_confirm_clear {
+            let mut confirmed = false;
+            let mut cancelled = false;
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    lang.pick("确认清空全部 IDS 告警？", "Clear all IDS alerts?"),
+                );
+                if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
+                    confirmed = true;
+                }
+                if ui.button(lang.pick("取消", "Cancel")).clicked() {
+                    cancelled = true;
+                }
+            });
+            if confirmed {
+                pending.push(PendingAction {
+                    command: ALERT_IDS_CLEAR,
+                    params: Value::Null,
+                    label: lang.pick("清空 IDS 告警", "Clear IDS alerts").to_string(),
+                });
+                self.ids_confirm_clear = false;
+            }
+            if cancelled {
+                self.ids_confirm_clear = false;
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.pick("临时封禁分钟", "Block minutes"));
+            ui.add(egui::DragValue::new(&mut self.ids_block_minutes_input).range(1..=1440));
+            let selected = self.ids_selected_alert.clone();
+            let can_block = selected.as_deref().is_some_and(|id| !id.trim().is_empty());
+            if ui
+                .add_enabled(
+                    can_block,
+                    egui::Button::new(lang.pick("封禁选中告警", "Block selected alert")),
+                )
+                .clicked()
+            {
+                if let Some(id) = selected {
+                    pending.push(PendingAction {
+                        command: BLOCK_IDS_ALERT,
+                        params: json!({
+                            "idsAlertId": id,
+                            "idsBlockMinutes": self.ids_block_minutes_input,
+                        }),
+                        label: format!("{} {id}", lang.pick("封禁 IDS 告警", "Block IDS alert")),
+                    });
+                }
+            }
+            ui.label(lang.pick(
+                "点击告警行选中，或使用行内“封禁”按钮",
+                "Select a row or use the inline Block button",
+            ));
+        });
+        ui.add_space(4.0);
+
+        if let Some(view) = &view {
+            let alerts = view.alerts.clone();
+            if alerts.is_empty() {
+                ui.label(lang.pick("暂无 IDS 告警。", "No IDS alerts yet."));
+            } else {
+                let filtered: Vec<IdsAlertDto> =
+                    filtered_ids_alerts(&alerts, &self.ids_search, self.ids_only_unread)
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                if filtered.is_empty() {
+                    ui.label(lang.pick(
+                        "没有匹配当前条件的 IDS 告警。",
+                        "No IDS alerts match the current filter.",
+                    ));
+                } else {
+                    let selected = self.ids_selected_alert.clone();
+                    let minutes = self.ids_block_minutes_input;
+                    let mut clicked_alert: Option<String> = None;
+                    egui_extras::TableBuilder::new(ui)
+                        .striped(true)
+                        .resizable(true)
+                        .sense(egui::Sense::click())
+                        .auto_shrink([false, false])
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(egui_extras::Column::initial(140.0).clip(true))
+                        .column(egui_extras::Column::exact(58.0))
+                        .column(egui_extras::Column::initial(120.0).clip(true))
+                        .column(egui_extras::Column::initial(120.0).clip(true))
+                        .column(egui_extras::Column::exact(54.0))
+                        .column(egui_extras::Column::initial(120.0).clip(true))
+                        .column(egui_extras::Column::remainder().clip(true).resizable(false))
+                        .column(egui_extras::Column::exact(64.0))
+                        .column(egui_extras::Column::initial(130.0).clip(true))
+                        .column(egui_extras::Column::exact(110.0))
+                        .header(24.0, |mut header| {
+                            for key in [
+                                lang.pick("时间", "Time"),
+                                lang.pick("级别", "Severity"),
+                                lang.pick("规则", "Rule"),
+                                lang.pick("进程", "Process"),
+                                "PID",
+                                lang.pick("目标", "Target"),
+                                lang.pick("证据", "Evidence"),
+                                lang.pick("状态", "Status"),
+                                lang.pick("远端", "Remote"),
+                                lang.pick("操作", "Actions"),
+                            ] {
+                                header.col(|ui| {
+                                    ui.strong(key);
+                                });
+                            }
+                        })
+                        .body(|body| {
+                            body.rows(22.0, filtered.len(), |mut row| {
+                                let alert = &filtered[row.index()];
+                                row.set_selected(selected.as_deref() == Some(alert.id.as_str()));
+                                row.col(|ui| {
+                                    ui.monospace(format_local_time(alert.time_unix_ms));
+                                });
+                                row.col(|ui| {
+                                    ui.colored_label(
+                                        severity_color(&alert.severity),
+                                        &alert.severity,
+                                    );
+                                });
+                                row.col(|ui| {
+                                    let rule = if alert.rule_name.trim().is_empty() {
+                                        alert.rule_id.as_str()
+                                    } else {
+                                        alert.rule_name.as_str()
+                                    };
+                                    ui.label(rule).on_hover_text(format!(
+                                        "{} / {}",
+                                        alert.rule_id, alert.rule_name
+                                    ));
+                                });
+                                row.col(|ui| {
+                                    let name = if alert.process_name.trim().is_empty() {
+                                        format!("PID {}", alert.pid)
+                                    } else {
+                                        alert.process_name.clone()
+                                    };
+                                    let hover =
+                                        alert.process_path.clone().unwrap_or_else(|| name.clone());
+                                    ui.label(name).on_hover_text(hover);
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(alert.pid.to_string());
+                                });
+                                row.col(|ui| {
+                                    ui.label(&alert.target).on_hover_text(&alert.target);
+                                });
+                                row.col(|ui| {
+                                    ui.label(&alert.evidence).on_hover_text(&alert.evidence);
+                                });
+                                row.col(|ui| {
+                                    ui.label(ids_alert_status_label(&alert.status, lang));
+                                });
+                                row.col(|ui| {
+                                    let remote = format_remote(
+                                        alert.remote_address.as_deref(),
+                                        alert.remote_port,
+                                    );
+                                    ui.monospace(&remote).on_hover_text(remote);
+                                });
+                                row.col(|ui| {
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button(lang.pick("已读", "Ack")).clicked() {
+                                            pending.push(PendingAction {
+                                                command: ALERT_IDS_ACK,
+                                                params: json!({"idsAlertId": alert.id}),
+                                                label: format!(
+                                                    "{} {}",
+                                                    lang.pick("标记 IDS 告警已读", "Ack IDS alert"),
+                                                    alert.id
+                                                ),
+                                            });
+                                        }
+                                        if ui.small_button(lang.pick("封禁", "Block")).clicked() {
+                                            pending.push(PendingAction {
+                                                command: BLOCK_IDS_ALERT,
+                                                params: json!({
+                                                    "idsAlertId": alert.id,
+                                                    "idsBlockMinutes": minutes,
+                                                }),
+                                                label: format!(
+                                                    "{} {}",
+                                                    lang.pick("封禁 IDS 告警", "Block IDS alert"),
+                                                    alert.id
+                                                ),
+                                            });
+                                        }
+                                    });
+                                });
+                                if row.response().clicked() {
+                                    clicked_alert = Some(alert.id.clone());
+                                }
+                            });
+                        });
+                    if let Some(id) = clicked_alert {
+                        self.ids_selected_alert = Some(id);
+                    }
+                }
+            }
+        }
+        ui.add_space(6.0);
+
+        ui.strong(lang.pick("抑制规则", "Suppressions"));
+        if let Some(view) = &view {
+            if view.suppressions.is_empty() {
+                ui.label(lang.pick("暂无抑制规则。", "No suppressions yet."));
+            } else {
+                let suppressions = view.suppressions.clone();
+                egui_extras::TableBuilder::new(ui)
+                    .striped(true)
+                    .resizable(true)
+                    .auto_shrink([false, false])
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(egui_extras::Column::initial(120.0).clip(true))
+                    .column(egui_extras::Column::initial(110.0).clip(true))
+                    .column(egui_extras::Column::initial(180.0).clip(true))
+                    .column(egui_extras::Column::initial(130.0).clip(true))
+                    .column(egui_extras::Column::remainder().clip(true).resizable(false))
+                    .column(egui_extras::Column::exact(70.0))
+                    .header(24.0, |mut header| {
+                        for key in [
+                            "ID",
+                            lang.pick("规则", "Rule"),
+                            lang.pick("进程", "Process"),
+                            lang.pick("目标", "Target"),
+                            lang.pick("到期", "Expires"),
+                            lang.pick("操作", "Actions"),
+                        ] {
+                            header.col(|ui| {
+                                ui.strong(key);
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(22.0, suppressions.len(), |mut row| {
+                            let suppression = &suppressions[row.index()];
+                            row.col(|ui| {
+                                ui.monospace(&suppression.id).on_hover_text(&suppression.id);
+                            });
+                            row.col(|ui| {
+                                ui.label(&suppression.rule_id);
+                            });
+                            row.col(|ui| {
+                                let process = suppression
+                                    .process_path
+                                    .clone()
+                                    .or_else(|| suppression.process_name.clone())
+                                    .unwrap_or_default();
+                                let text = if process.is_empty() {
+                                    "-"
+                                } else {
+                                    process.as_str()
+                                };
+                                ui.label(text).on_hover_text(text);
+                            });
+                            row.col(|ui| {
+                                let target = suppression.target.as_deref().unwrap_or("-");
+                                ui.label(target).on_hover_text(target);
+                            });
+                            row.col(|ui| {
+                                let text = suppression
+                                    .until_unix_ms
+                                    .map(format_local_time)
+                                    .unwrap_or_else(|| lang.pick("永久", "Permanent").to_string());
+                                ui.monospace(text);
+                            });
+                            row.col(|ui| {
+                                if ui.small_button(lang.pick("删除", "Delete")).clicked() {
+                                    let request = IdsCommandRequest {
+                                        ids_remove_suppression: true,
+                                        ids_remove_suppression_ids: Some(vec![suppression
+                                            .id
+                                            .clone()]),
+                                        ..Default::default()
+                                    };
+                                    pending.push(PendingAction {
+                                        command: ALERT_IDS_SUPPRESS,
+                                        params: serde_json::to_value(request)
+                                            .unwrap_or(Value::Null),
+                                        label: format!(
+                                            "{} {}",
+                                            lang.pick("删除抑制规则", "Remove suppression"),
+                                            suppression.id
+                                        ),
+                                    });
+                                }
+                            });
+                        });
+                    });
+            }
+        }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.pick("规则 ID", "Rule ID"));
+            ui.add(egui::TextEdit::singleline(&mut self.ids_supp_rule_input).desired_width(90.0));
+            ui.label(lang.pick("进程路径/名", "Process path/name"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.ids_supp_process_input).desired_width(180.0),
+            );
+            ui.label(lang.pick("目标", "Target"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.ids_supp_target_input).desired_width(120.0),
+            );
+            ui.label(lang.pick("时长", "Duration"));
+            egui::ComboBox::from_id_salt("ids_supp_duration")
+                .selected_text(ids_suppress_duration_label(
+                    self.ids_supp_duration_input,
+                    lang,
+                ))
+                .show_ui(ui, |ui| {
+                    for index in 0..3 {
+                        ui.selectable_value(
+                            &mut self.ids_supp_duration_input,
+                            index,
+                            ids_suppress_duration_label(index, lang),
+                        );
+                    }
+                });
+        });
+        let mut add_suppression = false;
+        ui.horizontal(|ui| {
+            if ui
+                .button(lang.pick("添加抑制", "Add suppression"))
+                .clicked()
+            {
+                add_suppression = true;
+            }
+        });
+        if add_suppression {
+            let rule_id = if self.ids_supp_rule_input.trim().is_empty() {
+                "*".to_string()
+            } else {
+                self.ids_supp_rule_input.trim().to_string()
+            };
+            let process_input = self.ids_supp_process_input.trim().to_string();
+            let process_path = if process_input.contains('\\') || process_input.contains('/') {
+                Some(process_input.clone())
+            } else {
+                None
+            };
+            let process_name = if process_input.is_empty() || process_path.is_some() {
+                None
+            } else {
+                Some(process_input.clone())
+            };
+            let target = self.ids_supp_target_input.trim().to_string();
+            let suppress_hours = match self.ids_supp_duration_input {
+                0 => Some(1),
+                1 => Some(24),
+                _ => None,
+            };
+            let suppression = IdsSuppressionDto {
+                id: String::new(),
+                rule_id,
+                process_path,
+                process_name,
+                target: if target.is_empty() {
+                    None
+                } else {
+                    Some(target)
+                },
+                until_unix_ms: None,
+            };
+            let request = IdsCommandRequest {
+                ids_suppression: Some(suppression),
+                ids_suppress_hours: suppress_hours,
+                ..Default::default()
+            };
+            pending.push(PendingAction {
+                command: ALERT_IDS_SUPPRESS,
+                params: serde_json::to_value(request).unwrap_or(Value::Null),
+                label: lang
+                    .pick("添加 IDS 抑制规则", "Add IDS suppression")
+                    .to_string(),
+            });
+        }
+        self.flush_actions(pending);
+    }
+
+    fn network_detection_page(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let view = self.network_view.clone();
+        let local_error = self.network_error.clone();
+        let mut manual_refresh = false;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(lang.text(Text::NavNetworkDetection));
+            ui.separator();
+            if self.scheduler.is_in_flight(RefreshTask::NetworkDetection) {
+                ui.label(lang.pick("刷新中…", "Refreshing…"));
+            } else {
+                ui.label(lang.pick("自动刷新（2 秒）", "Auto refresh (2s)"));
+            }
+            if ui.button(lang.text(Text::Refresh)).clicked() {
+                manual_refresh = true;
+            }
+        });
+        if manual_refresh {
+            let now = self.now_ms();
+            self.request_manual_refresh(now);
+        }
+        if let Some(err) = &local_error {
+            ui.colored_label(
+                TRAFFIC_WARN_COLOR,
+                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
+            );
+        }
+        if let Some(view) = &view {
+            let status = &view.status;
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(lang.pick("状态", "Status"));
+                ui.separator();
+                if status.enabled {
+                    ui.colored_label(TRAFFIC_OK_COLOR, lang.pick("已启用", "Enabled"));
+                } else {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("未启用", "Disabled"));
+                }
+                ui.separator();
+                ui.label(format!(
+                    "running={} preparing={} collecting={}",
+                    status.running, status.preparing, status.collecting
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "Suricata: {}  {}: {}",
+                    status.suricata_version.as_deref().unwrap_or("-"),
+                    lang.pick("规则版本", "Rules"),
+                    status.rules_version.as_deref().unwrap_or("-")
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{}: {} ({})",
+                    lang.pick("规则数", "Rule count"),
+                    status.rule_count,
+                    network_profile_label(&status.rule_profile, lang)
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{}: {} / {} {}",
+                    lang.pick("事件", "Events"),
+                    status.events_seen,
+                    lang.pick("丢失", "lost"),
+                    status.events_lost
+                ));
+                ui.separator();
+                let alert_text = format!(
+                    "{}: {} / {}",
+                    lang.pick("告警（新/总）", "Alerts (new/total)"),
+                    status.alerts_new,
+                    status.alerts_total
+                );
+                if status.alerts_new > 0 {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, alert_text);
+                } else {
+                    ui.label(alert_text);
+                }
+                ui.separator();
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("活动封禁", "Active blocks"),
+                    status.active_blocks
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("捕获网卡", "Capture device"),
+                    status.capture_device_name.as_deref().unwrap_or("-")
+                ));
+                if status.capture_device_fallback {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("已回退网卡", "fallback"));
+                }
+                ui.separator();
+                ui.label(format!(
+                    "EVE: {}",
+                    status.eve_path.as_deref().unwrap_or("-")
+                ));
+            });
+            if let Some(note) = status
+                .capture_device_note
+                .as_deref()
+                .map(str::trim)
+                .filter(|note| !note.is_empty())
+            {
+                ui.label(note);
+            }
+            if let Some(err) = status
+                .last_error
+                .as_deref()
+                .map(str::trim)
+                .filter(|err| !err.is_empty())
+            {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
+                );
+            }
+        } else if local_error.is_none() {
+            ui.label(lang.pick("正在查询网络检测状态…", "Loading network detection status…"));
+        }
+        ui.add_space(4.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(
+                &mut self.network_enabled_input,
+                lang.pick("启用网络检测", "Enable network detection"),
+            );
+            ui.separator();
+            ui.label(lang.pick("档位", "Profile"));
+            egui::ComboBox::from_id_salt("network_profile")
+                .selected_text(network_profile_label(&self.network_profile_input, lang))
+                .show_ui(ui, |ui| {
+                    for profile in NETWORK_PROFILES {
+                        ui.selectable_value(
+                            &mut self.network_profile_input,
+                            profile.to_string(),
+                            network_profile_label(profile, lang),
+                        );
+                    }
+                });
+            ui.separator();
+            ui.checkbox(
+                &mut self.network_notify_input,
+                lang.pick("弹窗通知", "Notify"),
+            );
+            ui.separator();
+            ui.label(lang.pick("保留天数", "Retention"));
+            let unit = lang.pick("天", "days");
+            egui::ComboBox::from_id_salt("network_retention")
+                .selected_text(format!("{} {unit}", self.network_retention_input))
+                .show_ui(ui, |ui| {
+                    for days in NETWORK_RETENTION_DAYS {
+                        ui.selectable_value(
+                            &mut self.network_retention_input,
+                            days,
+                            format!("{days} {unit}"),
+                        );
+                    }
+                });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.pick("规则分类", "Rule categories"));
+            for (index, category) in NETWORK_RULE_CATEGORIES.iter().enumerate() {
+                ui.checkbox(
+                    &mut self.network_categories_input[index],
+                    network_category_label(category, lang),
+                );
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.pick("监听网卡 ID（空=自动）", "Capture device ID (empty = auto)"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.network_device_input)
+                    .desired_width(240.0)
+                    .hint_text(lang.pick("自动", "auto")),
+            );
+        });
+        let mut apply_network = false;
+        ui.horizontal(|ui| {
+            if ui.button(lang.pick("应用设置", "Apply settings")).clicked() {
+                apply_network = true;
+            }
+        });
+        if apply_network {
+            let categories: Vec<String> = NETWORK_RULE_CATEGORIES
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| self.network_categories_input[*index])
+                .map(|(_, category)| (*category).to_string())
+                .collect();
+            let settings = NetworkDetectionSettingsDto {
+                enabled: self.network_enabled_input,
+                rule_profile: self.network_profile_input.clone(),
+                notify: self.network_notify_input,
+                retention_days: self.network_retention_input,
+                enabled_rule_categories: categories,
+                capture_device_id: self.network_device_input.trim().to_string(),
+            };
+            let request = NetworkRequest {
+                network_detection_settings: Some(settings),
+                ..Default::default()
+            };
+            pending.push(PendingAction {
+                command: CONFIGURE_NETWORK_DETECTION,
+                params: serde_json::to_value(request).unwrap_or(Value::Null),
+                label: lang
+                    .pick("应用网络检测设置", "Apply network detection settings")
+                    .to_string(),
+            });
+        }
+        ui.add_space(6.0);
+
+        ui.strong(lang.pick("网络检测告警", "Network detection alerts"));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.text(Text::Search));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.network_search)
+                    .hint_text(lang.pick(
+                        "搜索规则、协议、地址、进程或证据",
+                        "Filter by rule, protocol, address, process or evidence",
+                    ))
+                    .desired_width(220.0),
+            );
+            ui.label(lang.pick("置信度", "Confidence"));
+            egui::ComboBox::from_id_salt("network_confidence_filter")
+                .selected_text(if self.network_confidence_filter <= 0 {
+                    lang.pick("全部", "All").to_string()
+                } else {
+                    format!("≥{}", self.network_confidence_filter)
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.network_confidence_filter,
+                        0,
+                        lang.pick("全部", "All"),
+                    );
+                    ui.selectable_value(&mut self.network_confidence_filter, 60, "≥60");
+                    ui.selectable_value(&mut self.network_confidence_filter, 80, "≥80");
+                });
+            ui.label(lang.pick("分类", "Category"));
+            let category_label = if self.network_category_filter.is_empty() {
+                lang.pick("全部", "All").to_string()
+            } else if self.network_category_filter == NETWORK_UNCATEGORIZED {
+                lang.pick("未分类", "Uncategorized").to_string()
+            } else {
+                network_category_label(&self.network_category_filter, lang).to_string()
+            };
+            egui::ComboBox::from_id_salt("network_category_filter")
+                .selected_text(category_label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.network_category_filter,
+                        String::new(),
+                        lang.pick("全部", "All"),
+                    );
+                    ui.selectable_value(
+                        &mut self.network_category_filter,
+                        NETWORK_UNCATEGORIZED.to_string(),
+                        lang.pick("未分类", "Uncategorized"),
+                    );
+                    for category in NETWORK_RULE_CATEGORIES {
+                        ui.selectable_value(
+                            &mut self.network_category_filter,
+                            category.to_string(),
+                            network_category_label(category, lang),
+                        );
+                    }
+                });
+            ui.separator();
+            let selected = self.network_selected_alert.clone();
+            let can_ack = selected.as_deref().is_some_and(|id| !id.trim().is_empty());
+            if ui
+                .add_enabled(
+                    can_ack,
+                    egui::Button::new(lang.pick("标记已读", "Ack selected")),
+                )
+                .clicked()
+            {
+                if let Some(id) = selected.clone() {
+                    pending.push(PendingAction {
+                        command: ALERT_NETWORK_ACK,
+                        params: json!({"networkAlertId": id}),
+                        label: format!(
+                            "{} {id}",
+                            lang.pick("标记网络告警已读", "Ack network alert")
+                        ),
+                    });
+                }
+            }
+            if ui.button(lang.pick("全部已读", "Ack all")).clicked() {
+                pending.push(PendingAction {
+                    command: ALERT_NETWORK_ACK_ALL,
+                    params: Value::Null,
+                    label: lang
+                        .pick("全部网络告警标为已读", "Ack all network alerts")
+                        .to_string(),
+                });
+            }
+            if ui.button(lang.pick("清空…", "Clear…")).clicked() {
+                self.network_confirm_clear = true;
+            }
+        });
+        if self.network_confirm_clear {
+            let mut confirmed = false;
+            let mut cancelled = false;
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    lang.pick(
+                        "确认清空全部网络检测告警？",
+                        "Clear all network detection alerts?",
+                    ),
+                );
+                if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
+                    confirmed = true;
+                }
+                if ui.button(lang.pick("取消", "Cancel")).clicked() {
+                    cancelled = true;
+                }
+            });
+            if confirmed {
+                pending.push(PendingAction {
+                    command: ALERT_NETWORK_CLEAR,
+                    params: Value::Null,
+                    label: lang
+                        .pick("清空网络检测告警", "Clear network detection alerts")
+                        .to_string(),
+                });
+                self.network_confirm_clear = false;
+            }
+            if cancelled {
+                self.network_confirm_clear = false;
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.pick("封禁目标", "Block target"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.network_block_target_input)
+                    .desired_width(150.0)
+                    .hint_text(lang.pick("留空则从选中告警推导", "empty = derive from alert")),
+            );
+            ui.label(lang.pick("范围", "Scope"));
+            egui::ComboBox::from_id_salt("network_block_kind")
+                .selected_text(network_block_kind_label(
+                    &self.network_block_kind_input,
+                    lang,
+                ))
+                .show_ui(ui, |ui| {
+                    for kind in NETWORK_BLOCK_KINDS {
+                        ui.selectable_value(
+                            &mut self.network_block_kind_input,
+                            kind.to_string(),
+                            network_block_kind_label(kind, lang),
+                        );
+                    }
+                });
+            ui.label(lang.pick("分钟", "Minutes"));
+            ui.add(egui::DragValue::new(&mut self.network_block_minutes_input).range(1..=1440));
+            let selected = self.network_selected_alert.clone();
+            let target_text = self.network_block_target_input.trim().to_string();
+            let can_block = selected.is_some() || !target_text.is_empty();
+            if ui
+                .add_enabled(can_block, egui::Button::new(lang.pick("执行封禁", "Block")))
+                .clicked()
+            {
+                let kind = self.network_block_kind_input.clone();
+                let target = if target_text.is_empty() {
+                    selected.as_deref().and_then(|id| {
+                        view.as_ref().and_then(|view| {
+                            view.alerts
+                                .iter()
+                                .find(|alert| alert.id == id)
+                                .and_then(|alert| network_block_target_for(alert, &kind))
+                        })
+                    })
+                } else {
+                    Some(target_text.clone())
+                };
+                let request = NetworkRequest {
+                    network_alert_id: selected.clone(),
+                    network_block_kind: Some(kind),
+                    network_block_target: target,
+                    network_block_minutes: self.network_block_minutes_input,
+                    ..Default::default()
+                };
+                pending.push(PendingAction {
+                    command: BLOCK_NETWORK_ALERT,
+                    params: serde_json::to_value(request).unwrap_or(Value::Null),
+                    label: lang
+                        .pick("封禁网络检测告警", "Block network detection alert")
+                        .to_string(),
+                });
+            }
+        });
+        ui.add_space(4.0);
+
+        if let Some(view) = &view {
+            let alerts = view.alerts.clone();
+            if alerts.is_empty() {
+                ui.label(lang.pick("暂无网络检测告警。", "No network detection alerts yet."));
+            } else {
+                let filtered: Vec<NetworkAlertDto> = filtered_network_alerts(
+                    &alerts,
+                    &self.network_search,
+                    self.network_confidence_filter,
+                    &self.network_category_filter,
+                )
+                .into_iter()
+                .cloned()
+                .collect();
+                if filtered.is_empty() {
+                    ui.label(lang.pick(
+                        "没有匹配当前条件的网络检测告警。",
+                        "No network detection alerts match the current filter.",
+                    ));
+                } else {
+                    let selected = self.network_selected_alert.clone();
+                    let mut clicked_alert: Option<String> = None;
+                    egui_extras::TableBuilder::new(ui)
+                        .striped(true)
+                        .resizable(true)
+                        .sense(egui::Sense::click())
+                        .auto_shrink([false, false])
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(egui_extras::Column::initial(112.0).clip(true))
+                        .column(egui_extras::Column::exact(46.0))
+                        .column(egui_extras::Column::initial(70.0).clip(true))
+                        .column(egui_extras::Column::exact(46.0))
+                        .column(egui_extras::Column::initial(100.0).clip(true))
+                        .column(egui_extras::Column::exact(44.0))
+                        .column(egui_extras::Column::initial(86.0).clip(true))
+                        .column(egui_extras::Column::initial(86.0).clip(true))
+                        .column(egui_extras::Column::initial(86.0).clip(true))
+                        .column(egui_extras::Column::remainder().clip(true).resizable(false))
+                        .column(egui_extras::Column::exact(48.0))
+                        .column(egui_extras::Column::exact(48.0))
+                        .header(24.0, |mut header| {
+                            for key in [
+                                lang.pick("时间", "Time"),
+                                lang.pick("级别", "Severity"),
+                                lang.pick("分类", "Category"),
+                                lang.pick("置信度", "Confidence"),
+                                lang.pick("规则", "Signature"),
+                                lang.pick("协议", "Protocol"),
+                                lang.pick("本机", "Local"),
+                                lang.pick("远端", "Remote"),
+                                lang.pick("进程", "Process"),
+                                lang.pick("证据", "Evidence"),
+                                lang.pick("状态", "Status"),
+                                lang.pick("拦截", "Block"),
+                            ] {
+                                header.col(|ui| {
+                                    ui.strong(key);
+                                });
+                            }
+                        })
+                        .body(|body| {
+                            body.rows(22.0, filtered.len(), |mut row| {
+                                let alert = &filtered[row.index()];
+                                row.set_selected(selected.as_deref() == Some(alert.id.as_str()));
+                                row.col(|ui| {
+                                    ui.monospace(format_local_time(alert.time_unix_ms));
+                                });
+                                row.col(|ui| {
+                                    ui.colored_label(
+                                        severity_color(&alert.severity),
+                                        &alert.severity,
+                                    );
+                                });
+                                row.col(|ui| {
+                                    let category = network_alert_category(alert);
+                                    let text = if category.is_empty() {
+                                        lang.pick("未分类", "Uncategorized")
+                                    } else {
+                                        category
+                                    };
+                                    ui.label(text);
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(alert.confidence.to_string());
+                                });
+                                row.col(|ui| {
+                                    ui.label(&alert.signature).on_hover_text(format!(
+                                        "{} / {}",
+                                        alert.signature, alert.signature_id
+                                    ));
+                                });
+                                row.col(|ui| {
+                                    ui.label(&alert.protocol).on_hover_text(&alert.app_proto);
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(format_remote(
+                                        Some(&alert.local_address),
+                                        alert.local_port,
+                                    ));
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(format_remote(
+                                        Some(&alert.remote_address),
+                                        alert.remote_port,
+                                    ));
+                                });
+                                row.col(|ui| {
+                                    let name = if alert.process_name.trim().is_empty() {
+                                        format!("PID {}", alert.pid)
+                                    } else {
+                                        alert.process_name.clone()
+                                    };
+                                    let hover =
+                                        alert.process_path.clone().unwrap_or_else(|| name.clone());
+                                    ui.label(name).on_hover_text(hover);
+                                });
+                                row.col(|ui| {
+                                    ui.label(&alert.evidence).on_hover_text(&alert.evidence);
+                                });
+                                row.col(|ui| {
+                                    ui.label(&alert.status);
+                                });
+                                row.col(|ui| {
+                                    ui.label(&alert.block_state);
+                                });
+                                if row.response().clicked() {
+                                    clicked_alert = Some(alert.id.clone());
+                                }
+                            });
+                        });
+                    if let Some(id) = clicked_alert {
+                        if let Some(alert) = alerts.iter().find(|alert| alert.id == id) {
+                            self.network_selected_alert = Some(id);
+                            if let Some(target) =
+                                network_block_target_for(alert, &self.network_block_kind_input)
+                            {
+                                self.network_block_target_input = target;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ui.add_space(6.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(lang.pick("封禁列表", "Blocks"));
+            ui.separator();
+            if ui
+                .button(lang.pick("解除全部封禁", "Release all blocks"))
+                .clicked()
+            {
+                pending.push(PendingAction {
+                    command: RELEASE_ALL_NETWORK_BLOCKS,
+                    params: json!({"networkBlockReleaseAll": true}),
+                    label: lang
+                        .pick("解除全部网络封禁", "Release all network blocks")
+                        .to_string(),
+                });
+            }
+        });
+        if let Some(view) = &view {
+            if view.blocks.is_empty() {
+                ui.label(lang.pick("当前没有网络封禁。", "No network blocks."));
+            } else {
+                let blocks = view.blocks.clone();
+                egui_extras::TableBuilder::new(ui)
+                    .striped(true)
+                    .resizable(true)
+                    .auto_shrink([false, false])
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(egui_extras::Column::initial(110.0).clip(true))
+                    .column(egui_extras::Column::exact(74.0))
+                    .column(egui_extras::Column::initial(150.0).clip(true))
+                    .column(egui_extras::Column::initial(130.0).clip(true))
+                    .column(egui_extras::Column::initial(110.0).clip(true))
+                    .column(egui_extras::Column::initial(140.0).clip(true))
+                    .column(egui_extras::Column::initial(140.0).clip(true))
+                    .column(egui_extras::Column::remainder().clip(true).resizable(false))
+                    .header(24.0, |mut header| {
+                        for key in [
+                            "ID",
+                            lang.pick("类型", "Kind"),
+                            lang.pick("目标", "Target"),
+                            lang.pick("规则", "Rule"),
+                            lang.pick("告警", "Alert"),
+                            lang.pick("创建", "Created"),
+                            lang.pick("到期", "Expires"),
+                            lang.pick("操作", "Actions"),
+                        ] {
+                            header.col(|ui| {
+                                ui.strong(key);
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(22.0, blocks.len(), |mut row| {
+                            let block = &blocks[row.index()];
+                            row.col(|ui| {
+                                ui.monospace(&block.id).on_hover_text(&block.id);
+                            });
+                            row.col(|ui| {
+                                ui.label(&block.kind).on_hover_text(&block.kind);
+                            });
+                            row.col(|ui| {
+                                ui.label(&block.target).on_hover_text(&block.target);
+                            });
+                            row.col(|ui| {
+                                let text = block.rule_name.as_deref().unwrap_or("-");
+                                ui.label(text).on_hover_text(text);
+                            });
+                            row.col(|ui| {
+                                let text = block.alert_id.as_deref().unwrap_or("-");
+                                ui.monospace(text).on_hover_text(text);
+                            });
+                            row.col(|ui| {
+                                ui.monospace(format_local_time(block.created_unix_ms));
+                            });
+                            row.col(|ui| {
+                                ui.monospace(format_local_time(block.expires_unix_ms));
+                            });
+                            row.col(|ui| {
+                                if ui.small_button(lang.pick("解除", "Release")).clicked() {
+                                    pending.push(PendingAction {
+                                        command: RELEASE_NETWORK_BLOCK,
+                                        params: json!({"networkBlockId": block.id}),
+                                        label: format!(
+                                            "{} {}",
+                                            lang.pick("解除网络封禁", "Release network block"),
+                                            block.id
+                                        ),
+                                    });
+                                }
+                            });
+                        });
+                    });
+            }
+        }
+        self.flush_actions(pending);
+    }
+
+    fn incidents_page(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let view = self.incidents_view.clone();
+        let local_error = self.incidents_error.clone();
+        let mut manual_refresh = false;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(lang.text(Text::NavIncidents));
+            ui.separator();
+            if self.scheduler.is_in_flight(RefreshTask::Incidents) {
+                ui.label(lang.pick("刷新中…", "Refreshing…"));
+            } else {
+                ui.label(lang.pick("自动刷新（3 秒）", "Auto refresh (3s)"));
+            }
+            if ui.button(lang.text(Text::Refresh)).clicked() {
+                manual_refresh = true;
+            }
+        });
+        if manual_refresh {
+            let now = self.now_ms();
+            self.request_manual_refresh(now);
+        }
+        if let Some(err) = &local_error {
+            ui.colored_label(
+                TRAFFIC_WARN_COLOR,
+                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
+            );
+        }
+        if let Some(view) = &view {
+            let status = &view.status;
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(lang.pick("状态", "Status"));
+                ui.separator();
+                if status.started {
+                    ui.colored_label(TRAFFIC_OK_COLOR, lang.pick("已启动", "Started"));
+                } else {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("未启动", "Not started"));
+                }
+                ui.separator();
+                let active_text = format!(
+                    "{}: {}",
+                    lang.pick("活动事件链", "Active incidents"),
+                    status.active_incidents
+                );
+                if status.active_incidents > 0 {
+                    ui.colored_label(TRAFFIC_CAUTION_COLOR, active_text);
+                } else {
+                    ui.label(active_text);
+                }
+                ui.separator();
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("进程数", "Processes"),
+                    status.processes
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("待处理", "Pending"),
+                    status.pending
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("Story 触发", "Story fires"),
+                    status.story_fires
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{}: {} / {}",
+                    lang.pick("总线发布/丢弃", "Bus pub/drop"),
+                    status.bus_published,
+                    status.bus_dropped
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{}: {} / {}",
+                    lang.pick("候选/未归属", "Candidates/unattributed"),
+                    status.candidates,
+                    status.unattributed
+                ));
+                ui.separator();
+                ui.label(format!(
+                    "{}: {} / {}",
+                    lang.pick("待处理丢弃/截断", "Pending dropped/truncated"),
+                    status.pending_dropped,
+                    status.truncated_incidents
+                ));
+            });
+        } else if local_error.is_none() {
+            ui.label(lang.pick("正在查询事件链状态…", "Loading incident status…"));
+        }
+        ui.add_space(4.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(lang.pick("Story 开关", "Story switches"));
+            ui.separator();
+            ui.checkbox(
+                &mut self.incidents_script_input,
+                lang.pick("脚本投递", "Script delivery"),
+            );
+            ui.checkbox(
+                &mut self.incidents_lolbin_input,
+                lang.pick("LOLBin C2", "LOLBin C2"),
+            );
+            ui.checkbox(
+                &mut self.incidents_evasion_input,
+                lang.pick("阻断规避", "Block evasion"),
+            );
+            ui.separator();
+            if ui
+                .button(lang.pick("应用 Story 设置", "Apply story settings"))
+                .clicked()
+            {
+                let settings = IncidentSettingsDto {
+                    script_delivery_enabled: self.incidents_script_input,
+                    lolbin_c2_enabled: self.incidents_lolbin_input,
+                    block_evasion_enabled: self.incidents_evasion_input,
+                };
+                let request = IncidentCommandRequest {
+                    incident_settings: Some(settings),
+                    ..Default::default()
+                };
+                pending.push(PendingAction {
+                    command: CONFIGURE_INCIDENTS,
+                    params: serde_json::to_value(request).unwrap_or(Value::Null),
+                    label: lang
+                        .pick("应用事件链设置", "Apply incident settings")
+                        .to_string(),
+                });
+            }
+        });
+        ui.add_space(4.0);
+
+        let before_status = self.incidents_status_filter.clone();
+        let before_story = self.incidents_story_filter.clone();
+        let before_confidence = self.incidents_min_confidence_input;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.pick("状态", "Status"));
+            egui::ComboBox::from_id_salt("incident_status_filter")
+                .selected_text(incident_status_label(&self.incidents_status_filter, lang))
+                .show_ui(ui, |ui| {
+                    for option in INCIDENT_STATUS_FILTERS {
+                        ui.selectable_value(
+                            &mut self.incidents_status_filter,
+                            option.to_string(),
+                            incident_status_label(option, lang),
+                        );
+                    }
+                });
+            ui.label(lang.pick("Story", "Story"));
+            egui::ComboBox::from_id_salt("incident_story_filter")
+                .selected_text(incident_story_label(&self.incidents_story_filter, lang))
+                .show_ui(ui, |ui| {
+                    for option in INCIDENT_STORY_FILTERS {
+                        ui.selectable_value(
+                            &mut self.incidents_story_filter,
+                            option.to_string(),
+                            incident_story_label(option, lang),
+                        );
+                    }
+                });
+            ui.label(lang.pick("最低置信度", "Min confidence"));
+            egui::ComboBox::from_id_salt("incident_min_confidence")
+                .selected_text(if self.incidents_min_confidence_input <= 0 {
+                    lang.pick("全部", "All").to_string()
+                } else {
+                    format!("≥{}", self.incidents_min_confidence_input)
+                })
+                .show_ui(ui, |ui| {
+                    for value in INCIDENT_MIN_CONFIDENCES {
+                        ui.selectable_value(
+                            &mut self.incidents_min_confidence_input,
+                            value,
+                            if value <= 0 {
+                                lang.pick("全部", "All").to_string()
+                            } else {
+                                format!("≥{value}")
+                            },
+                        );
+                    }
+                });
+            ui.label(lang.text(Text::Search));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.incidents_search)
+                    .hint_text(lang.pick("按标题搜索", "Search title"))
+                    .desired_width(200.0),
+            );
+        });
+        let filters_changed = self.incidents_status_filter != before_status
+            || self.incidents_story_filter != before_story
+            || self.incidents_min_confidence_input != before_confidence;
+        if filters_changed {
+            let now = self.now_ms();
+            if self.scheduler.force_start(RefreshTask::Incidents, now) {
+                self.spawn_incidents_query();
+            }
+        }
+        ui.add_space(4.0);
+
+        let mut clicked_incident: Option<i64> = None;
+        if let Some(view) = &view {
+            let incidents = view.incidents.clone();
+            if incidents.is_empty() {
+                ui.label(lang.pick("暂无事件链。", "No incidents yet."));
+            } else {
+                let filtered: Vec<IncidentDto> = filtered_incidents(
+                    &incidents,
+                    &self.incidents_search,
+                    &self.incidents_status_filter,
+                    &self.incidents_story_filter,
+                    self.incidents_min_confidence_input,
+                )
+                .into_iter()
+                .cloned()
+                .collect();
+                if filtered.is_empty() {
+                    ui.label(lang.pick(
+                        "没有匹配当前条件的事件链。",
+                        "No incidents match the current filter.",
+                    ));
+                } else {
+                    let selected = self.incidents_selected_id;
+                    egui_extras::TableBuilder::new(ui)
+                        .striped(true)
+                        .resizable(true)
+                        .sense(egui::Sense::click())
+                        .auto_shrink([false, false])
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(egui_extras::Column::exact(48.0))
+                        .column(egui_extras::Column::initial(100.0).clip(true))
+                        .column(egui_extras::Column::remainder().clip(true).resizable(false))
+                        .column(egui_extras::Column::exact(74.0))
+                        .column(egui_extras::Column::exact(58.0))
+                        .column(egui_extras::Column::exact(64.0))
+                        .column(egui_extras::Column::initial(140.0).clip(true))
+                        .column(egui_extras::Column::initial(140.0).clip(true))
+                        .column(egui_extras::Column::exact(50.0))
+                        .header(24.0, |mut header| {
+                            for key in [
+                                "ID",
+                                "Story",
+                                lang.pick("标题", "Title"),
+                                lang.pick("状态", "Status"),
+                                lang.pick("置信度", "Confidence"),
+                                lang.pick("根 PID", "Root PID"),
+                                lang.pick("首次", "First"),
+                                lang.pick("最近", "Last"),
+                                lang.pick("截断", "Trunc"),
+                            ] {
+                                header.col(|ui| {
+                                    ui.strong(key);
+                                });
+                            }
+                        })
+                        .body(|body| {
+                            body.rows(22.0, filtered.len(), |mut row| {
+                                let incident = &filtered[row.index()];
+                                row.set_selected(selected == Some(incident.id));
+                                row.col(|ui| {
+                                    ui.monospace(incident.id.to_string());
+                                });
+                                row.col(|ui| {
+                                    ui.label(incident_story_label(&incident.story, lang))
+                                        .on_hover_text(&incident.story);
+                                });
+                                row.col(|ui| {
+                                    let title = if incident.title.trim().is_empty() {
+                                        "-"
+                                    } else {
+                                        incident.title.as_str()
+                                    };
+                                    ui.label(title).on_hover_text(title);
+                                });
+                                row.col(|ui| {
+                                    ui.label(incident_status_label(&incident.status, lang));
+                                });
+                                row.col(|ui| {
+                                    let color = if incident.confidence >= INCIDENT_ALERT_CONFIDENCE
+                                    {
+                                        TRAFFIC_WARN_COLOR
+                                    } else {
+                                        ui.visuals().text_color()
+                                    };
+                                    ui.colored_label(color, incident.confidence.to_string());
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(incident.root_pid.to_string());
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(format_local_time(incident.first_unix_ms));
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(format_local_time(incident.last_unix_ms));
+                                });
+                                row.col(|ui| {
+                                    ui.label(if incident.truncated { "Y" } else { "-" });
+                                });
+                                if row.response().clicked() {
+                                    clicked_incident = Some(incident.id);
+                                }
+                            });
+                        });
+                }
+            }
+        }
+        if let Some(id) = clicked_incident {
+            self.incidents_selected_id = Some(id);
+            self.incident_detail = None;
+            self.incident_detail_error = None;
+            self.spawn_incident_detail_query(id);
+        }
+
+        if let Some(id) = self.incidents_selected_id {
+            ui.add_space(8.0);
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!(
+                    "{} #{id}",
+                    lang.pick("事件链详情", "Incident detail")
+                ));
+                ui.separator();
+                let mut timeline = self.incident_view_timeline;
+                if ui
+                    .selectable_label(timeline, lang.pick("时间线", "Timeline"))
+                    .clicked()
+                {
+                    timeline = true;
+                }
+                if ui
+                    .selectable_label(!timeline, lang.pick("进程树", "Process tree"))
+                    .clicked()
+                {
+                    timeline = false;
+                }
+                self.incident_view_timeline = timeline;
+            });
+            if let Some(err) = &self.incident_detail_error {
+                ui.colored_label(TRAFFIC_WARN_COLOR, err);
+            }
+            match self.incident_detail.clone() {
+                Some(detail) => match detail.incident.clone() {
+                    Some(incident) => {
+                        let text = if self.incident_view_timeline {
+                            incident_timeline_text(&incident, lang)
+                        } else {
+                            incident_tree_text(&incident, lang)
+                        };
+                        egui::ScrollArea::vertical()
+                            .id_salt("incident_detail_scroll")
+                            .max_height(260.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(text).monospace().size(12.0),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        ui.add_space(4.0);
+                        let mut submit_verdict = false;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(lang.pick("裁决", "Verdict"));
+                            egui::ComboBox::from_id_salt("incident_verdict")
+                                .selected_text(incident_verdict_label(
+                                    &self.incident_verdict_input,
+                                    lang,
+                                ))
+                                .show_ui(ui, |ui| {
+                                    for option in INCIDENT_VERDICTS {
+                                        ui.selectable_value(
+                                            &mut self.incident_verdict_input,
+                                            option.to_string(),
+                                            incident_verdict_label(option, lang),
+                                        );
+                                    }
+                                });
+                            ui.label(lang.pick("理由", "Reason"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.incident_verdict_reason_input)
+                                    .desired_width(240.0),
+                            );
+                            if ui.button(lang.pick("提交裁决", "Submit verdict")).clicked() {
+                                submit_verdict = true;
+                            }
+                        });
+                        if submit_verdict {
+                            self.spawn_incident_verdict(incident.id);
+                        }
+                        let mut export_format: Option<IncidentExportFormat> = None;
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(lang.pick("导出 JSON", "Export JSON")).clicked() {
+                                export_format = Some(IncidentExportFormat::Json);
+                            }
+                            if ui
+                                .button(lang.pick("导出 Markdown", "Export Markdown"))
+                                .clicked()
+                            {
+                                export_format = Some(IncidentExportFormat::Markdown);
+                            }
+                            ui.label(
+                                egui::RichText::new(lang.pick(
+                                    "导出到 LOCALAPPDATA\\WinAppGuard\\exports",
+                                    "Exported under LOCALAPPDATA\\WinAppGuard\\exports",
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                        });
+                        if let Some(format) = export_format {
+                            match export_incident_file(
+                                &incident,
+                                self.paths.local_data_dir(),
+                                format,
+                            ) {
+                                Ok(path) => {
+                                    self.op_status = Some((
+                                        true,
+                                        format!(
+                                            "{}: {}",
+                                            lang.pick("已导出事件链", "Exported incident"),
+                                            path.display()
+                                        ),
+                                    ));
+                                }
+                                Err(err) => {
+                                    self.op_status = Some((false, err));
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        ui.label(lang.pick(
+                            "未找到该事件链（可能已清理）。",
+                            "Incident not found (may have been cleaned up).",
+                        ));
+                    }
+                },
+                None => {
+                    if self.incident_detail_error.is_none() {
+                        ui.label(lang.pick("正在加载事件链详情…", "Loading incident detail…"));
+                    }
+                }
+            }
+        }
+        self.flush_actions(pending);
+    }
+
+    fn first_request_prompt_section(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let view = self.first_request_view.clone();
+        let local_error = self.first_request_error.clone();
+        let busy = self.first_request_busy;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(lang.pick(
+                    "首次联网拦截与询问",
+                    "First network request interception & prompts",
+                ));
+                ui.separator();
+                if let Some(view) = &view {
+                    if view.enabled {
+                        ui.colored_label(TRAFFIC_OK_COLOR, lang.pick("已启用", "Enabled"));
+                    } else {
+                        ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("未启用", "Disabled"));
+                    }
+                    ui.separator();
+                    ui.label(format!(
+                        "{}: {}",
+                        lang.pick("队列活跃", "Active"),
+                        view.active
+                    ));
+                    ui.separator();
+                    ui.label(format!(
+                        "{}: {}",
+                        lang.pick("基线程序数", "Baseline programs"),
+                        view.baseline_count
+                    ));
+                } else {
+                    ui.label(lang.pick("正在查询首次联网请求…", "Loading prompts…"));
+                }
+                ui.separator();
+                if ui.add_enabled(!busy, egui::Button::new(lang.text(Text::Refresh))).clicked() {
+                    let now = self.now_ms();
+                    if self.scheduler.force_start(RefreshTask::FirstRequestPrompt, now) {
+                        self.spawn_first_request_query();
+                    }
+                }
+            });
+            ui.label(lang.pick(
+                "新程序首个出站请求会被拦截并弹窗询问，可选择允许/禁止联网，或仅允许/禁止该目标 IP；受保护进程与基线在线程序不会弹窗。",
+                "A new program's first outbound request is intercepted and prompts for a decision: allow/block network, or allow/block only the target IP. Protected processes and baseline online programs are not prompted.",
+            ));
+            if let Some(err) = view
+                .as_ref()
+                .and_then(|view| view.last_error.as_deref())
+                .map(str::trim)
+                .filter(|err| !err.is_empty())
+            {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
+                );
+            }
+            if let Some(err) = &local_error {
+                ui.colored_label(
+                    TRAFFIC_WARN_COLOR,
+                    format!("{}: {err}", lang.pick("查询失败", "Query failed")),
+                );
+            }
+            let current_enabled = view.as_ref().map(|view| view.enabled).unwrap_or(false);
+            let mut enabled = current_enabled;
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        !busy,
+                        egui::Checkbox::new(
+                            &mut enabled,
+                            lang.pick("启用首次联网拦截与询问", "Enable first network request guard"),
+                        ),
+                    )
+                    .changed()
+                {
+                    self.spawn_first_request_op(
+                        CONFIGURE_FIRST_REQUEST_PROMPTS,
+                        json!({"enabled": enabled}),
+                        lang.pick("应用首次联网询问设置", "Apply first request settings")
+                            .to_string(),
+                        None,
+                    );
+                }
+                if ui
+                    .add_enabled(
+                        !busy,
+                        egui::Button::new(lang.pick("重置基线…", "Reset baseline…")),
+                    )
+                    .clicked()
+                {
+                    self.first_request_confirm_reset = true;
+                }
+            });
+            if self.first_request_confirm_reset {
+                let mut confirmed = false;
+                let mut cancelled = false;
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        TRAFFIC_WARN_COLOR,
+                        lang.pick(
+                            "确认重置基线？重置后当前在线程序将作为基线，不再弹窗询问。",
+                            "Reset baseline? Currently online programs become the baseline and will not prompt.",
+                        ),
+                    );
+                    if ui.button(lang.pick("确认重置", "Confirm reset")).clicked() {
+                        confirmed = true;
+                    }
+                    if ui.button(lang.pick("取消", "Cancel")).clicked() {
+                        cancelled = true;
+                    }
+                });
+                if confirmed {
+                    self.spawn_first_request_op(
+                        CONFIGURE_FIRST_REQUEST_PROMPTS,
+                        json!({"resetBaseline": true}),
+                        lang.pick("重置首次联网基线", "Reset first request baseline")
+                            .to_string(),
+                        None,
+                    );
+                    self.first_request_confirm_reset = false;
+                }
+                if cancelled {
+                    self.first_request_confirm_reset = false;
+                }
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(lang.pick("待处理请求", "Pending prompts"));
+                ui.separator();
+                ui.label(lang.text(Text::Search));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.first_request_search)
+                        .hint_text(lang.pick(
+                            "按进程、路径或远端过滤",
+                            "Filter by process, path or remote",
+                        ))
+                        .desired_width(220.0),
+                );
+            });
+            if let Some(view) = &view {
+                let visible_pending: Vec<&FirstRequestPromptDto> = view
+                    .pending
+                    .iter()
+                    .filter(|prompt| {
+                        first_request_prompt_matches(prompt, &self.first_request_search)
+                    })
+                    .collect();
+                if visible_pending.is_empty() {
+                    ui.label(lang.pick(
+                        "当前没有匹配的待处理首次联网请求。",
+                        "No matching pending first network requests.",
+                    ));
+                } else {
+                    for prompt in visible_pending {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(prompt_display_name(prompt));
+                            ui.separator();
+                            ui.label(format!(
+                                "{}: {}",
+                                lang.pick("路径", "Path"),
+                                prompt.process_path
+                            ));
+                            ui.separator();
+                            ui.label(format!("PID: {}", prompt.pid));
+                            ui.separator();
+                            ui.monospace(format_remote(
+                                Some(&prompt.remote_address),
+                                prompt.remote_port,
+                            ));
+                            ui.separator();
+                            ui.label(format!(
+                                "{}: {}",
+                                lang.pick("协议", "Protocol"),
+                                if prompt.protocol.trim().is_empty() {
+                                    "-"
+                                } else {
+                                    prompt.protocol.as_str()
+                                }
+                            ));
+                            ui.separator();
+                            ui.label(format_local_time(prompt.time_unix_ms));
+                        });
+                        let mut action: Option<&'static str> = None;
+                        ui.add_enabled_ui(!busy, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button(lang.pick("允许联网", "Allow")).clicked() {
+                                    action = Some("allow");
+                                }
+                                if ui.button(lang.pick("禁止联网", "Block")).clicked() {
+                                    action = Some("block");
+                                }
+                                if ui
+                                    .button(lang.pick("仅允许该目标 IP", "Allow target IP only"))
+                                    .clicked()
+                                {
+                                    action = Some("allow_target");
+                                }
+                                if ui
+                                    .button(lang.pick("仅禁止该目标 IP", "Block target IP only"))
+                                    .clicked()
+                                {
+                                    action = Some("block_target");
+                                }
+                            });
+                        });
+                        if let Some(action) = action {
+                            self.spawn_first_request_decision(prompt, action);
+                        }
+                        ui.separator();
+                    }
+                }
+                ui.add_space(4.0);
+                ui.strong(lang.pick(
+                    "历史记录（最近 50 条）",
+                    "History (latest 50)",
+                ));
+                if view.history.is_empty() {
+                    ui.label(lang.pick("暂无历史记录。", "No history yet."));
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("first_request_history")
+                        .max_height(180.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for item in view
+                                .history
+                                .iter()
+                                .filter(|item| {
+                                    first_request_prompt_matches(item, &self.first_request_search)
+                                })
+                                .take(PROMPT_HISTORY_LIMIT)
+                            {
+                                let line = format!(
+                                    "{} | {} | {} | {} | {}",
+                                    format_local_time(
+                                        item.decided_unix_ms.unwrap_or(item.time_unix_ms)
+                                    ),
+                                    prompt_display_name(item),
+                                    format_remote(
+                                        Some(&item.remote_address),
+                                        item.remote_port
+                                    ),
+                                    item.status,
+                                    item.decision_target.as_deref().unwrap_or("-")
+                                );
+                                ui.monospace(line);
+                            }
+                        });
+                }
+            }
+        });
+    }
+
+    fn incident_banner_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(incident) = self.incident_banner.clone() else {
+            return;
+        };
+        let lang = self.lang;
+        let mut dismiss = false;
+        let mut open = false;
+        ui.horizontal(|ui| {
+            let text = format!(
+                "{}: #{}{}{} ({} {})",
+                lang.pick("新事件链提醒", "New incident alert"),
+                incident.id,
+                if incident.title.trim().is_empty() {
+                    ""
+                } else {
+                    " "
+                },
+                incident.title,
+                lang.pick("置信度", "confidence"),
+                incident.confidence
+            );
+            ui.colored_label(TRAFFIC_WARN_COLOR, text)
+                .on_hover_text(lang.pick(
+                    "仅应用内顶部横幅与托盘 tooltip 提示，不弹系统 Toast。",
+                    "In-app top banner and tray tooltip only; no system toast.",
+                ));
+            if ui.small_button(lang.pick("查看", "View")).clicked() {
+                open = true;
+            }
+            if ui.small_button("x").clicked() {
+                dismiss = true;
+            }
+        });
+        if open {
+            self.page = UiPage::Incidents;
+            self.incidents_selected_id = Some(incident.id);
+            self.incident_detail = None;
+            self.incident_detail_error = None;
+            self.spawn_incident_detail_query(incident.id);
+            self.incident_banner = None;
+            self.update_tray_tooltip();
+        } else if dismiss {
+            self.incident_banner = None;
+            self.update_tray_tooltip();
+        }
+    }
+
+    fn first_request_pending_prompt(&self) -> Option<FirstRequestPromptDto> {
+        let view = self.first_request_view.as_ref()?;
+        view.pending
+            .iter()
+            .find(|prompt| !self.first_request_dismissed.contains(&prompt.id))
+            .cloned()
+    }
+
+    fn first_request_modal(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = self.first_request_pending_prompt() else {
+            return;
+        };
+        let lang = self.lang;
+        let busy = self.first_request_busy;
+        let mut action: Option<&'static str> = None;
+        let mut dismiss = false;
+        egui::Window::new(lang.pick("首次联网请求", "First network request"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.strong(prompt_display_name(&prompt));
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("完整路径", "Full path"),
+                    prompt.process_path
+                ));
+                ui.label(format!("PID: {}", prompt.pid));
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("远端地址", "Remote"),
+                    format_remote(Some(&prompt.remote_address), prompt.remote_port)
+                ));
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("协议", "Protocol"),
+                    if prompt.protocol.trim().is_empty() {
+                        "-"
+                    } else {
+                        prompt.protocol.as_str()
+                    }
+                ));
+                ui.label(format!(
+                    "{}: {}",
+                    lang.pick("时间", "Time"),
+                    format_local_time(prompt.time_unix_ms)
+                ));
+                ui.add_space(6.0);
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(lang.pick("允许联网", "Allow")).clicked() {
+                            action = Some("allow");
+                        }
+                        if ui.button(lang.pick("禁止联网", "Block")).clicked() {
+                            action = Some("block");
+                        }
+                        if ui
+                            .button(lang.pick("仅允许该目标 IP", "Allow target IP only"))
+                            .clicked()
+                        {
+                            action = Some("allow_target");
+                        }
+                        if ui
+                            .button(lang.pick("仅禁止该目标 IP", "Block target IP only"))
+                            .clicked()
+                        {
+                            action = Some("block_target");
+                        }
+                        if ui.button(lang.pick("稍后处理", "Decide later")).clicked() {
+                            dismiss = true;
+                        }
+                    });
+                });
+            });
+        if let Some(action) = action {
+            self.spawn_first_request_decision(&prompt, action);
+        }
+        if dismiss {
+            self.first_request_dismissed.insert(prompt.id.clone());
+            ctx.request_repaint();
+        }
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         let before_lang = self.lang;
-        let before_dark = self.dark;
+        let before_theme = self.theme_mode;
 
         ui.heading(self.t(Text::NavSettings));
         ui.add_space(8.0);
@@ -5213,16 +8167,22 @@ impl WagApp {
         });
 
         let theme_label = self.t(Text::Theme);
-        let dark_label = self.t(Text::ThemeDark);
+        let auto_label = self.t(Text::ThemeAuto);
         let light_label = self.t(Text::ThemeLight);
+        let dark_label = self.t(Text::ThemeDark);
         ui.horizontal(|ui| {
             ui.label(theme_label);
-            ui.radio_value(&mut self.dark, true, dark_label);
-            ui.radio_value(&mut self.dark, false, light_label);
+            ui.radio_value(&mut self.theme_mode, ThemeMode::Auto, auto_label);
+            ui.radio_value(&mut self.theme_mode, ThemeMode::Light, light_label);
+            ui.radio_value(&mut self.theme_mode, ThemeMode::Dark, dark_label);
         });
 
-        if self.lang != before_lang || self.dark != before_dark {
-            theme::apply(ui.ctx(), self.dark);
+        if self.theme_mode != before_theme {
+            self.last_system_dark = theme::system_prefers_dark();
+            theme::apply(ui.ctx(), self.theme_mode);
+            self.last_theme_check_ms = self.now_ms();
+        }
+        if self.lang != before_lang || self.theme_mode != before_theme {
             self.save_settings();
         }
 
@@ -5260,6 +8220,85 @@ impl WagApp {
             "退出界面不会删除已有防火墙规则；规则仍在服务中持续生效。",
             "Closing the UI does not remove firewall rules; they remain enforced by the service.",
         ));
+
+        ui.add_space(12.0);
+        ui.separator();
+        ui.heading(lang.pick("受保护模式", "Protected Mode"));
+        let (service_protected, service_owner, service_fingerprint, service_rejections) =
+            match &self.service {
+                ServiceState::Online(payload) => (
+                    Some(payload.protected_mode),
+                    payload.owner_sid.clone(),
+                    payload.key_fingerprint.clone(),
+                    Some(payload.auth_rejections),
+                ),
+                _ => (None, None, None, None),
+            };
+        if self.protected_info.configured {
+            ui.label(format!(
+                "{}: {}",
+                lang.pick("本地受保护模式", "Local protected mode"),
+                lang.pick("已配置", "Configured")
+            ));
+            if let Some(owner) = &self.protected_info.owner_sid {
+                ui.label(format!("Owner SID: {owner}"));
+            }
+            if let Some(fingerprint) = &self.protected_info.key_fingerprint {
+                ui.label(format!("Key fingerprint: {fingerprint}"));
+            }
+        } else {
+            ui.label(format!(
+                "{}: {}",
+                lang.pick("本地受保护模式", "Local protected mode"),
+                lang.pick("未配置", "Not configured")
+            ));
+        }
+        ui.label(format!(
+            "{}: {}",
+            lang.pick("本地请求签名器", "Local request signer"),
+            if self.protected_info.signer_ready {
+                lang.pick("可用（所有请求将自动签名）", "Ready (requests are signed)")
+            } else {
+                lang.pick("不可用", "Unavailable")
+            }
+        ));
+        if let Some(err) = &self.protected_info.error {
+            ui.colored_label(egui::Color32::from_rgb(0xd9, 0x3c, 0x3c), err);
+        }
+        match service_protected {
+            Some(true) => {
+                ui.colored_label(
+                    egui::Color32::from_rgb(0x2e, 0xa0, 0x43),
+                    format!(
+                        "{}: {}",
+                        lang.pick("服务端受保护模式", "Service protected mode"),
+                        lang.pick("已启用", "Enabled")
+                    ),
+                );
+                ui.label(format!(
+                    "Owner SID: {}  Key fingerprint: {}  Auth rejections: {}",
+                    service_owner.as_deref().unwrap_or("-"),
+                    service_fingerprint.as_deref().unwrap_or("-"),
+                    service_rejections.unwrap_or(0)
+                ));
+            }
+            Some(false) => {
+                ui.colored_label(
+                    egui::Color32::from_rgb(0xc9, 0x8b, 0x1f),
+                    format!(
+                        "{}: {}",
+                        lang.pick("服务端受保护模式", "Service protected mode"),
+                        lang.pick("未启用", "Disabled")
+                    ),
+                );
+            }
+            None => {
+                ui.label(lang.pick(
+                    "服务离线，无法查询服务端受保护模式状态。",
+                    "Service offline; service protected mode status unavailable.",
+                ));
+            }
+        }
 
         ui.add_space(12.0);
         ui.separator();
@@ -5326,16 +8365,556 @@ impl eframe::App for WagApp {
         self.poll_background();
         self.pump_auto_blocks();
         self.pump_toasts();
+        self.maybe_update_system_theme(ui.ctx(), now_ms);
         self.maybe_start_refresh(now_ms);
         ui.ctx().request_repaint_after(Duration::from_millis(200));
 
         egui::Panel::top("wag_status_bar").show(ui, |ui| self.status_bar(ui));
+        if self.incident_banner.is_some() {
+            egui::Panel::top("wag_incident_banner").show(ui, |ui| self.incident_banner_bar(ui));
+        }
         egui::Panel::left("wag_nav")
             .resizable(false)
             .exact_size(168.0)
             .show(ui, |ui| self.nav_panel(ui));
         egui::CentralPanel::default().show(ui, |ui| self.central_panel(ui));
+        self.first_request_modal(ui.ctx());
     }
+}
+
+fn format_remote(address: Option<&str>, port: u32) -> String {
+    let Some(address) = address.map(str::trim).filter(|address| !address.is_empty()) else {
+        return "-".to_string();
+    };
+    if port == 0 {
+        address.to_string()
+    } else if address.contains(':') && !address.starts_with('[') {
+        format!("[{address}]:{port}")
+    } else {
+        format!("{address}:{port}")
+    }
+}
+
+fn first_request_prompt_matches(prompt: &FirstRequestPromptDto, query: &str) -> bool {
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let fields: [&str; 8] = [
+        &prompt.id,
+        &prompt.process_name,
+        &prompt.process_path,
+        &prompt.remote_address,
+        &prompt.protocol,
+        &prompt.status,
+        prompt.decision_target.as_deref().unwrap_or(""),
+        "",
+    ];
+    fields
+        .iter()
+        .any(|field| field.to_ascii_lowercase().contains(&query))
+        || prompt.pid.to_string().contains(&query)
+        || prompt.remote_port.to_string().contains(&query)
+}
+
+fn prompt_display_name(prompt: &FirstRequestPromptDto) -> &str {
+    if !prompt.process_name.trim().is_empty() {
+        prompt.process_name.as_str()
+    } else if !prompt.process_path.trim().is_empty() {
+        prompt.process_path.as_str()
+    } else {
+        "(unknown)"
+    }
+}
+
+fn first_request_action_label(action: &str) -> (&'static str, &'static str) {
+    match action {
+        "allow" => ("允许联网", "allow"),
+        "block" => ("禁止联网", "block"),
+        "allow_target" => ("仅允许目标 IP", "allow_target"),
+        "block_target" => ("仅禁止目标 IP", "block_target"),
+        _ => ("处理", "decide"),
+    }
+}
+
+fn first_request_decision_params(prompt: &FirstRequestPromptDto, action: &str) -> Value {
+    json!({
+        "promptId": prompt.id,
+        "action": action,
+        "targetIp": prompt.remote_address,
+    })
+}
+
+fn severity_color(severity: &str) -> egui::Color32 {
+    match severity.trim().to_ascii_lowercase().as_str() {
+        "critical" | "high" => TRAFFIC_WARN_COLOR,
+        "medium" => TRAFFIC_CAUTION_COLOR,
+        "low" | "info" => TRAFFIC_OK_COLOR,
+        _ => egui::Color32::GRAY,
+    }
+}
+
+fn ids_sensitivity_label(value: &str, lang: Lang) -> &'static str {
+    if value.eq_ignore_ascii_case("conservative") {
+        lang.pick("保守", "Conservative")
+    } else {
+        lang.pick("标准", "Standard")
+    }
+}
+
+fn ids_suppress_duration_label(index: usize, lang: Lang) -> &'static str {
+    match index {
+        0 => lang.pick("1 小时", "1 hour"),
+        1 => lang.pick("24 小时", "24 hours"),
+        _ => lang.pick("永久", "Permanent"),
+    }
+}
+
+fn ids_alert_unread(status: &str) -> bool {
+    let status = status.trim();
+    status.is_empty() || status.eq_ignore_ascii_case("new")
+}
+
+fn ids_alert_status_label(status: &str, lang: Lang) -> &'static str {
+    let status = status.trim();
+    if status.is_empty() || status.eq_ignore_ascii_case("new") {
+        lang.pick("未读", "New")
+    } else if status.eq_ignore_ascii_case("ack")
+        || status.eq_ignore_ascii_case("acked")
+        || status.eq_ignore_ascii_case("acknowledged")
+    {
+        lang.pick("已读", "Acked")
+    } else if status.eq_ignore_ascii_case("suppressed") {
+        lang.pick("已抑制", "Suppressed")
+    } else {
+        lang.pick("其它", "Other")
+    }
+}
+
+fn ids_alert_matches(alert: &IdsAlertDto, query: &str) -> bool {
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let fields: [&str; 10] = [
+        &alert.id,
+        &alert.rule_id,
+        &alert.rule_name,
+        &alert.process_name,
+        alert.process_path.as_deref().unwrap_or(""),
+        &alert.target,
+        &alert.evidence,
+        &alert.status,
+        alert.remote_address.as_deref().unwrap_or(""),
+        alert.protocol.as_deref().unwrap_or(""),
+    ];
+    fields
+        .iter()
+        .any(|field| field.to_ascii_lowercase().contains(&query))
+        || alert.pid.to_string().contains(&query)
+}
+
+fn filtered_ids_alerts<'a>(
+    alerts: &'a [IdsAlertDto],
+    query: &str,
+    only_unread: bool,
+) -> Vec<&'a IdsAlertDto> {
+    alerts
+        .iter()
+        .filter(|alert| {
+            (!only_unread || ids_alert_unread(&alert.status)) && ids_alert_matches(alert, query)
+        })
+        .collect()
+}
+
+fn network_category_label(category: &str, lang: Lang) -> &'static str {
+    match category {
+        "malware" => lang.pick("恶意软件", "Malware"),
+        "exploit" => lang.pick("漏洞利用", "Exploit"),
+        "dns" => "DNS",
+        "ja3" => "JA3",
+        "coinminer" => lang.pick("挖矿", "Coinminer"),
+        "phishing" => lang.pick("钓鱼", "Phishing"),
+        "web_client" => lang.pick("Web 客户端", "Web client"),
+        _ => lang.pick("其他", "Other"),
+    }
+}
+
+fn network_profile_label(profile: &str, lang: Lang) -> &'static str {
+    match profile {
+        "standard" => lang.pick("标准", "Standard"),
+        "full" => lang.pick("全量", "Full"),
+        _ => lang.pick("精选", "Curated"),
+    }
+}
+
+fn network_block_kind_label(kind: &str, lang: Lang) -> &'static str {
+    match kind {
+        "ip" => "IP",
+        "connection" => lang.pick("连接", "Connection"),
+        _ => lang.pick("IP:端口", "IP:port"),
+    }
+}
+
+fn network_alert_category(alert: &NetworkAlertDto) -> &str {
+    let rule_category = alert.rule_category.trim();
+    if rule_category.is_empty() {
+        alert.category.trim()
+    } else {
+        rule_category
+    }
+}
+
+fn network_alert_matches(alert: &NetworkAlertDto, query: &str) -> bool {
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let fields: [&str; 14] = [
+        &alert.id,
+        &alert.signature,
+        &alert.category,
+        &alert.rule_category,
+        &alert.protocol,
+        &alert.app_proto,
+        &alert.local_address,
+        &alert.remote_address,
+        &alert.process_name,
+        alert.process_path.as_deref().unwrap_or(""),
+        &alert.evidence,
+        &alert.status,
+        &alert.block_state,
+        &alert.severity,
+    ];
+    fields
+        .iter()
+        .any(|field| field.to_ascii_lowercase().contains(&query))
+        || alert.pid.to_string().contains(&query)
+        || alert.remote_port.to_string().contains(&query)
+}
+
+fn filtered_network_alerts<'a>(
+    alerts: &'a [NetworkAlertDto],
+    query: &str,
+    min_confidence: i32,
+    category_filter: &str,
+) -> Vec<&'a NetworkAlertDto> {
+    alerts
+        .iter()
+        .filter(|alert| {
+            let confidence_ok = min_confidence <= 0 || alert.confidence >= min_confidence;
+            let category = network_alert_category(alert);
+            let category_ok = if category_filter.is_empty() {
+                true
+            } else if category_filter == NETWORK_UNCATEGORIZED {
+                category.is_empty()
+            } else {
+                category.eq_ignore_ascii_case(category_filter)
+            };
+            confidence_ok && category_ok && network_alert_matches(alert, query)
+        })
+        .collect()
+}
+
+fn network_block_target_for(alert: &NetworkAlertDto, kind: &str) -> Option<String> {
+    let remote = alert.remote_address.trim();
+    if remote.is_empty() {
+        return None;
+    }
+    match kind {
+        "ip" => Some(remote.to_string()),
+        "connection" => {
+            let local = alert.local_address.trim();
+            if local.is_empty() {
+                Some(format_remote(Some(remote), alert.remote_port))
+            } else {
+                Some(format!(
+                    "{} -> {}",
+                    format_remote(Some(local), alert.local_port),
+                    format_remote(Some(remote), alert.remote_port)
+                ))
+            }
+        }
+        _ => Some(format_remote(Some(remote), alert.remote_port)),
+    }
+}
+
+fn incidents_query_params(status_filter: &str, story_filter: &str, min_confidence: i32) -> Value {
+    let mut map = serde_json::Map::new();
+    let status = status_filter.trim();
+    if !status.is_empty() && status != "all" {
+        map.insert("status".to_string(), Value::String(status.to_string()));
+    }
+    let story = story_filter.trim();
+    if !story.is_empty() && story != "all" {
+        map.insert("story".to_string(), Value::String(story.to_string()));
+    }
+    if min_confidence > 0 {
+        map.insert("minConfidence".to_string(), json!(min_confidence));
+    }
+    if map.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(map)
+    }
+}
+
+fn filtered_incidents<'a>(
+    incidents: &'a [IncidentDto],
+    search: &str,
+    status_filter: &str,
+    story_filter: &str,
+    min_confidence: i32,
+) -> Vec<&'a IncidentDto> {
+    let query = search.trim().to_ascii_lowercase();
+    incidents
+        .iter()
+        .filter(|incident| {
+            let status_ok = status_filter.trim().is_empty()
+                || status_filter == "all"
+                || incident.status.eq_ignore_ascii_case(status_filter);
+            let story_ok = story_filter.trim().is_empty()
+                || story_filter == "all"
+                || incident.story.eq_ignore_ascii_case(story_filter);
+            let confidence_ok = min_confidence <= 0 || incident.confidence >= min_confidence;
+            let search_ok = query.is_empty()
+                || incident.title.to_ascii_lowercase().contains(&query)
+                || incident.story.to_ascii_lowercase().contains(&query);
+            status_ok && story_ok && confidence_ok && search_ok
+        })
+        .collect()
+}
+
+fn detect_new_active_incidents(
+    incidents: &[IncidentDto],
+    seen: &mut HashSet<i64>,
+) -> Option<IncidentDto> {
+    let mut newest: Option<IncidentDto> = None;
+    for incident in incidents {
+        if incident.status.eq_ignore_ascii_case("active")
+            && incident.confidence >= INCIDENT_ALERT_CONFIDENCE
+            && seen.insert(incident.id)
+        {
+            newest = Some(incident.clone());
+        }
+    }
+    newest
+}
+
+fn incident_status_label(value: &str, lang: Lang) -> &'static str {
+    match value.trim() {
+        "active" => lang.pick("活动", "Active"),
+        "resolved" => lang.pick("已解决", "Resolved"),
+        "dismissed" => lang.pick("已忽略", "Dismissed"),
+        "all" | "" => lang.pick("全部", "All"),
+        _ => lang.pick("其它", "Other"),
+    }
+}
+
+fn incident_story_label(value: &str, lang: Lang) -> &'static str {
+    match value.trim() {
+        "script_delivery" => lang.pick("脚本投递", "Script delivery"),
+        "lolbin_c2" => "LOLBin C2",
+        "block_evasion" => lang.pick("阻断规避", "Block evasion"),
+        "all" | "" => lang.pick("全部", "All"),
+        _ => lang.pick("其它", "Other"),
+    }
+}
+
+fn incident_verdict_label(value: &str, lang: Lang) -> &'static str {
+    match value.trim() {
+        "false_positive" => lang.pick("标记误报", "False positive"),
+        "resolved" => lang.pick("已解决", "Resolved"),
+        "allowed" => lang.pick("允许", "Allow"),
+        "blocked" => lang.pick("阻断", "Block"),
+        _ => lang.pick("其它", "Other"),
+    }
+}
+
+fn format_incident_node(node: &contracts::IncidentNodeDto, lang: Lang) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let kind = if node.kind.trim().is_empty() {
+        "node"
+    } else {
+        node.kind.as_str()
+    };
+    parts.push(format!("#{} {}", node.id, kind));
+    if node.observed_unix_ms > 0 {
+        parts.push(format_local_time(node.observed_unix_ms));
+    }
+    if !node.source.trim().is_empty() {
+        parts.push(node.source.clone());
+    }
+    let process = match node
+        .exe_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        Some(path) => format!("{path} (PID {})", node.pid),
+        None => format!("PID {}", node.pid),
+    };
+    parts.push(process);
+    let remote = format_remote(node.remote.as_deref(), node.remote_port);
+    if remote != "-" {
+        parts.push(format!("{} {remote}", lang.pick("远端", "remote")));
+    }
+    if let Some(domain) = node
+        .domain
+        .as_deref()
+        .map(str::trim)
+        .filter(|domain| !domain.is_empty())
+    {
+        parts.push(format!("{} {domain}", lang.pick("域名", "domain")));
+    }
+    if let Some(signature) = node
+        .signature_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|signature| !signature.is_empty())
+    {
+        parts.push(format!("{} {signature}", lang.pick("签名", "sig")));
+    }
+    if let Some(category) = node
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|category| !category.is_empty())
+    {
+        parts.push(format!("{} {category}", lang.pick("分类", "category")));
+    }
+    parts.push(format!(
+        "{} {}",
+        lang.pick("置信度", "conf"),
+        node.confidence
+    ));
+    if !node.verdict.trim().is_empty() && !node.verdict.eq_ignore_ascii_case("none") {
+        parts.push(format!("verdict={}", node.verdict));
+    }
+    if node.uncertain {
+        parts.push(lang.pick("不确定", "uncertain").to_string());
+    }
+    parts.join(" | ")
+}
+
+fn incident_timeline_text(incident: &IncidentDto, lang: Lang) -> String {
+    if incident.nodes.is_empty() {
+        return lang.pick("暂无节点。", "No nodes.").to_string();
+    }
+    let mut nodes: Vec<&contracts::IncidentNodeDto> = incident.nodes.iter().collect();
+    nodes.sort_by(|a, b| {
+        a.observed_unix_ms
+            .cmp(&b.observed_unix_ms)
+            .then(a.id.cmp(&b.id))
+    });
+    nodes
+        .iter()
+        .map(|node| format_incident_node(node, lang))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn incident_tree_text(incident: &IncidentDto, lang: Lang) -> String {
+    if incident.nodes.is_empty() {
+        return lang.pick("暂无节点。", "No nodes.").to_string();
+    }
+    let nodes_by_id: HashMap<i64, &contracts::IncidentNodeDto> =
+        incident.nodes.iter().map(|node| (node.id, node)).collect();
+    let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut has_parent: HashSet<i64> = HashSet::new();
+    for edge in &incident.edges {
+        if edge.relation.eq_ignore_ascii_case("spawned")
+            && nodes_by_id.contains_key(&edge.from_node_id)
+            && nodes_by_id.contains_key(&edge.to_node_id)
+        {
+            children
+                .entry(edge.from_node_id)
+                .or_default()
+                .push(edge.to_node_id);
+            has_parent.insert(edge.to_node_id);
+        }
+    }
+    for kids in children.values_mut() {
+        kids.sort_by_key(|id| {
+            nodes_by_id
+                .get(id)
+                .map(|node| (node.observed_unix_ms, *id))
+                .unwrap_or((0, *id))
+        });
+        kids.dedup();
+    }
+    let mut roots: Vec<i64> = incident
+        .nodes
+        .iter()
+        .filter(|node| !has_parent.contains(&node.id))
+        .map(|node| node.id)
+        .collect();
+    roots.sort_by_key(|id| {
+        nodes_by_id
+            .get(id)
+            .map(|node| (node.observed_unix_ms, *id))
+            .unwrap_or((0, *id))
+    });
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut visited: HashSet<i64> = HashSet::new();
+    let mut stack: Vec<(i64, usize)> = roots.into_iter().rev().map(|id| (id, 0)).collect();
+    while let Some((id, depth)) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let Some(node) = nodes_by_id.get(&id) else {
+            continue;
+        };
+        lines.push(format!(
+            "{}{}",
+            "  ".repeat(depth),
+            format_incident_node(node, lang)
+        ));
+        if let Some(kids) = children.get(&id) {
+            for kid in kids.iter().rev() {
+                stack.push((*kid, depth + 1));
+            }
+        }
+    }
+    // 未通过 spawned 边连到根节点的节点按时间顺序补在末尾。
+    let mut remaining: Vec<&contracts::IncidentNodeDto> = incident
+        .nodes
+        .iter()
+        .filter(|node| !visited.contains(&node.id))
+        .collect();
+    remaining.sort_by_key(|node| (node.observed_unix_ms, node.id));
+    for node in remaining {
+        lines.push(format_incident_node(node, lang));
+    }
+    lines.join("\n")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IncidentExportFormat {
+    Json,
+    Markdown,
+}
+
+fn export_incident_file(
+    incident: &IncidentDto,
+    local_data_dir: &Path,
+    format: IncidentExportFormat,
+) -> Result<PathBuf, String> {
+    let dir = local_data_dir.join("exports");
+    std::fs::create_dir_all(&dir).map_err(|err| format!("创建导出目录失败: {err}"))?;
+    let (content, extension) = match format {
+        IncidentExportFormat::Json => (
+            incidents::export_incident_json(incident)
+                .map_err(|err| format!("导出 JSON 失败: {err}"))?,
+            "json",
+        ),
+        IncidentExportFormat::Markdown => (incidents::export_incident_markdown(incident), "md"),
+    };
+    let path = dir.join(format!("incident-{}.{extension}", incident.id));
+    std::fs::write(&path, content)
+        .map_err(|err| format!("写入导出文件失败 {}: {err}", path.display()))?;
+    Ok(path)
 }
 
 fn parse_allow_list(input: &str) -> Vec<String> {
@@ -5355,14 +8934,21 @@ fn parse_allow_list(input: &str) -> Vec<String> {
     out
 }
 
-fn lang_tray_tooltip(lang: Lang, alert: bool) -> &'static str {
-    if alert {
-        lang.pick(
+fn lang_tray_tooltip(lang: Lang, new_program: bool, incident: bool) -> &'static str {
+    match (new_program, incident) {
+        (true, true) => lang.pick(
+            "WinAppGuard - 新程序与事件链提醒",
+            "WinAppGuard - New program & incident alerts",
+        ),
+        (true, false) => lang.pick(
             "WinAppGuard - 新程序联网提醒",
             "WinAppGuard - New program alert",
-        )
-    } else {
-        "WinAppGuard"
+        ),
+        (false, true) => lang.pick(
+            "WinAppGuard - 新事件链提醒",
+            "WinAppGuard - New incident alert",
+        ),
+        (false, false) => "WinAppGuard",
     }
 }
 
@@ -5561,6 +9147,68 @@ fn lan_blocks_table(ui: &mut egui::Ui, lang: Lang, blocks: &[LanBlockDto]) {
                 });
             });
         });
+}
+
+fn summary_rule_sort_key(
+    summary: &crate::p1::ProgramSummary,
+    rules: &[RuleDto],
+    lang: Lang,
+) -> String {
+    rule_state_label(rule_state_for(&summary.path, rules), lang).to_string()
+}
+
+fn summary_sign_sort_key(
+    summary: &crate::p1::ProgramSummary,
+    signatures: &HashMap<String, SignatureStatus>,
+    lang: Lang,
+) -> String {
+    let status = signatures
+        .get(&summary.path)
+        .copied()
+        .unwrap_or(SignatureStatus::Error(-1));
+    signature_label(status, lang).to_string()
+}
+
+fn sortable_header<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    label: &str,
+    lang: Lang,
+    column: T,
+    current: Option<T>,
+    ascending: bool,
+    pending: &mut Option<(T, bool)>,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.strong(label);
+        let active = current == Some(column);
+        let inactive = ui.visuals().weak_text_color();
+        let active_color = egui::Color32::from_rgb(0x3b, 0x82, 0xf6);
+        let asc_color = if active && ascending {
+            active_color
+        } else {
+            inactive
+        };
+        let desc_color = if active && !ascending {
+            active_color
+        } else {
+            inactive
+        };
+        if ui
+            .add(egui::Button::new(egui::RichText::new("▲").small().color(asc_color)).frame(false))
+            .on_hover_text(lang.pick("升序", "Ascending"))
+            .clicked()
+        {
+            *pending = Some((column, true));
+        }
+        if ui
+            .add(egui::Button::new(egui::RichText::new("▼").small().color(desc_color)).frame(false))
+            .on_hover_text(lang.pick("降序", "Descending"))
+            .clicked()
+        {
+            *pending = Some((column, false));
+        }
+    });
 }
 
 fn signature_label(status: SignatureStatus, lang: Lang) -> &'static str {
@@ -5924,25 +9572,35 @@ mod tests {
     fn settings_default_and_serde_roundtrip() {
         let defaults: UiSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(defaults.language, "zh");
-        assert!(defaults.dark);
+        assert_eq!(defaults.theme_mode, ThemeMode::Auto);
         assert!(!defaults.new_program_mode_enabled);
         assert!(!defaults.new_program_auto_block);
 
         let legacy: UiSettings = serde_json::from_str(r#"{"language":"en","dark":false}"#).unwrap();
         assert_eq!(legacy.language, "en");
+        assert_eq!(legacy.theme_mode, ThemeMode::Light);
         assert!(!legacy.new_program_mode_enabled);
         assert!(!legacy.new_program_auto_block);
 
+        let legacy_dark: UiSettings = serde_json::from_str(r#"{"dark":true}"#).unwrap();
+        assert_eq!(legacy_dark.theme_mode, ThemeMode::Dark);
+
+        let explicit: UiSettings =
+            serde_json::from_str(r#"{"themeMode":"dark","dark":false}"#).unwrap();
+        assert_eq!(explicit.theme_mode, ThemeMode::Dark);
+
         let custom = UiSettings {
             language: "en".to_string(),
-            dark: false,
+            theme_mode: ThemeMode::Dark,
             new_program_mode_enabled: true,
             new_program_auto_block: true,
         };
         let json = serde_json::to_string(&custom).unwrap();
+        assert!(json.contains("\"themeMode\":\"dark\""));
+        assert!(!json.contains("\"dark\":"));
         let parsed: UiSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.language, "en");
-        assert!(!parsed.dark);
+        assert_eq!(parsed.theme_mode, ThemeMode::Dark);
         assert!(parsed.new_program_mode_enabled);
         assert!(parsed.new_program_auto_block);
     }
@@ -5958,14 +9616,17 @@ mod tests {
         let store = JsonStateFile::<UiSettings>::new(&path, SETTINGS_SCHEMA);
         let value = UiSettings {
             language: "en".to_string(),
-            dark: false,
+            theme_mode: ThemeMode::Light,
             new_program_mode_enabled: true,
             new_program_auto_block: true,
         };
         store.save(&value).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"themeMode\": \"light\""));
+        assert!(!raw.contains("\"dark\":"));
         let loaded = store.load().unwrap().expect("settings file");
         assert_eq!(loaded.value.language, value.language);
-        assert_eq!(loaded.value.dark, value.dark);
+        assert_eq!(loaded.value.theme_mode, value.theme_mode);
         assert_eq!(
             loaded.value.new_program_mode_enabled,
             value.new_program_mode_enabled
@@ -5979,7 +9640,7 @@ mod tests {
 
     #[test]
     fn pages_have_unique_non_empty_titles_in_both_languages() {
-        assert_eq!(UiPage::ALL.len(), 10);
+        assert_eq!(UiPage::ALL.len(), 12);
         for lang in Lang::ALL {
             let titles: Vec<&str> = UiPage::ALL.iter().map(|p| p.title(lang)).collect();
             assert!(titles.iter().all(|t| !t.is_empty()));
@@ -5988,6 +9649,13 @@ mod tests {
         }
         assert_eq!(UiPage::NewPrograms.title(Lang::Zh), "新程序联网提醒");
         assert_eq!(UiPage::NewPrograms.title(Lang::En), "New Program Alerts");
+        assert_eq!(UiPage::NetworkDetection.title(Lang::Zh), "网络检测");
+        assert_eq!(
+            UiPage::NetworkDetection.title(Lang::En),
+            "Network Detection"
+        );
+        assert_eq!(UiPage::Incidents.title(Lang::Zh), "事件链");
+        assert_eq!(UiPage::Incidents.title(Lang::En), "Incidents");
     }
 
     #[test]
@@ -6001,6 +9669,7 @@ mod tests {
             scope: String::new(),
             group: "work".to_string(),
             enabled: true,
+            remote_ip: None,
         }];
         assert_eq!(collect_groups(&rules), vec!["work".to_string()]);
         assert!(group_matches("work", "work"));
@@ -6510,5 +10179,270 @@ mod tests {
         assert_eq!(security.events[0].category, "ipv6");
         assert_eq!(security.trusted, vec!["fe80::1"]);
         assert_eq!(security.blocks[0].category, "ipv6");
+    }
+
+    fn sample_ids_alert(id: &str, status: &str) -> IdsAlertDto {
+        IdsAlertDto {
+            id: id.to_string(),
+            time_unix_ms: 1_700_000_000_000,
+            severity: "high".to_string(),
+            rule_id: "ids.beaconing".to_string(),
+            rule_name: "Beaconing".to_string(),
+            pid: 42,
+            process_name: "evil.exe".to_string(),
+            process_path: Some(r"C:\Temp\evil.exe".to_string()),
+            target: "api.example.com".to_string(),
+            evidence: "periodic".to_string(),
+            status: status.to_string(),
+            remote_address: Some("203.0.113.5".to_string()),
+            remote_port: 443,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ids_alert_filters_search_unread_and_params() {
+        let alerts = vec![
+            sample_ids_alert("a1", "new"),
+            sample_ids_alert("a2", "acked"),
+        ];
+        assert_eq!(filtered_ids_alerts(&alerts, "", false).len(), 2);
+        assert_eq!(filtered_ids_alerts(&alerts, "", true).len(), 1);
+        assert_eq!(filtered_ids_alerts(&alerts, "", true)[0].id, "a1");
+        assert_eq!(filtered_ids_alerts(&alerts, "EVIL", false).len(), 2);
+        assert_eq!(filtered_ids_alerts(&alerts, "beaconing", false).len(), 2);
+        assert!(filtered_ids_alerts(&alerts, "nomatch", false).is_empty());
+        assert!(ids_alert_unread("new"));
+        assert!(ids_alert_unread(""));
+        assert!(!ids_alert_unread("acked"));
+        assert_eq!(ids_alert_status_label("new", Lang::Zh), "未读");
+        assert_eq!(ids_alert_status_label("acked", Lang::En), "Acked");
+        assert_eq!(ids_sensitivity_label("conservative", Lang::Zh), "保守");
+        assert_eq!(ids_suppress_duration_label(2, Lang::En), "Permanent");
+    }
+
+    fn sample_network_alert(id: &str, confidence: i32, category: &str) -> NetworkAlertDto {
+        NetworkAlertDto {
+            id: id.to_string(),
+            time_unix_ms: 1_700_000_000_000,
+            severity: "high".to_string(),
+            category: String::new(),
+            rule_category: category.to_string(),
+            confidence,
+            protocol: "tcp".to_string(),
+            local_address: "192.168.1.2".to_string(),
+            local_port: 50000,
+            remote_address: "203.0.113.9".to_string(),
+            remote_port: 443,
+            process_name: "browser.exe".to_string(),
+            evidence: "et notice".to_string(),
+            status: "new".to_string(),
+            block_state: "none".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn network_alert_filters_and_block_targets() {
+        let alerts = vec![
+            sample_network_alert("n1", 85, "malware"),
+            sample_network_alert("n2", 60, ""),
+            sample_network_alert("n3", 40, "dns"),
+        ];
+        assert_eq!(filtered_network_alerts(&alerts, "", 0, "").len(), 3);
+        assert_eq!(filtered_network_alerts(&alerts, "", 60, "").len(), 2);
+        assert_eq!(filtered_network_alerts(&alerts, "", 80, "").len(), 1);
+        assert_eq!(
+            filtered_network_alerts(&alerts, "", 0, NETWORK_UNCATEGORIZED).len(),
+            1
+        );
+        assert_eq!(filtered_network_alerts(&alerts, "", 0, "malware").len(), 1);
+        assert_eq!(filtered_network_alerts(&alerts, "browser", 0, "").len(), 3);
+        assert_eq!(filtered_network_alerts(&alerts, "n3", 0, "").len(), 1);
+
+        let alert = &alerts[0];
+        assert_eq!(
+            network_block_target_for(alert, "ip-port").as_deref(),
+            Some("203.0.113.9:443")
+        );
+        assert_eq!(
+            network_block_target_for(alert, "ip").as_deref(),
+            Some("203.0.113.9")
+        );
+        assert_eq!(
+            network_block_target_for(alert, "connection").as_deref(),
+            Some("192.168.1.2:50000 -> 203.0.113.9:443")
+        );
+        assert_eq!(network_profile_label("full", Lang::Zh), "全量");
+        assert_eq!(network_block_kind_label("ip-port", Lang::En), "IP:port");
+        assert_eq!(network_category_label("coinminer", Lang::Zh), "挖矿");
+    }
+
+    fn sample_incident(id: i64, status: &str, confidence: i32) -> IncidentDto {
+        IncidentDto {
+            id,
+            story: "script_delivery".to_string(),
+            title: format!("incident {id}"),
+            status: status.to_string(),
+            confidence,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn incident_query_params_and_filters() {
+        assert!(incidents_query_params("all", "all", 0).is_null());
+        let params = incidents_query_params("active", "lolbin_c2", 80);
+        assert_eq!(params["status"], "active");
+        assert_eq!(params["story"], "lolbin_c2");
+        assert_eq!(params["minConfidence"], 80);
+
+        let incidents = vec![
+            sample_incident(1, "active", 90),
+            sample_incident(2, "resolved", 70),
+            sample_incident(3, "dismissed", 85),
+        ];
+        assert_eq!(filtered_incidents(&incidents, "", "all", "all", 0).len(), 3);
+        assert_eq!(
+            filtered_incidents(&incidents, "", "active", "all", 0).len(),
+            1
+        );
+        assert_eq!(
+            filtered_incidents(&incidents, "", "all", "script_delivery", 80).len(),
+            2
+        );
+        assert_eq!(
+            filtered_incidents(&incidents, "incident 2", "all", "all", 0).len(),
+            1
+        );
+        assert!(filtered_incidents(&incidents, "missing", "all", "all", 0).is_empty());
+
+        let mut seen = HashSet::new();
+        let first = detect_new_active_incidents(&incidents, &mut seen);
+        assert_eq!(first.map(|incident| incident.id), Some(1));
+        assert!(detect_new_active_incidents(&incidents, &mut seen).is_none());
+        let more = vec![
+            sample_incident(1, "active", 90),
+            sample_incident(4, "active", 79),
+            sample_incident(5, "active", 80),
+        ];
+        assert_eq!(
+            detect_new_active_incidents(&more, &mut seen).map(|incident| incident.id),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn incident_timeline_and_tree_text_render_nodes() {
+        let incident = IncidentDto {
+            id: 9,
+            story: "script_delivery".to_string(),
+            title: "chain".to_string(),
+            status: "active".to_string(),
+            confidence: 85,
+            root_pid: 100,
+            nodes: vec![
+                contracts::IncidentNodeDto {
+                    id: 1,
+                    kind: "process".to_string(),
+                    observed_unix_ms: 1000,
+                    source: "process".to_string(),
+                    exe_path: Some(r"C:\Windows\System32\cmd.exe".to_string()),
+                    pid: 100,
+                    confidence: 80,
+                    verdict: "none".to_string(),
+                    ..Default::default()
+                },
+                contracts::IncidentNodeDto {
+                    id: 2,
+                    kind: "network".to_string(),
+                    observed_unix_ms: 2000,
+                    source: "net".to_string(),
+                    remote: Some("203.0.113.1".to_string()),
+                    remote_port: 443,
+                    domain: Some("example.com".to_string()),
+                    confidence: 90,
+                    uncertain: true,
+                    verdict: "none".to_string(),
+                    ..Default::default()
+                },
+            ],
+            edges: vec![contracts::IncidentEdgeDto {
+                from_node_id: 1,
+                to_node_id: 2,
+                relation: "spawned".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let timeline = incident_timeline_text(&incident, Lang::En);
+        let lines: Vec<&str> = timeline.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("cmd.exe"));
+        assert!(lines[1].contains("203.0.113.1:443"));
+        assert!(lines[1].contains("example.com"));
+        assert!(lines[1].contains("uncertain"));
+
+        let tree = incident_tree_text(&incident, Lang::Zh);
+        let lines: Vec<&str> = tree.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("#1"));
+        assert!(lines[1].starts_with("  #2"));
+        assert!(incident_timeline_text(&IncidentDto::default(), Lang::Zh).contains("暂无"));
+    }
+
+    #[test]
+    fn first_request_decision_params_include_target_ip() {
+        let prompt = FirstRequestPromptDto {
+            id: "p1".to_string(),
+            pid: 7,
+            process_name: "app.exe".to_string(),
+            process_path: r"C:\Apps\app.exe".to_string(),
+            remote_address: "203.0.113.4".to_string(),
+            remote_port: 443,
+            protocol: "tcp".to_string(),
+            time_unix_ms: 1,
+            ..Default::default()
+        };
+        let params = first_request_decision_params(&prompt, "allow_target");
+        assert_eq!(params["promptId"], "p1");
+        assert_eq!(params["action"], "allow_target");
+        assert_eq!(params["targetIp"], "203.0.113.4");
+        assert_eq!(prompt_display_name(&prompt), "app.exe");
+        assert_eq!(first_request_action_label("block_target").1, "block_target");
+        assert!(first_request_prompt_matches(&prompt, ""));
+        assert!(first_request_prompt_matches(&prompt, "APP.EXE"));
+        assert!(first_request_prompt_matches(&prompt, "203.0.113.4"));
+        assert!(first_request_prompt_matches(&prompt, "7"));
+        assert!(!first_request_prompt_matches(&prompt, "missing"));
+    }
+
+    #[test]
+    fn incident_export_writes_json_and_markdown_under_exports() {
+        let dir = std::env::temp_dir().join(format!(
+            "wag-ui-export-{}-{}",
+            std::process::id(),
+            corelib::clock::compact_timestamp()
+        ));
+        let incident = sample_incident(77, "active", 90);
+        let json_path = export_incident_file(&incident, &dir, IncidentExportFormat::Json).unwrap();
+        let md_path =
+            export_incident_file(&incident, &dir, IncidentExportFormat::Markdown).unwrap();
+        assert_eq!(json_path.file_name().unwrap(), "incident-77.json");
+        assert_eq!(md_path.file_name().unwrap(), "incident-77.md");
+        assert!(json_path.starts_with(dir.join("exports")));
+        let raw = std::fs::read_to_string(&json_path).unwrap();
+        assert!(raw.contains("\"id\": 77"));
+        let md = std::fs::read_to_string(&md_path).unwrap();
+        assert!(md.contains("incident 77"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tray_tooltip_reflects_alert_sources() {
+        assert_eq!(lang_tray_tooltip(Lang::En, false, false), "WinAppGuard");
+        assert!(lang_tray_tooltip(Lang::En, true, false).contains("New program"));
+        assert!(lang_tray_tooltip(Lang::En, false, true).contains("incident"));
+        assert!(lang_tray_tooltip(Lang::Zh, true, true).contains("事件链"));
     }
 }

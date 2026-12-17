@@ -13,6 +13,19 @@ pub enum SortColumn {
     Path,
 }
 
+/// 汇总表可排序列（独立于原始连接表的列集合）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SummarySortColumn {
+    Process,
+    Pid,
+    Connections,
+    Remote,
+    State,
+    Rule,
+    Sign,
+    Path,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionFilter {
     pub search: String,
@@ -214,6 +227,60 @@ pub fn summarize_connections(connections: &[&TcpConnection]) -> Vec<ProgramSumma
             .then(a.key.cmp(&b.key))
     });
     out
+}
+
+/// 对按程序汇总结果排序；Rule/Sign 列由调用方传入稳定 key（如本地化标签文本）。
+pub fn sort_summaries<F, G>(
+    summaries: &mut [ProgramSummary],
+    column: Option<SummarySortColumn>,
+    ascending: bool,
+    rule_key: F,
+    sign_key: G,
+) where
+    F: Fn(&ProgramSummary) -> String,
+    G: Fn(&ProgramSummary) -> String,
+{
+    let Some(column) = column else {
+        return;
+    };
+    summaries.sort_by(|a, b| {
+        let ord = match column {
+            SummarySortColumn::Process => a
+                .process_name
+                .to_ascii_lowercase()
+                .cmp(&b.process_name.to_ascii_lowercase()),
+            SummarySortColumn::Pid => a.pids.cmp(&b.pids),
+            SummarySortColumn::Connections => a.connection_count.cmp(&b.connection_count),
+            SummarySortColumn::Remote => a
+                .remote_endpoints
+                .join(", ")
+                .to_ascii_lowercase()
+                .cmp(&b.remote_endpoints.join(", ").to_ascii_lowercase()),
+            SummarySortColumn::State => a
+                .state_text()
+                .to_ascii_lowercase()
+                .cmp(&b.state_text().to_ascii_lowercase()),
+            SummarySortColumn::Rule => rule_key(a)
+                .to_ascii_lowercase()
+                .cmp(&rule_key(b).to_ascii_lowercase()),
+            SummarySortColumn::Sign => sign_key(a)
+                .to_ascii_lowercase()
+                .cmp(&sign_key(b).to_ascii_lowercase()),
+            SummarySortColumn::Path => a
+                .path
+                .to_ascii_lowercase()
+                .cmp(&b.path.to_ascii_lowercase()),
+        };
+        let ord = if ascending { ord } else { ord.reverse() };
+        if ord == Ordering::Equal {
+            a.process_name
+                .to_ascii_lowercase()
+                .cmp(&b.process_name.to_ascii_lowercase())
+                .then(a.key.cmp(&b.key))
+        } else {
+            ord
+        }
+    });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -470,6 +537,7 @@ mod tests {
                 scope: String::new(),
                 group: String::new(),
                 enabled: true,
+                remote_ip: None,
             },
             RuleDto {
                 name: "a".to_string(),
@@ -480,6 +548,7 @@ mod tests {
                 scope: String::new(),
                 group: String::new(),
                 enabled: true,
+                remote_ip: None,
             },
             RuleDto {
                 name: "o".to_string(),
@@ -490,6 +559,7 @@ mod tests {
                 scope: String::new(),
                 group: String::new(),
                 enabled: true,
+                remote_ip: None,
             },
             RuleDto {
                 name: "ip".to_string(),
@@ -500,6 +570,7 @@ mod tests {
                 scope: String::new(),
                 group: String::new(),
                 enabled: true,
+                remote_ip: None,
             },
         ];
         assert_eq!(
@@ -528,5 +599,60 @@ mod tests {
             expiry_display("自动解除=重启@2026-12-17T00:00:00Z"),
             "重启后解除（2026-12-17T00:00:00Z）"
         );
+    }
+
+    #[test]
+    fn summary_sorting_is_deterministic_for_each_column() {
+        let connections = sample();
+        let refs: Vec<&TcpConnection> = connections.iter().collect();
+        let base = summarize_connections(&refs);
+
+        let sorted = |col: SummarySortColumn, asc: bool| -> Vec<ProgramSummary> {
+            let mut items = base.clone();
+            sort_summaries(
+                &mut items,
+                Some(col),
+                asc,
+                |s| format!("rule:{}", s.path),
+                |s| format!("sign:{}", s.path),
+            );
+            items
+        };
+
+        let by_count = sorted(SummarySortColumn::Connections, false);
+        assert_eq!(by_count[0].connection_count, 2);
+
+        let by_pid = sorted(SummarySortColumn::Pid, true);
+        let pids: Vec<Vec<u32>> = by_pid.iter().map(|s| s.pids.clone()).collect();
+        let mut expected = pids.clone();
+        expected.sort();
+        assert_eq!(pids, expected);
+
+        for col in [
+            SummarySortColumn::Process,
+            SummarySortColumn::Connections,
+            SummarySortColumn::Remote,
+            SummarySortColumn::State,
+            SummarySortColumn::Rule,
+            SummarySortColumn::Sign,
+            SummarySortColumn::Path,
+        ] {
+            let asc = sorted(col, true);
+            let desc = sorted(col, false);
+            assert_eq!(asc.len(), base.len());
+            assert_eq!(desc.len(), base.len());
+        }
+
+        let mut unsorted = base.clone();
+        sort_summaries(
+            &mut unsorted,
+            None,
+            false,
+            |_| String::new(),
+            |_| String::new(),
+        );
+        let unsorted_keys: Vec<&str> = unsorted.iter().map(|s| s.key.as_str()).collect();
+        let base_keys: Vec<&str> = base.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(unsorted_keys, base_keys);
     }
 }

@@ -7,12 +7,15 @@ license.workspace = true
 [dependencies]
 contracts.workspace = true
 corelib.workspace = true
+protected.workspace = true
+incidents.workspace = true
 eframe.workspace = true
 egui_extras.workspace = true
 tray-icon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Registry"] }
 
 [dev-dependencies]
 serde_json.workspace = true

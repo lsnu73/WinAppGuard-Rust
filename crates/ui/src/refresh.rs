@@ -12,6 +12,10 @@ pub enum RefreshTask {
     Traffic,
     AntiScan,
     Lan,
+    Ids,
+    NetworkDetection,
+    Incidents,
+    FirstRequestPrompt,
 }
 
 impl RefreshTask {
@@ -26,6 +30,10 @@ impl RefreshTask {
             RefreshTask::Traffic => 2000,
             RefreshTask::AntiScan => 1500,
             RefreshTask::Lan => 2000,
+            RefreshTask::Ids => 2000,
+            RefreshTask::NetworkDetection => 2000,
+            RefreshTask::Incidents => 3000,
+            RefreshTask::FirstRequestPrompt => 1000,
         }
     }
 }
@@ -82,6 +90,20 @@ impl UiRefreshScheduler {
     pub fn try_start(&mut self, task: RefreshTask, now_ms: u64) -> bool {
         if !self.should_start(task, now_ms) {
             return false;
+        }
+        self.mark_started(task, now_ms);
+        true
+    }
+
+    /// 忽略自动刷新开关的节流启动（用于首次联网请求弹窗等必须后台轮询的任务）。
+    pub fn try_start_always(&mut self, task: RefreshTask, now_ms: u64) -> bool {
+        if self.is_in_flight(task) {
+            return false;
+        }
+        match self.last_run_ms(task) {
+            None => {}
+            Some(last) if now_ms.saturating_sub(last) >= task.interval_ms() => {}
+            Some(_) => return false,
         }
         self.mark_started(task, now_ms);
         true
@@ -237,5 +259,42 @@ mod tests {
             assert!(!scheduler.try_start(task, task.interval_ms() - 1));
             assert!(scheduler.try_start(task, task.interval_ms()));
         }
+    }
+
+    #[test]
+    fn p7_p8_p9_tasks_have_expected_intervals_and_throttle() {
+        assert_eq!(RefreshTask::Ids.interval_ms(), 2000);
+        assert_eq!(RefreshTask::NetworkDetection.interval_ms(), 2000);
+        assert_eq!(RefreshTask::Incidents.interval_ms(), 3000);
+        assert_eq!(RefreshTask::FirstRequestPrompt.interval_ms(), 1000);
+
+        let tasks = [
+            RefreshTask::Ids,
+            RefreshTask::NetworkDetection,
+            RefreshTask::Incidents,
+            RefreshTask::FirstRequestPrompt,
+        ];
+        let mut scheduler = UiRefreshScheduler::new(true);
+        for task in tasks {
+            assert!(scheduler.try_start(task, 0));
+            assert!(scheduler.is_in_flight(task));
+            scheduler.mark_finished(task);
+        }
+        for task in tasks {
+            assert!(!scheduler.try_start(task, task.interval_ms() - 1));
+            assert!(scheduler.try_start(task, task.interval_ms()));
+        }
+    }
+
+    #[test]
+    fn try_start_always_ignores_auto_refresh_but_respects_interval_and_in_flight() {
+        let mut scheduler = UiRefreshScheduler::new(false);
+        assert!(!scheduler.try_start(RefreshTask::FirstRequestPrompt, 0));
+        assert!(scheduler.try_start_always(RefreshTask::FirstRequestPrompt, 0));
+        assert!(scheduler.is_in_flight(RefreshTask::FirstRequestPrompt));
+        assert!(!scheduler.try_start_always(RefreshTask::FirstRequestPrompt, 1000));
+        scheduler.mark_finished(RefreshTask::FirstRequestPrompt);
+        assert!(!scheduler.try_start_always(RefreshTask::FirstRequestPrompt, 999));
+        assert!(scheduler.try_start_always(RefreshTask::FirstRequestPrompt, 1000));
     }
 }
