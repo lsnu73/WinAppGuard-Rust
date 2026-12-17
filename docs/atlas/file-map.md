@@ -9,8 +9,8 @@
 | 文件 | 主归属功能 | 次要归属 | 说明 |
 |---|---|---|---|
 | `crates/contracts/src/lib.rs` | [控制面协议](features/控制面协议/README.md) | — | 协议版本、管道名、服务名常量与 DTO 导出 |
-| `crates/contracts/src/protocol.rs` | [控制面协议](features/控制面协议/README.md) | — | 帧编解码与请求/响应/状态 DTO |
-| `crates/contracts/src/commands.rs` | [控制面协议](features/控制面协议/README.md) | 新程序联网提醒、反扫描、局域网安全 | 声明命令与 guard/安全检测命令常量 |
+| `crates/contracts/src/protocol.rs` | [控制面协议](features/控制面协议/README.md) | 服务运行时 | 帧编解码、请求/响应/状态 DTO 与模块状态枚举 |
+| `crates/contracts/src/commands.rs` | [控制面协议](features/控制面协议/README.md) | 联网权限、新程序联网提醒、反扫描、局域网安全 | 声明命令与 guard/安全检测命令常量 |
 | `crates/contracts/src/policy.rs` | [控制面协议](features/控制面协议/README.md) | 服务运行时 | 权限等级、客户端身份与命令策略表 |
 | `crates/contracts/src/error.rs` | [控制面协议](features/控制面协议/README.md) | — | 稳定错误码字符串 |
 | `crates/contracts/src/client.rs` | [控制面协议](features/控制面协议/README.md) | 界面外壳与连接扫描 | 命名管道同步客户端 |
@@ -34,13 +34,13 @@
 | `crates/svc/src/main.rs` | [服务运行时](features/服务运行时/README.md) | — | 服务 CLI 入口与参数分发 |
 | `crates/svc/src/builtin.rs` | [服务运行时](features/服务运行时/README.md) | WFP过滤封装、新程序联网提醒、反扫描、局域网安全 | storage/wfp/rules/audit/dns/config/traffic/新程序/反扫描/局域网/control-plane 模块适配 |
 | `crates/svc/src/module.rs` | [服务运行时](features/服务运行时/README.md) | — | 模块宿主、失败隔离与有限重启 |
-| `crates/svc/src/router.rs` | [服务运行时](features/服务运行时/README.md) | 控制面协议、新程序联网提醒、反扫描、局域网安全 | 命令路由、注册对账与权限分发 |
+| `crates/svc/src/router.rs` | [服务运行时](features/服务运行时/README.md) | 控制面协议、联网权限、新程序联网提醒、反扫描、局域网安全 | 命令路由、注册对账与权限分发 |
 | `crates/svc/src/control_plane.rs` | [服务运行时](features/服务运行时/README.md) | 控制面协议、新程序联网提醒 | 命名管道服务器、管道 DACL 与客户端权限（owner=elevated） |
 | `crates/svc/src/runtime.rs` | [服务运行时](features/服务运行时/README.md) | — | 运行时组装、停止事件与控制台模式 |
 | `crates/svc/src/scm.rs` | [服务运行时](features/服务运行时/README.md) | — | Windows 服务安装/启停/卸载与分派器 |
 | `crates/svc/src/selftest.rs` | [服务运行时](features/服务运行时/README.md) | 控制面协议 | 临时管道端到端自检 |
 | `crates/ui/src/main.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | 图形入口、单实例与 `--check` |
-| `crates/ui/src/app.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | 新程序联网提醒、反扫描、局域网安全、状态与日志存储 | 界面状态、各页面、防护页子页签、设置与搜索 |
+| `crates/ui/src/app.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | 联网权限、健康度与程序画像、反扫描、局域网安全、状态与日志存储 | 界面状态、各页面、通用表格、防护页子页签、设置与搜索 |
 | `crates/ui/src/refresh.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | 反扫描、局域网安全 | 统一刷新调度（含 AntiScan/Lan 任务） |
 | `crates/ui/src/i18n.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | 中英文文案表 |
 | `crates/ui/src/theme.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | 主题切换与中文字体回退 |
@@ -59,7 +59,7 @@
 | `crates/ui/src/p1.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | 规则管理与严格模式 | 连接筛选汇总与规则状态纯逻辑 |
 | `crates/ui/src/elevation.rs` | [规则管理与严格模式](features/规则管理与严格模式/README.md) | 界面外壳与连接扫描 | 界面 UAC 提权写命令 |
 | `crates/ui/src/autostart.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | HKCU Run 开机自启 |
-| `crates/ui/src/tray.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | 新程序联网提醒 | 系统托盘图标、菜单与 tooltip |
+| `crates/ui/src/tray.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | 事件链 | 系统托盘图标、菜单与 tooltip |
 | `crates/wfp/src/strict.rs` | [WFP过滤封装](features/WFP过滤封装/README.md) | 规则管理与严格模式 | 严格模式动态 WFP 会话 |
 | `crates/contracts/src/records.rs` | [控制面协议](features/控制面协议/README.md) | 审计与DNS记录、本机配置完整性 | 审计/DNS/配置完整性 IPC DTO |
 | `crates/history/src/lib.rs` | [审计与DNS记录](features/审计与DNS记录/README.md) | — | SQLite 审计/DNS 历史仓储 |
@@ -78,7 +78,7 @@
 | `crates/npcap/src/packet.rs` | [流量统计](features/流量统计/README.md) | — | TCP/UDP 报文头解析 |
 | `crates/traffic/src/lib.rs` | [流量统计](features/流量统计/README.md) | — | 流量 crate 导出 |
 | `crates/traffic/src/owner.rs` | [流量统计](features/流量统计/README.md) | — | 本地端口归属表与方向判定 |
-| `crates/traffic/src/aggregator.rs` | [流量统计](features/流量统计/README.md) | — | 程序/网卡聚合、速率与 5 分钟曲线 |
+| `crates/traffic/src/aggregator.rs` | [流量统计](features/流量统计/README.md) | — | 程序/网卡聚合、速率与 10 分钟曲线 |
 | `crates/svc/src/traffic.rs` | [流量统计](features/流量统计/README.md) | 服务运行时 | 流量服务、多网卡线程与持久化 |
 | `crates/contracts/src/security.rs` | [控制面协议](features/控制面协议/README.md) | [新程序联网提醒](features/新程序联网提醒/README.md)、[反扫描](features/反扫描/README.md)、[局域网安全](features/局域网安全/README.md) | P4/P5/P6 IPC DTO：`ValueRequest`、`GuardResult`、`AntiScanView`、`LanView`、`SecurityView` 等 |
 | `crates/antiscan/src/lib.rs` | [反扫描](features/反扫描/README.md) | — | 反扫描 crate 导出 |
@@ -93,8 +93,7 @@
 | `crates/lan/src/neighbor.rs` | [局域网安全](features/局域网安全/README.md) | — | 系统 ARP/邻居缓存读取 |
 | `crates/lan/src/util.rs` | [局域网安全](features/局域网安全/README.md) | — | MAC/IP 规范化与可用性判定辅助 |
 | `crates/svc/src/lan.rs` | [局域网安全](features/局域网安全/README.md) | 服务运行时 | 局域网服务、抓包线程、状态持久化、网关/DHCP 快照、后台主动扫描与分类安全视图 |
-| `crates/svc/src/new_programs.rs` | [新程序联网提醒](features/新程序联网提醒/README.md) | 服务运行时 | 新程序临时阻止动态 WFP 会话服务 |
-| `crates/ui/src/new_programs.rs` | [新程序联网提醒](features/新程序联网提醒/README.md) | 界面外壳与连接扫描 | 首次联网记录存储、基线、提醒冷却与搜索过滤 |
+| `crates/svc/src/new_programs.rs` | [新程序联网提醒](features/新程序联网提醒/README.md) | 服务运行时 | 已下线页面对应的服务端临时阻止动态 WFP 会话与 guard 命令 |
 | `crates/contracts/src/ids.rs` | [IDS](features/IDS检测/README.md) | [控制面协议](features/控制面协议/README.md) | IDS 设置/告警/抑制/视图与请求 DTO |
 | `crates/contracts/src/network.rs` | [网络检测](features/网络检测/README.md) | [控制面协议](features/控制面协议/README.md) | 网络检测设置/告警/封禁/视图与请求 DTO |
 | `crates/contracts/src/incidents.rs` | [事件链](features/事件链/README.md) | [控制面协议](features/控制面协议/README.md) | 事件链 DTO、查询/裁决/配置请求 |
@@ -121,7 +120,7 @@
 | `crates/protected/src/dpapi.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | — | DPAPI 用户级加解密 |
 | `crates/protected/src/acl.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | — | 当前用户 SID、所有者 ACL 与管道 SDDL |
 | `crates/protected/src/store.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | — | ProtectedStore 生命周期、旧配置兼容与 OwnerSigner |
-| `crates/svc/src/process.rs` | [事件链](features/事件链/README.md) | [IDS](features/IDS检测/README.md)、[健康度与程序画像](features/健康度与程序画像/README.md)、服务运行时 | 进程/流轮询、画像保存与 PID 路径查询、健康度统计与画像查询 |
+| `crates/svc/src/process.rs` | [事件链](features/事件链/README.md) | [IDS](features/IDS检测/README.md)、[健康度与程序画像](features/健康度与程序画像/README.md)、[联网权限](features/联网权限/README.md)、服务运行时 | 进程/流轮询、画像保存与 PID 路径查询、健康度统计、画像与联网权限聚合 |
 | `crates/svc/src/network_block.rs` | [网络检测](features/网络检测/README.md) | [IDS](features/IDS检测/README.md)、服务运行时 | 共享临时封禁服务与动态 WFP 会话 |
 | `crates/svc/src/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/README.md) | 服务运行时 | 首次请求守卫、订阅/会话、pending/history 与决策 |
 | `crates/svc/src/ids_service.rs` | [IDS](features/IDS检测/README.md) | 服务运行时 | IDS 服务、状态持久化、告警/抑制/封禁 |
@@ -133,7 +132,7 @@
 | `crates/ui/src/icon.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | 原版 app.ico 解码为窗口/托盘图标 |
 | `crates/wfp/src/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/README.md) | [WFP过滤封装](features/WFP过滤封装/README.md) | 首次请求动态 block-all/允许会话 |
 | `crates/contracts/src/dnsmon.rs` | [独立DNS监控](features/独立DNS监控/README.md) | [控制面协议](features/控制面协议/README.md) | DNS 监控设置/状态/视图/配置 DTO |
-| `crates/contracts/src/process.rs` | [健康度与程序画像](features/健康度与程序画像/README.md) | [控制面协议](features/控制面协议/README.md) | 程序画像与进程健康 DTO |
+| `crates/contracts/src/process.rs` | [健康度与程序画像](features/健康度与程序画像/README.md) | [控制面协议](features/控制面协议/README.md)、[联网权限](features/联网权限/README.md) | 程序画像、进程健康与联网权限 DTO |
 | `crates/antiscan/src/dedup.rs` | [反扫描](features/反扫描/README.md) | — | TCP/UDP/ICMP 探针去重（2s/300ms/2s，上限 4096） |
 | `crates/antiscan/src/udp_listeners.rs` | [反扫描](features/反扫描/README.md) | — | 活动 UDP 监听端口表（5s 刷新，可注入测试） |
 | `crates/dnsmon/src/lib.rs` | [独立DNS监控](features/独立DNS监控/README.md) | — | 独立 DNS 监控 crate 导出 |

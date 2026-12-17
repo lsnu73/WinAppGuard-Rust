@@ -13,13 +13,14 @@ use contracts::commands::{
     QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_DNS_MONITOR, QUERY_DNS_SECURITY,
     QUERY_FIRST_REQUEST_PROMPTS, QUERY_IDS_ALERTS, QUERY_INCIDENT, QUERY_INCIDENTS,
     QUERY_IPV6_SECURITY, QUERY_LAN, QUERY_NAME_RESOLUTION, QUERY_NETWORK_DETECTION,
-    QUERY_PROCESS_PATHS, QUERY_PROCESS_PROFILES, QUERY_TRAFFIC, REBASELINE_CONFIG_INTEGRITY,
-    RELEASE_ALL_NETWORK_BLOCKS, RELEASE_ANTISCAN_BLOCK, RELEASE_NETWORK_BLOCK, RESET_IPV6_BASELINE,
-    RESET_LAN_BASELINE, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM, RULES_CLEAR_ALL,
-    RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE, RULES_DELETE_FOR_GROUP,
-    RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT, RULES_LIST, RULES_PURGE_EXPIRED,
-    RULES_SET_GROUP, SCAN_LAN, STATUS, STOP_LAN_SCAN, STRICT_DISABLE, STRICT_ENABLE,
-    STRICT_LOCKDOWN, STRICT_REFRESH, SUPPRESS_IDS_ALERT, TRUST_IPV6, TRUST_LAN, UNTRUST_LAN,
+    QUERY_NETWORK_PERMISSIONS, QUERY_PROCESS_PATHS, QUERY_PROCESS_PROFILES, QUERY_TRAFFIC,
+    REBASELINE_CONFIG_INTEGRITY, RELEASE_ALL_NETWORK_BLOCKS, RELEASE_ANTISCAN_BLOCK,
+    RELEASE_NETWORK_BLOCK, RESET_IPV6_BASELINE, RESET_LAN_BASELINE, RULES_ADD_FOLDER, RULES_ADD_IP,
+    RULES_ADD_PROGRAM, RULES_CLEAR_ALL, RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE,
+    RULES_DELETE_FOR_GROUP, RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT, RULES_LIST,
+    RULES_PURGE_EXPIRED, RULES_SET_GROUP, SCAN_LAN, STATUS, STOP_LAN_SCAN, STRICT_DISABLE,
+    STRICT_ENABLE, STRICT_LOCKDOWN, STRICT_REFRESH, SUPPRESS_IDS_ALERT, TRUST_IPV6, TRUST_LAN,
+    UNTRUST_LAN,
 };
 use contracts::policy::{AccessLevel, ClientPermissions, CommandPolicyTable, RegisteredCommand};
 use contracts::protocol::{ModuleStatus, ServiceRequest, ServiceResponse, StatusPayload};
@@ -900,6 +901,19 @@ impl CommandRouter {
             QUERY_PROCESS_PROFILES,
             "process",
             Arc::new(move |_req| to_value(process_profiles.query_profiles())),
+        )?;
+
+        let permissions_process = self.shared.process.clone();
+        let permissions_prompts = self.shared.first_request.clone();
+        let permissions_rules = self.shared.rules.clone();
+        self.register(
+            QUERY_NETWORK_PERMISSIONS,
+            "process",
+            Arc::new(move |_req| {
+                let prompts = permissions_prompts.query();
+                let rules = permissions_rules.list();
+                to_value(permissions_process.query_network_permissions(&prompts, &rules))
+            }),
         )?;
         Ok(())
     }
@@ -1847,8 +1861,8 @@ mod tests {
         let view: contracts::TrafficView = serde_json::from_value(resp.data).unwrap();
         assert!(!view.status.paused);
         assert!(!view.status.collecting);
-        assert_eq!(view.series.bytes_in.len(), 300);
-        assert_eq!(view.series.bytes_out.len(), 300);
+        assert_eq!(view.series.bytes_in.len(), traffic::SERIES_POINTS);
+        assert_eq!(view.series.bytes_out.len(), traffic::SERIES_POINTS);
         assert!(view.programs.is_empty());
 
         let now = corelib::clock::now_unix_ms();

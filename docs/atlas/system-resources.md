@@ -1,6 +1,6 @@
 # 系统资源清单
 
-- 最后校验：2026-12-17
+- 最后校验：2026-12-18
 - 适用项目类型：C 端客户端（桌面 App + Windows 服务）
 
 > 登记本机新增 / 修改 / 占用的全部资源，用于排障、隐私、卸载与迁移；服务端部署归 getting-started。未核实项标 `?`。
@@ -29,8 +29,8 @@
 | `%ProgramData%\WinAppGuard\` | 服务数据根目录，含状态与日志子目录 | `StorageModule::start` 调 `ensure_service_dirs`，或 `FileLog::new` 创建日志目录 | 运行日志与后续状态文件需要保留 | 否，当前需手动清理 |
 | `%ProgramData%\WinAppGuard\logs\` | 服务按天日志 `service-YYYYMMDD.log` | `FileLog::new("service", ...)` | 排障需要时保留 | 否，超过 14 天的日志由 `cleanup_old` 清理 |
 | `%LOCALAPPDATA%\WinAppGuard\` | 界面本地数据目录 | `WagApp::new` 调 `ensure_local_dirs` | 设置文件所在目录 | 否，当前需手动清理 |
-| %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言、主题模式（auto/light/dark，兼容旧 dark）、新程序提醒模式/自动阻止设置、IP 归属开关/隐私提示确认标记，schema 外壳 JSON | 用户在设置页或新程序页修改时保存 | 保留用户偏好 | 否 |
-| %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | 新程序首次/最近联网记录、基线/已知与通知标记，schema 1 JSON 外壳（兼容旧式裸数组） | 新程序提醒模式开启后记录或操作时创建 | 保留新程序记录与已知标记 | 否，界面“清空记录”或手动清理 |
+| %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言、主题模式（auto/light/dark，兼容旧 dark）、IP 归属开关/隐私提示确认标记，schema 外壳 JSON；旧新程序提醒/自动阻止字段仅保留反序列化兼容并固定写回 false | 用户在设置页修改或保存界面设置时写入 | 保留用户偏好 | 否 |
+| %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | 旧版新程序首次/最近联网记录、基线/已知与通知标记；新版本不再读写该文件 | 仅历史版本创建并遗留 | 否，可由用户手动清理或保留参考 | 否，当前界面无清理入口 |
 | %LOCALAPPDATA%\WinAppGuard\ui-state.json | 预留的界面状态文件路径 | 当前代码只定义 `AppPaths::ui_state_file`，未写入 | 否（预留） | 尚未创建 |
 | %ProgramData%\WinAppGuard\rules-state.json | 规则、分组与到期时间的权威状态，schema 外壳 JSON | `RuleManager` 首次成功写规则或启动清理时由 `JsonStateFile` 创建 | 是，服务重启据此恢复规则 | 否，当前需手动清理 |
 | %TEMP%\wag-elevated-<pid>-<seq>\ | 提权助手请求与响应 JSON 临时目录 | 界面遇到 `not_elevated` 拉起 UAC 助手时创建 | 否 | 是，助手返回后由界面删除；UAC 失败时尽力删除 |
@@ -42,7 +42,7 @@
 | %ProgramData%\WinAppGuard\antiscan\state.json | 反扫描设置、事件（上限 1000）与未到期封禁记录，schema 1 JSON 外壳 | 反扫描服务启动/配置/事件/封禁变化或维护线程保存时创建 | 是，重启恢复设置与未到期封禁 | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\lan\state.json | 局域网安全设置、信任列表、事件（上限 1000）、封禁记录与设备快照，schema 1 JSON 外壳 | 局域网服务启动/事件/信任/封禁/扫描或维护线程保存时创建 | 是，重启恢复设置、信任、设备与未到期封禁 | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\dns-monitor\state.json | 独立 DNS 监控启用开关（默认 false），schema 1 JSON 外壳；绕过/TTL 计数只在内存 | DnsMonitorService 首次启动或配置保存时创建 | 是，重启恢复开关 | 否，当前需手动清理 |
-| %ProgramData%\WinAppGuard\program-profiles.json | 程序画像（路径/首次最近时间/运行次数/子进程/端口/域名/LOLBin 规则，最多 512 条），schema 1 | ProcessService 周期保存或停止时保存 | 是 | 否，当前需手动清理 |
+| %ProgramData%\WinAppGuard\program-profiles.json | 程序画像（路径/首次最近时间/运行次数/子进程/端口/域名/LOLBin 规则，最多 512 条），schema 1；联网权限页用于补充拦截记录画像 | ProcessService 周期保存或停止时保存 | 是 | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\ids\state.json | IDS 设置、告警（上限 1000）与抑制列表，schema 1 | IDS 服务配置/告警变化或维护保存时创建 | 是 | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\network-detection\ | 网络检测 state.json、suricata.yaml、rules/ 与 eve.json | NetworkDetectionService 启用/配置/运行或用户放置规则时创建 | 是（配置/告警/规则） | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\incident-settings.json | 事件链三条 Story 开关，schema 1 | IncidentService 首次配置或初始化保存 | 是 | 否，当前需手动清理 |
@@ -52,7 +52,7 @@
 | %LOCALAPPDATA%\WinAppGuard\exports\ | 事件链 JSON/Markdown 导出文件 | 事件链页导出按钮 | 否 | 手动清理 |
 | %ProgramData%\WinAppGuard\audit\ | 迁移前旧审计 JSONL；导入 SQLite 后移入 audit/backup | `svc --migrate` 或旧部分从 LocalAppData 校验复制 | 短暂需要，数据在 SQLite | 当前需手动清理 |
 | %ProgramData%\WinAppGuard\audit\backup\ | 成功导入 SQLite 的旧审计 JSONL 备份；失败时源保留在 audit 并置 backup_pending | 迁移提交后移动 | 否，保留排查/回滚 | 手动清理 |
-| %ProgramData%\WinAppGuard\program-profiles.json | 程序画像（路径/首次最近时间/运行次数/子进程/端口/域名/LOLBin 规则，最多 512 条），schema 1 | ProcessService 周期保存或停止时保存 | 是 | 否，当前需手动清理 |
+| %ProgramData%\WinAppGuard\program-profiles.json | 程序画像（路径/首次最近时间/运行次数/子进程/端口/域名/LOLBin 规则，最多 512 条），schema 1；联网权限页用于补充拦截记录画像 | ProcessService 周期保存或停止时保存 | 是 | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\ids\state.json | IDS 设置、告警（上限 1000）与抑制列表，schema 1 | IDS 服务配置/告警变化或维护保存时创建 | 是 | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\network-detection\ | 网络检测 state.json、suricata.yaml、rules/ 与 eve.json | NetworkDetectionService 启用/配置/运行或用户放置规则时创建 | 是（配置/告警/规则） | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\incident-settings.json | 事件链三条 Story 开关，schema 1 | IncidentService 首次配置或初始化保存 | 是 | 否，当前需手动清理 |
@@ -68,10 +68,10 @@
 | 数据 | 存放位置 | 格式 | 备份 / 迁移方式 | 版本兼容策略 |
 |---|---|---|---|---|
 | 界面设置 | %LOCALAPPDATA%\WinAppGuard\settings.json | `{schema: 1, data: {language, themeMode/dark, new_program_mode_enabled, new_program_auto_block, ip_ownership_enabled, ip_ownership_notice_shown}}` 的 JSON 外壳 | 文件可直接复制；损坏时原文件改名为 `.corrupt-<timestamp>` 备份 | 当前 schema 1；旧无外壳 JSON 可读并标记下次重写；新字段 serde 默认 false；高于支持版本拒绝加载且不改文件 |
-| 新程序首次联网记录 | %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | schema 1 JSON 外壳包裹 `Vec<NewProgramRecord>`（路径/进程名/首次与最近时间/known/baseline/notified） | 复制文件可迁移记录；损坏时改名 `.corrupt-*` 备份；兼容旧式裸数组 | 当前 schema 1；上限 2000 条淘汰最旧；界面“清空记录”清空 |
+| 旧新程序首次联网记录 | %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | 历史 schema 1 JSON 外壳；当前版本不再读取或写入 | 历史文件可直接保留/删除，不参与联网权限判定 | 新版本不再迁移或追加；联网权限改用服务端 `rules-state.json`、`first-request-prompts.json` 与 `program-profiles.json` |
 | 规则状态 | %ProgramData%\WinAppGuard\rules-state.json | `{schema: 1, data: {rules: [...]}}` 的 JSON 外壳，含规则名/类型/值/动作/到期/范围/分组/启用 | 复制状态文件可迁移规则定义，但 WFP 过滤器需重新应用；损坏时保留 `.corrupt-*` 备份 | 当前 schema 1；未实现旧 C# WFP 过滤器自动迁移；高于支持版本拒绝加载 |
 | 审计与 DNS 历史 | %ProgramData%\WinAppGuard\winappguard.db | SQLite schema v2：`audit_events`、`dns_events`、`traffic_programs`、`traffic_adapters`、`meta`、`incidents`/`incident_nodes`/`incident_edges`；DELETE journal | 直接复制 db 文件可备份；损坏改名为 `.corrupt-*` | 审计/DNS 保留期由 audit-settings.json 控制；旧审计 JSONL 自动导入 SQLite 并写 meta 幂等标记/备份；流量累计跨重启保留直到清空 |
-| 流量统计设置 | %ProgramData%\WinAppGuard\traffic-settings.json | schema 1 JSON：paused/defaultRouteOnly/deviceName/startedUnixMs | 直接复制文件 | schema 1；累计值与 5 分钟曲线分开（曲线仅内存） |
+| 流量统计设置 | %ProgramData%\WinAppGuard\traffic-settings.json | schema 1 JSON：paused/defaultRouteOnly/deviceName/startedUnixMs | 直接复制文件 | schema 1；累计值与 10 分钟曲线分开（曲线仅内存） |
 | 反扫描状态 | %ProgramData%\WinAppGuard\antiscan\state.json | schema 1 JSON 外壳：settings/events/blocks | 复制文件可迁移配置、事件与剩余封禁记录（WFP 过滤器需重启重加） | schema 1；事件上限 1000、封禁上限 32；动态 WFP 过滤器不落盘 |
 | 局域网安全状态 | %ProgramData%\WinAppGuard\lan\state.json | schema 1 JSON 外壳：settings/trusted/events/blocks/devices（网关/DHCP 为环境快照不落盘） | 复制文件可迁移配置、信任、事件、封禁记录与设备快照 | schema 1；事件上限 1000 并按 retentionDays 裁剪、设备表上限 512；动态 WFP 过滤器不落盘 |
 | 审计与 DNS 设置 | %ProgramData%\WinAppGuard\audit-settings.json | JSON 外壳，字段 enabled/domainLookup/retentionDays/dnsRetentionDays | 直接复制文件 | schema 1；越界保留期回退 7 天 |

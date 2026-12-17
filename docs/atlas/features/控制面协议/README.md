@@ -1,6 +1,6 @@
 # 控制面协议
 
-- 最后校验：2026-12-17（@ `master`）
+- 最后校验：2026-12-18（@ `master`）
 - 状态：开发中
 
 ## 1. 业务需求
@@ -25,13 +25,14 @@
 | 文件 | 角色 | 关键符号 | 依赖与备注 |
 |---|---|---|---|
 | `crates/contracts/src/lib.rs` | 协议常量与公共导出 | `PROTOCOL_VERSION`、`PIPE_NAME`、`SERVICE_NAME` | 被 svc/ui 共用，v5 管道名与服务名固定 |
-| `crates/contracts/src/protocol.rs` | 帧编解码与 DTO | `ServiceRequest`、`ServiceResponse`、`write_frame`、`read_frame`、`StatusPayload` | 依赖 serde_json；`AuthEnvelope` 仅预留 |
+| `crates/contracts/src/protocol.rs` | 帧编解码与 DTO | `ServiceRequest`、`ServiceResponse`、`write_frame`、`read_frame`、`StatusPayload`、`ModuleState` | 依赖 serde_json；`AuthEnvelope` 仅预留；模块状态含 `disabled`/`idle` |
 | `crates/contracts/src/commands.rs` | 协议命令声明 | `DECLARED_COMMANDS`、`PING`、`STATUS`、`AUTH_CHALLENGE`、`GUARD_NEW_PROGRAM_BLOCK`、`QUERY_ANTISCAN`、`QUERY_LAN` | 共 50+ 条命令；guard 两条为 `OwnerTemporaryWfp`，其余读写分级 |
 | `crates/contracts/src/policy.rs` | 权限等级与策略表 | `AccessLevel`、`ClientPermissions`、`CommandPolicyTable` | 唯一策略校验点，失败关闭 |
 | `crates/contracts/src/error.rs` | 错误码与展示 | `ErrorCode::as_str` | 字符串值属于线协议，不可随意改名；含 `not_elevated` |
 | `crates/contracts/src/rules.rs` | 规则与严格模式 DTO | `RuleDto`、`RulesView`、`RuleWriteResult`、`StrictStatusResult` | camelCase；请求与响应结构集中定义 |
 | `crates/contracts/src/records.rs` | 审计/DNS/配置完整性 DTO | `AuditEventDto`、`AuditQueryResult`、`DnsRecordDto`、`ConfigIntegrityView` | camelCase；请求默认值由 serde 提供 |
-| `crates/contracts/src/traffic.rs` | 流量统计 DTO | `TrafficView`、`TrafficProgramDto`、`TrafficAdapterDto`、`TrafficConfigRequest` | camelCase；包数/分协议字节字段 |
+| `crates/contracts/src/traffic.rs` | 流量统计 DTO | `TrafficView`、`TrafficProgramDto`、`TrafficAdapterDto`、`TrafficDeviceDto`、`TrafficConfigRequest` | camelCase；包数/分协议字节字段；`devices` serde 默认 |
+| `crates/contracts/src/process.rs` | 进程健康、程序画像与联网权限 DTO | `ProcessProfileDto`、`ProcessProfilesView`、`NetworkPermissionDto`、`NetworkPermissionsView`、`ProcessHealthDto` | camelCase；联网权限聚合视图从 crate root 导出 |
 | `crates/contracts/src/security.rs` | P4/P5/P6 安全 DTO | `ValueRequest`、`GuardResult`、`AntiScanView`、`AntiScanConfigureRequest`、`LanView`、`LanBlockRequest`、`SecurityView` | camelCase；从 crate root 导出 |
 | `crates/contracts/src/client.rs` | 同步管道客户端 | `PipeClient::request`、`PipeClient::status` | 依赖 Win32 `CreateFileW`/`ReadFile`/`WriteFile` |
 
@@ -45,7 +46,7 @@
 ## 5. 对外接口
 
 - IPC：本地命名管道 `\\.\pipe\WinAppGuard.Control.v5`，每连接一帧请求对应一帧响应，帧格式为 4 字节小端长度加 UTF-8 JSON。
-- 命令：已声明并注册 `ping`、`status`、`auth.challenge`、规则/严格模式/审计/DNS/配置完整性命令、`query.traffic`/`write.traffic.*`、新程序守卫 `guard.new-program.block`/`guard.new-program.release`、反扫描 `query.antiscan`/`write.antiscan.*`、局域网 `query.lan`/`lan.scan`/`lan.scan.stop`/`write.lan.*`、分类安全 `query.dns-security`/`query.ipv6-security`/`query.name-resolution` 与对应 `write.*` 命令；`auth.challenge` 防御性返回 `unauthorized`，`status` 附带规则计数、严格模式与锁网状态。命令名与 DTO 定义见 `crates/contracts/src/commands.rs`、`crates/contracts/src/rules.rs`、`crates/contracts/src/records.rs`、`crates/contracts/src/traffic.rs`、`crates/contracts/src/security.rs` 与 `crates/contracts/src/protocol.rs`。6.x 补齐新增 `query.process.profiles`（Read）、`query.dns-monitor`（Read）与 `write.dns-monitor.configure`（Write，需提权）；`StatusPayload` 追加进程健康与 DNS 监控字段（serde 默认兼容旧服务），命令声明与 Handler 仍由 `CommandPolicyTable::validate_against` 启动期精确对账。
+- 命令：已声明并注册 `ping`、`status`、`auth.challenge`、规则/严格模式/审计/DNS/配置完整性命令、`query.traffic`/`write.traffic.*`、新程序守卫 `guard.new-program.block`/`guard.new-program.release`、反扫描 `query.antiscan`/`write.antiscan.*`、局域网 `query.lan`/`lan.scan`/`lan.scan.stop`/`write.lan.*`、分类安全 `query.dns-security`/`query.ipv6-security`/`query.name-resolution` 与对应 `write.*` 命令；`auth.challenge` 防御性返回 `unauthorized`，`status` 附带规则计数、严格模式与锁网状态。命令名与 DTO 定义见 `crates/contracts/src/commands.rs`、`crates/contracts/src/rules.rs`、`crates/contracts/src/records.rs`、`crates/contracts/src/traffic.rs`、`crates/contracts/src/security.rs` 与 `crates/contracts/src/protocol.rs`。6.x 补齐新增 `query.process.profiles`（Read）、`query.network-permissions`（Read，联网权限聚合）、`query.dns-monitor`（Read）与 `write.dns-monitor.configure`（Write，需提权）；`StatusPayload` 追加进程健康与 DNS 监控字段（serde 默认兼容旧服务），命令声明与 Handler 仍由 `CommandPolicyTable::validate_against` 启动期精确对账。
 - 定时任务：无。
 
 ## 6. 配置与依赖
@@ -61,7 +62,7 @@
 - 修改命令名、错误码字符串、DTO 字段或协议版本会同时影响 `svc` 路由、控制面测试、自检和 `ui` 状态展示，见 [map.md](../../map.md)。
 
 - P7–P9 扩展：新增 IDS/网络检测/事件链/首次请求/受保护 DTO 文件与命令；`auth.challenge` 在受保护模式返回一次性 nonce，其余命令带 `AuthEnvelope` 验签，`auth.check` 返回认证状态；`StatusPayload` 新增受保护/IDS/网络检测/事件链摘要字段；首次请求决策为 `AccessLevel::Alert`。
-- 本轮 DTO 增量：`TrafficStatusDto` 新增 `sampled`（serde default）；`IdsStatusDto` 新增 `ioc_bad_lines`、`ioc_last_attempt_unix_ms`、`ioc_dataset_generated_unix_ms`、`ioc_dataset_ip_count`、`ioc_dataset_domain_count`、`ioc_dataset_min_confidence`（均 serde default 兼容旧客户端）；`FirstRequestPromptView` 新增 `allow_lan`（serde default），`FirstRequestPromptConfigureRequest` 新增 `allow_lan`/`allowLan`（serde default 兼容旧客户端），`FirstRequestPromptDecisionRequest` 注释约定为 allow/block/allow_target/ignore 且兼容 block_target。
+- 本轮 DTO 增量：`TrafficStatusDto` 新增 `sampled`（serde default）；`TrafficView` 新增 `devices`，`TrafficDeviceDto` 提供网卡设备列表；`ModuleState` 新增 `disabled`/`idle`；`NetworkPermissionDto`/`NetworkPermissionsView` 供 `query.network-permissions` 返回联网权限聚合。`IdsStatusDto` 新增 `ioc_bad_lines`、`ioc_last_attempt_unix_ms`、`ioc_dataset_generated_unix_ms`、`ioc_dataset_ip_count`、`ioc_dataset_domain_count`、`ioc_dataset_min_confidence`（均 serde default 兼容旧客户端）；`FirstRequestPromptView` 新增 `allow_lan`（serde default），`FirstRequestPromptConfigureRequest` 新增 `allow_lan`/`allowLan`（serde default 兼容旧客户端），`FirstRequestPromptDecisionRequest` 注释约定为 allow/block/allow_target/ignore 且兼容 block_target。
 ## 8. 业务规则
 
 - [INV-001](../../invariants.md) —— 命令声明、模块归属与 Handler 必须精确对账，未声明命令不得执行。

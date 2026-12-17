@@ -1,6 +1,6 @@
 # 规则管理与严格模式
 
-- 最后校验：2026-12-17（@ `master`）
+- 最后校验：2026-12-18（@ `master`）
 - 状态：开发中
 
 ## 1. 业务需求
@@ -20,7 +20,7 @@
 - 严格模式：`RuleManager::enable_strict` 计算 `plan_strict_permitted` 名单并调用后端 `start_strict`；`WfpBackend` 创建 `crates/wfp/src/strict.rs:StrictSession`，在动态 WFP 会话中写白名单放行过滤器（权重 `WEIGHT_ALLOW`）与双栈阻止全部过滤器（权重 `WEIGHT_BLOCK_ALL`）；Allow 规则增删后 `refresh_strict_locked` 在同一会话事务替换过滤器。
 - 临时锁网：`RuleManager::lockdown` 校验 60–86400 秒，复用严格模式会话并记录内存到期时间；`crates/svc/src/builtin.rs:RulesModule` 的维护线程每 500ms 检查到期规则与锁网到期，锁网到期时丢弃动态会话并记录 `WAG-STRICT-008`。
 - 定时到期：`RuleManager::tick_at` 调 `RuleBook::purge_expired`，按当前时间、开机时刻与 5 分钟容差清理 `At`/`OnNextBoot` 规则并同步删除 WFP 过滤器。
-- 界面入口：`crates/ui/src/app.rs` 的连接页移除规则列与操作列，改为行右键菜单（`connection_row_context_menu`）发送“禁止该软件联网”或“禁止联网到该IP”规则写请求；白名单页（`whitelist_page`）提供防火墙开关/允许局域网流量（`firewall_controls`）与白名单规则增删改导入导出，黑名单页已移除；`rules.list` 与 status 并行轮询。
+- 界面入口：`crates/ui/src/app.rs` 的连接页移除规则列与操作列，改为行右键菜单（`connection_row_context_menu`）发送“禁止该软件联网”或“禁止联网到该IP”规则写请求；原独立白名单页已移除，联网权限页通过右键菜单调用 `write.rules.addProgram`/`write.rules.deleteForProgram` 管理程序白名单，并在页顶通过 `firewall_controls` 控制防火墙开关与局域网放行；`rules.list` 与 status 并行轮询。
 
 ## 3. 涉及文件
 
@@ -41,7 +41,7 @@
 | `crates/svc/src/builtin.rs` | 规则模块与维护线程 | `RulesModule` | order 20；定时到期与锁网撤销 |
 | `crates/wfp/src/engine.rs` | 程序作用域/IP 过滤器写入 | `add_program_filter_scoped`、`add_ip_block`、`replace_filters` | 事务写入，支持协议/端口条件 |
 | `crates/wfp/src/strict.rs` | 动态严格模式会话 | `StrictSession`、`normalize_programs` | 关闭引擎即撤销全部过滤器 |
-| `crates/ui/src/app.rs` | 规则/白名单/连接页界面 | `whitelist_page`、`rule_add_form`、`connection_row_context_menu`、`firewall_controls` | 写入经提权路径，状态由服务返回 |
+| `crates/ui/src/app.rs` | 联网权限/连接页界面 | `profiles_page`、`permission_row_context_menu`、`connection_row_context_menu`、`firewall_controls` | 写入经提权路径，状态由服务返回 |
 | `crates/ui/src/p1.rs` | 界面规则合成与筛选纯逻辑 | `rule_state_for`、`summarize_connections`、`expiry_display` | 单测覆盖筛选、排序、汇总与规则状态 |
 | `crates/ui/src/elevation.rs` | 界面提权调用封装 | `send_command`、`elevated_script` | 依赖同目录 `svc.exe` 与 PowerShell UAC |
 
@@ -68,10 +68,10 @@
 
 - 规则篡改巡检每 10 秒对照 `RuleBook` 与 WFP/后端实际过滤器 key，缺失时按内存规则重建并刷新严格模式；读取失败或 revision 变化放弃本轮，非管理员下读取错误只日志不误建。
 - 界面表单尚未暴露协议/端口作用范围输入，服务与模型支持 `scope` 且导入导出保留；旧 C# 版 WFP 过滤器与分组迁移未实现。
-- 严格模式命令与动态会话后端保留，但白名单页当前主要由白名单防火墙开关控制，不再提供严格模式/临时锁网按钮。
+- 严格模式命令与动态会话后端保留，但界面已移除独立白名单页，不再提供严格模式/临时锁网按钮；程序白名单在联网权限页右键管理。
 - IP 规则只支持阻止动作；导入要求程序文件当前存在，受保护进程条目会被跳过并计数。
 - 提权助手要求 `ui.exe` 同目录存在 `svc.exe` 且服务在线；UAC 被取消时操作失败并显示错误。
-- P2/P3 在同一控制面与提权分发上新增审计、DNS、配置完整性与流量统计命令，P4–P6 又新增新程序守卫、反扫描、局域网与分类安全命令；规则命令与这些命令共用 `CommandPolicyTable` 对账和权限检查。新程序页的加入/移出白名单操作直接复用 `write.rules.addProgram`/`write.rules.deleteForProgram`，不单独保存白名单状态。
+- P2/P3 在同一控制面与提权分发上新增审计、DNS、配置完整性与流量统计命令，P4–P6 又新增新程序守卫、反扫描、局域网与分类安全命令；规则命令与这些命令共用 `CommandPolicyTable` 对账和权限检查。联网权限页的加入/移出白名单操作直接复用 `write.rules.addProgram`/`write.rules.deleteForProgram`，不单独保存白名单状态。
 - 修改规则状态 schema、命令参数名或 WFP 规则过滤器键种子会牵连 svc/ui/WFP；本功能链条见 [map.md](map.md)，共享模块见 [顶层 map.md](../../map.md)。
 
 - P7–P9 变化：规则支持可选 `remote_ip` 目标规则（Allow 仅允许目标、Block 仅阻止目标）与导出 `RemoteIp`；`RuleManager::apply_first_request_decision` 按首次请求决策替换程序规则；严格模式已改为按范围放行（见下方修复说明）。

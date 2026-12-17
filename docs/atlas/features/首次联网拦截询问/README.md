@@ -1,23 +1,23 @@
 # 首次联网拦截询问
 
-- 最后校验：2026-12-17（@ `master`）
+- 最后校验：2026-12-18（@ `master`）
 - 状态：已上线
 
 ## 1. 业务需求
 
 - 使用角色：本机桌面用户（受保护模式所有者可免 UAC 决策；传统模式经提权助手）。
-- 使用场景：防火墙默认开启（白名单模式），所有未放行程序的出站请求被动态 block-all 会话拦截，界面在独立置顶弹窗窗口显示程序名/路径/PID/远端 IP:端口/协议/时间；用户选择允许联网、禁止联网、仅允许该目标 IP 或稍后处理；新程序页与白名单页提供防火墙开关、局域网放行开关、待处理/历史与白名单管理。
+- 使用场景：防火墙默认开启（白名单模式），所有未放行程序的出站请求被动态 block-all 会话拦截，界面在独立置顶弹窗窗口显示程序名/路径/PID/远端 IP:端口/协议/时间；用户选择允许联网、禁止联网、仅允许该目标 IP 或稍后处理；联网权限页顶部提供防火墙开关与局域网放行开关；待处理申请仍通过独立弹窗处理，历史记录由联网权限页聚合展示。
 - 解决的问题：安装后默认放行所有程序无法控制联网；基线方式会隐式放行历史程序；仅在主窗口内弹窗在收进托盘后无法提示；主窗口或 WFP 订阅失败时不能出现“阻断但无提示”。
 - 成功标准：默认开启且不自动基线化，默认仅放行内置系统进程与整程序白名单规则；局域网流量由 `allow_lan` 开关决定（默认关闭）；被拦截程序发请求后触发 pending 并弹出独立窗口；允许联网写入可持久化 Allow 规则后放行，拒绝联网只移除已有规则不创建黑名单规则；关闭防火墙开关停止动态会话使白名单失效；订阅/会话失败时 `active=false` 且有错误信息；主窗口隐藏后弹窗仍能显示。
 
 ## 2. 入口与调用链
 
 - 规则与 WFP 基础：`crates/contracts/src/rules.rs:RuleAddRequest` 与 `crates/rules/src/model.rs:Rule::new_program_target` 支持目标规则（拒绝 loopback/组播/未指定）；`crates/wfp/src/engine.rs:WfpEngine::add_program_target_filter_scoped` 写程序+远端 IP（+协议/端口）过滤器，`FilterSpec::with_ip_range` 支持地址范围；`crates/wfp/src/first_request.rs:FirstRequestSession::start(&allowed, allow_lan)` 打开动态会话，写内置/允许程序放行（`WEIGHT_ALLOW`）、`allow_lan` 为真时按 `lan_ipv4_ranges`/`lan_ipv6_ranges` 写局域网范围放行（同权重），再写 V4/V6 两层无条件 block-all（`WEIGHT_BLOCK_ALL`），记录 block filter id；`refresh(&allowed, allow_lan)` 在同一事务替换过滤器。
-- 服务守卫：`crates/svc/src/first_request.rs:FirstRequestGuardService` 状态 first-request-prompts.json schema 1（`enabled` 默认 true、`allow_lan` 默认 false、兼容保留的 `baseline_paths` 不再作为放行依据、pending 上限 64、history 上限 200、seq）；`start_runtime` 先调用 `subscribe_block_events`（内部启用 `FWPM_ENGINE_COLLECT_NET_EVENTS`）再 `FirstRequestSession::start`，任一失败即 `active=false` + `last_error`；放行清单固定为 `extras()`（svc/ui 与常见系统进程），不读取基线；回调仅在 `session.is_block_filter(filter_id)` 时处理，忽略内置放行路径、`RuleManager::allows_program_any` 的整程序白名单、`allow_lan=true` 时的局域网目标地址；同路径已有 pending 去重，队列满丢弃。
+- 服务守卫：`crates/svc/src/first_request.rs:FirstRequestGuardService` 状态 first-request-prompts.json schema 1（`enabled` 默认 true、`allow_lan` 默认 false、兼容保留的 `baseline_paths` 不再作为放行依据、pending 上限 64、history 上限 200、seq）；`start_runtime` 先调用 `subscribe_block_events`（内部启用 `FWPM_ENGINE_COLLECT_NET_EVENTS`）再 `FirstRequestSession::start`，任一失败即 `active=false` + `last_error`；放行清单固定为 `extras()`（svc/ui 与常见系统进程），不读取基线；`subscribe_block_events` 通过 `normalize_process_path` 将事件 NT 设备路径转为盘符路径；回调仅在 `session.is_block_filter(filter_id)` 时处理，忽略内置放行路径、`RuleManager::allows_program_any` 的整程序白名单、`allow_lan=true` 时的局域网目标地址；同路径已有 pending 去重，队列满丢弃。
 - 配置与开关：`FirstRequestGuardService::configure` 处理 `enabled`（关闭时清空 pending 并停止订阅/会话/线程，开启时重新启动）、`allow_lan`（持久化；活动会话调用 `refresh_session` 刷新过滤器）、兼容 `reset_baseline`（仅清空旧基线字段，不再加白）；`query` 返回 `enabled`、`active`、`allow_lan`、pending、history、last_error。
 - 决策：`FirstRequestGuardService::decide` 校验 action ∈ {allow, block, allow_target, block_target, ignore}；target 取请求覆盖或提示 remote_address；`ignore` 只移除提示不写规则；其余动作调用 `crates/svc/src/rules.rs:RuleManager::apply_first_request_decision`：先移除该程序全部现有规则，再按 `allow` 写入整程序 Allow、`allow_target` 写入 Allow+remote_ip、`block`/`block_target` 不写任何黑名单规则（保留默认拦截，作为兼容别名处理）；后端失败返回错误并保留 pending；成功后 pending 移入 history 并保存状态。
 - WFP 后端语义：`WfpBackend::apply_rule` 对 `Allow+remote_ip` 只写 `RuleAllowTarget`（Permit，权重 `WEIGHT_ALLOW_TARGET=0x3000`），其余目标由默认 block-all 拦截，并尽力清理旧版本残留的 `RuleAllowOnlyBlock` 过滤器；删除对称清理遗留 key 与目标放行；`Block+remote_ip` 仍写目标 Block（用于手动右键禁止目标 IP 等规则）；严格模式在 Allow 规则变化后刷新。
-- IPC/界面：路由 `query.first-request-prompts`（Read）、`write.first-request-prompt.configure`（Write）、`write.first-request-prompt.decide`（Alert）；`crates/ui/src/app.rs` 后台按 `RefreshTask::FirstRequestPrompt` 1s 轮询；`first_request_window` 使用 `show_viewport_immediate` 在独立视口（id `wag_first_request_prompt`，置顶、可聚焦）展示 pending；新程序页与白名单页的 `firewall_controls` 提供防火墙开关与允许局域网流量开关；主窗口隐藏时 `eframe::App::logic` 发送 `RequestPaintWhileHidden` 并 200ms 驱动重绘，弹窗仍可创建显示；关闭弹窗等同稍后处理，决策经提权通道（受保护所有者直接成功）。
+- IPC/界面：路由 `query.first-request-prompts`（Read）、`write.first-request-prompt.configure`（Write）、`write.first-request-prompt.decide`（Alert）；`crates/ui/src/app.rs` 后台按 `RefreshTask::FirstRequestPrompt` 1s 轮询；`first_request_window` 使用 `show_viewport_immediate` 在独立视口（id `wag_first_request_prompt`，置顶、可聚焦）展示 pending；联网权限页顶部 `firewall_controls` 提供防火墙开关与允许局域网流量开关；`query.network-permissions` 读取 pending/history 与规则/画像聚合应用权限状态；主窗口隐藏时 `eframe::App::logic` 发送 `RequestPaintWhileHidden` 并 200ms 驱动重绘，弹窗仍可创建显示；关闭弹窗等同稍后处理，决策经提权通道（受保护所有者直接成功）。
 
 ## 3. 涉及文件
 
@@ -32,7 +32,7 @@
 | `crates/svc/src/first_request.rs` | 防火墙服务与提示生命周期 | `FirstRequestGuardService`、`FirstRequestGuardModule`、`configure`、`decide` | 订阅→会话、pending/history、allow_lan |
 | `crates/svc/src/rules.rs` | 决策与后端应用 | `RuleManager::apply_first_request_decision`、`allows_program_any`、`WfpBackend` | 白名单决策映射与后端清理 |
 | `crates/svc/src/router.rs` | 提示命令路由 | `register_first_request_handlers` | decide 为 Alert 权限 |
-| `crates/ui/src/app.rs` | 弹窗窗口、防火墙开关与页内卡片 | `first_request_window`、`firewall_controls`、`new_programs_page`、`whitelist_page` | 独立视口弹窗；主窗口隐藏仍轮询 |
+| `crates/ui/src/app.rs` | 弹窗窗口、防火墙开关与联网权限页 | `first_request_window`、`firewall_controls`、`profiles_page` | 独立视口弹窗；主窗口隐藏仍轮询；联网权限页展示状态与白名单操作 |
 
 ## 4. 数据流 / 关键流程
 
@@ -61,7 +61,7 @@
 - 首次请求提示依赖拦截事件，可能在连接已尝试后才阻断后续包/连接；只处理有进程路径与远端地址的 block 事件；已有整程序 Allow 规则的程序跳过提示。
 - `allow_target` 语义为“仅允许该目标，其余保持默认拦截”，会替换该程序既有规则；`block`/`block_target` 只移除该程序已有规则且不写黑名单规则；决策需所有者为受保护模式认证客户端或经提权助手。
 - 弹窗为独立置顶视口，关闭主窗口后仍显示；egui 不支持多视口的环境会退回内嵌窗口（此时主窗口隐藏无法显示）。
-- 本功能跨模块依赖与牵连见 [map.md](map.md)。
+- 本功能跨模块依赖与牵连见 [map.md](map.md)；应用权限聚合页面见 [联网权限](../联网权限/README.md)。
 
 ## 8. 业务规则
 

@@ -1,7 +1,10 @@
 //! P7 进程服务：进程表、程序画像、进程生命周期事件与 TCP 流轮询。
 
 use crate::module::{ServiceModule, ServiceShared};
-use contracts::{ProcessHealthDto, ProcessProfileDto, ProcessProfilesView};
+use contracts::{
+    FirstRequestPromptView, NetworkPermissionDto, NetworkPermissionsView, ProcessHealthDto,
+    ProcessProfileDto, ProcessProfilesView, RuleDto, RulesView,
+};
 use corelib::{
     clock, scan_tcp_connections_with_cache, AppPaths, FileLog, ProcessPathCache, TcpState,
 };
@@ -310,6 +313,185 @@ impl ProcessService {
             .collect();
         let total = profiles.len();
         ProcessProfilesView { profiles, total }
+    }
+
+    pub fn query_network_permissions(
+        &self,
+        prompts: &FirstRequestPromptView,
+        rules: &RulesView,
+    ) -> NetworkPermissionsView {
+        let profiles = self.query_profiles();
+        build_network_permissions(&profiles.profiles, &rules.rules, prompts)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PermissionEntry {
+    dto: NetworkPermissionDto,
+    observed_profile: bool,
+    history_seen: bool,
+}
+
+fn permission_key(path: &str) -> String {
+    let trimmed = path.trim();
+    trimmed
+        .strip_prefix(r"\\?\")
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase()
+}
+
+fn permission_name(path: &str) -> String {
+    let trimmed = path.trim();
+    let stripped = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    stripped
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(stripped)
+        .to_string()
+}
+
+fn permission_entry<'a>(
+    map: &'a mut HashMap<String, PermissionEntry>,
+    path: &str,
+    name: &str,
+) -> &'a mut PermissionEntry {
+    let trimmed = path.trim();
+    let key = permission_key(trimmed);
+    map.entry(key).or_insert_with(|| PermissionEntry {
+        dto: NetworkPermissionDto {
+            path: trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed).to_string(),
+            name: if name.trim().is_empty() {
+                permission_name(trimmed)
+            } else {
+                name.trim().to_string()
+            },
+            ..Default::default()
+        },
+        observed_profile: false,
+        history_seen: false,
+    })
+}
+
+pub(crate) fn build_network_permissions(
+    profiles: &[ProcessProfileDto],
+    rules: &[RuleDto],
+    prompts: &FirstRequestPromptView,
+) -> NetworkPermissionsView {
+    let mut map: HashMap<String, PermissionEntry> = HashMap::new();
+    for profile in profiles {
+        if profile.path.trim().is_empty() {
+            continue;
+        }
+        let entry = permission_entry(&mut map, &profile.path, &profile.name);
+        entry.observed_profile = true;
+        if entry.dto.name.trim().is_empty() {
+            entry.dto.name = profile.name.clone();
+        }
+        entry.dto.first_seen_unix_ms = profile.first_seen_unix_ms;
+        entry.dto.last_seen_unix_ms = profile.last_seen_unix_ms;
+        entry.dto.run_count = profile.run_count;
+        entry.dto.child_names = profile.child_names.clone();
+        entry.dto.observed_ports = profile.observed_ports.clone();
+        entry.dto.domains = profile.domains.clone();
+        entry.dto.lolbin_rule = profile.lolbin_rule.clone();
+    }
+
+    for rule in rules {
+        if !rule.enabled || !rule.kind.eq_ignore_ascii_case("program") || rule.remote_ip.is_some() {
+            continue;
+        }
+        let action = rule.action.trim().to_ascii_lowercase();
+        if action != "allow" && action != "block" {
+            continue;
+        }
+        if rule.value.trim().is_empty() {
+            continue;
+        }
+        let entry = permission_entry(&mut map, &rule.value, "");
+        if action == "allow" {
+            entry.dto.allowed = true;
+            if !rule.group.trim().is_empty() {
+                entry.dto.group = rule.group.trim().to_string();
+            }
+        } else {
+            entry.dto.blocked = true;
+        }
+    }
+
+    for prompt in &prompts.pending {
+        if prompt.process_path.trim().is_empty() {
+            continue;
+        }
+        let entry = permission_entry(&mut map, &prompt.process_path, &prompt.process_name);
+        entry.dto.pending = true;
+        entry.history_seen = true;
+        entry.dto.last_attempt_unix_ms = entry.dto.last_attempt_unix_ms.max(prompt.time_unix_ms);
+        entry.dto.blocked_count = entry.dto.blocked_count.saturating_add(1);
+    }
+
+    for prompt in &prompts.history {
+        if prompt.process_path.trim().is_empty() {
+            continue;
+        }
+        let entry = permission_entry(&mut map, &prompt.process_path, &prompt.process_name);
+        entry.history_seen = true;
+        entry.dto.last_attempt_unix_ms = entry.dto.last_attempt_unix_ms.max(prompt.time_unix_ms);
+        let status = prompt.status.trim().to_ascii_lowercase();
+        if matches!(
+            status.as_str(),
+            "blocked" | "blocked_target" | "ignored" | "pending"
+        ) {
+            entry.dto.blocked_count = entry.dto.blocked_count.saturating_add(1);
+        }
+    }
+
+    let mut programs: Vec<NetworkPermissionDto> = map
+        .into_values()
+        .map(|entry| {
+            let mut dto = entry.dto;
+            dto.state = if dto.allowed {
+                "allowed".to_string()
+            } else if dto.pending {
+                "pending".to_string()
+            } else if dto.blocked || entry.history_seen || dto.blocked_count > 0 {
+                "blocked".to_string()
+            } else if entry.observed_profile {
+                "observed".to_string()
+            } else {
+                "blocked".to_string()
+            };
+            dto
+        })
+        .collect();
+    programs.sort_by(|a, b| {
+        let rank = |state: &str| match state {
+            "pending" => 0,
+            "blocked" => 1,
+            "allowed" => 2,
+            _ => 3,
+        };
+        rank(&a.state)
+            .cmp(&rank(&b.state))
+            .then(b.last_attempt_unix_ms.cmp(&a.last_attempt_unix_ms))
+            .then(b.last_seen_unix_ms.cmp(&a.last_seen_unix_ms))
+            .then_with(|| {
+                a.path
+                    .to_ascii_lowercase()
+                    .cmp(&b.path.to_ascii_lowercase())
+            })
+    });
+    let pending_count = programs.iter().filter(|p| p.state == "pending").count();
+    let blocked_count = programs
+        .iter()
+        .filter(|p| p.state == "pending" || p.state == "blocked")
+        .count();
+    let allowed_count = programs.iter().filter(|p| p.state == "allowed").count();
+    NetworkPermissionsView {
+        total: programs.len(),
+        programs,
+        pending_count,
+        blocked_count,
+        allowed_count,
     }
 }
 
@@ -731,6 +913,88 @@ mod tests {
         assert_eq!(app.lolbin_rule.as_deref(), Some("lolbin:cmd"));
         assert_eq!(view.profiles[1].lolbin_rule, None);
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn network_permissions_merge_profiles_rules_and_prompts() {
+        let profile = ProcessProfileDto {
+            path: r"C:\Apps\Blocked.exe".to_string(),
+            name: "Blocked.exe".to_string(),
+            last_seen_unix_ms: 1000,
+            domains: vec!["example.com".to_string()],
+            ..Default::default()
+        };
+        let allowed_profile = ProcessProfileDto {
+            path: r"C:\Apps\Allowed.exe".to_string(),
+            name: "Allowed.exe".to_string(),
+            ..Default::default()
+        };
+        let observed_profile = ProcessProfileDto {
+            path: r"C:\Apps\Observed.exe".to_string(),
+            name: "Observed.exe".to_string(),
+            ..Default::default()
+        };
+        let rules = vec![
+            RuleDto {
+                name: "allow-1".to_string(),
+                kind: "program".to_string(),
+                value: r"C:\Apps\Allowed.exe".to_string(),
+                action: "allow".to_string(),
+                expiry: "permanent".to_string(),
+                scope: "all".to_string(),
+                group: "Work".to_string(),
+                enabled: true,
+                remote_ip: None,
+            },
+            RuleDto {
+                name: "block-rule".to_string(),
+                kind: "program".to_string(),
+                value: r"C:\Apps\ExplicitBlock.exe".to_string(),
+                action: "block".to_string(),
+                expiry: "permanent".to_string(),
+                scope: "all".to_string(),
+                group: String::new(),
+                enabled: true,
+                remote_ip: None,
+            },
+        ];
+        let prompts = FirstRequestPromptView {
+            pending: vec![contracts::FirstRequestPromptDto {
+                process_path: r"C:\Apps\Pending.exe".to_string(),
+                process_name: "Pending.exe".to_string(),
+                time_unix_ms: 3000,
+                status: "pending".to_string(),
+                ..Default::default()
+            }],
+            history: vec![contracts::FirstRequestPromptDto {
+                process_path: r"C:\Apps\Blocked.exe".to_string(),
+                process_name: "Blocked.exe".to_string(),
+                time_unix_ms: 2000,
+                status: "blocked".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let view = build_network_permissions(
+            &[profile, allowed_profile, observed_profile],
+            &rules,
+            &prompts,
+        );
+        assert_eq!(view.pending_count, 1);
+        assert_eq!(view.allowed_count, 1);
+        let find = |path: &str| {
+            view.programs
+                .iter()
+                .find(|program| program.path == path)
+                .unwrap_or_else(|| panic!("missing {path}"))
+        };
+        assert_eq!(find(r"C:\Apps\Blocked.exe").state, "blocked");
+        assert_eq!(find(r"C:\Apps\Blocked.exe").blocked_count, 1);
+        assert_eq!(find(r"C:\Apps\Pending.exe").state, "pending");
+        assert_eq!(find(r"C:\Apps\Allowed.exe").state, "allowed");
+        assert_eq!(find(r"C:\Apps\Allowed.exe").group, "Work");
+        assert_eq!(find(r"C:\Apps\ExplicitBlock.exe").state, "blocked");
+        assert_eq!(find(r"C:\Apps\Observed.exe").state, "observed");
     }
 
     #[test]

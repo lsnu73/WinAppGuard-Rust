@@ -140,7 +140,7 @@ cargo clean  # 删除 target/ 构建缓存
 ## 调试
 
 - 断点：在 `crates/svc/src/control_plane.rs`、`crates/svc/src/rules.rs`、`crates/svc/src/runtime.rs`、`crates/wfp/src/engine.rs`、`crates/wfp/src/strict.rs`、`crates/corelib/src/tcp.rs` 等入口下断点，以调试器启动 `target/debug/svc.exe --console` 或 `target/debug/ui.exe`；服务自检可用 `--selftest` 避开 SCM。
-- 日志位置：%ProgramData%\WinAppGuard\logs\service-YYYYMMDD.log；历史库 %ProgramData%\WinAppGuard\winappguard.db（审计/DNS/流量累计）；配置完整性状态与事件在 %ProgramData%\WinAppGuard\config\；流量设置 traffic-settings.json；反扫描状态 %ProgramData%\WinAppGuard\antiscan\state.json；局域网安全状态 %ProgramData%\WinAppGuard\lan\state.json；界面新程序记录 %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json；测试与自检日志位于各自临时目录。
+- 日志位置：%ProgramData%\WinAppGuard\logs\service-YYYYMMDD.log；历史库 %ProgramData%\WinAppGuard\winappguard.db（审计/DNS/流量累计）；配置完整性状态与事件在 %ProgramData%\WinAppGuard\config\；流量设置 traffic-settings.json；反扫描状态 %ProgramData%\WinAppGuard\antiscan\state.json；局域网安全状态 %ProgramData%\WinAppGuard\lan\state.json；旧版本界面新程序记录 %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json 已不再读写；测试与自检日志位于各自临时目录。
 - 日志级别开关：空 —— 当前 `FileLog` 固定写 `INFO`/`WARN`/`ERROR`，没有环境变量级开关。
 
 ## 环境问题排查
@@ -159,7 +159,7 @@ cargo clean  # 删除 target/ 构建缓存
 | 流量页提示 `未找到 Npcap（wpcap.dll），无法统计流量` | 本机未安装 Npcap 或未启用 WinPcap API 兼容模式 | 安装 Npcap 1.80+ 并勾选 WinPcap 兼容模式，重启服务；不安装时其它功能继续工作 |
 | 流量统计显示 0 或只采集部分网卡 | 当前身份无权打开某些 Npcap 网卡，或 traffic-settings.json 暂停/指定了离线设备 | 将服务以 LocalSystem/管理员运行；检查流量页网卡统计中的 failed 原因并继续/恢复配置 |
 | 反扫描/局域网检测 `collecting=false` 或提示未找到 Npcap | 检测功能默认关闭，或 Npcap 未安装/网卡打开失败/服务权限不足 | 在防护页对应子页启用检测并检查 last_error 与服务日志；安装 Npcap 1.80+ 后重启服务 |
-| 新程序页临时阻止/自动阻止弹 UAC 或失败 | 当前 guard 命令仍由提权客户端执行，界面通过同目录 `svc.exe --elevated-ipc` 提权助手发送请求 | 确认 `svc.exe` 与 `ui.exe` 同目录、服务在线并在 UAC 允许；取消则操作保持未执行 |
+| 联网权限页右键白名单或首次请求配置弹 UAC / 失败 | 写命令与 Alert 决策继续由提权或受保护所有者执行，界面通过同目录 `svc.exe --elevated-ipc` 提权助手发送请求 | 确认 `svc.exe` 与 `ui.exe` 同目录、服务在线并在 UAC 允许；取消则操作保持未执行 |
 
 ## 已知环境坑
 

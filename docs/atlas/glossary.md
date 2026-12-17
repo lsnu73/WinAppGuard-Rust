@@ -1,6 +1,6 @@
 # 术语表
 
-- 最后校验：2026-12-17
+- 最后校验：2026-12-18
 
 > 唯一作用「词 → 代码位置」；一行一实体；别名列收用户原话；锚不到代码的概念进 `README.md`「核心术语」。
 
@@ -16,8 +16,8 @@
 | 模块宿主 | 「服务模块管理」「ModuleHost」 | `crates/svc/src/module.rs:ModuleHost` | 按 order 启停服务模块、隔离失败并有限重启的运行时 | Windows 服务控制管理器 SCM |
 | 单实例 | 「只能开一个」「互斥体」 | `crates/corelib/src/single_instance.rs:SingleInstance` | 通过 `Local\` 命名互斥体阻止同名进程重复启动的守卫 | 服务名 `WinAppGuardSvc` |
 | 新程序隔离 | 「guard 命令」「新程序拦截」 | `crates/contracts/src/commands.rs:GUARD_NEW_PROGRAM_BLOCK` | 所有者临时 WFP 等级的新程序动态阻止/释放命令，当前由提权客户端执行 | 普通 Write 策略命令 |
-| 新程序首次联网记录 | 「新程序提醒」「first-seen programs」 | `crates/ui/src/new_programs.rs:NewProgramStore` | 界面本地保存的首次发现程序路径、时间、基线/已知标记与提醒冷却 | 服务端 WFP 规则 |
-| 新程序临时阻止 | 「guard block」「临时拦截」 | `crates/svc/src/new_programs.rs:NewProgramGuardService` | 服务端在动态 WFP 会话内为新程序添加非持久阻止过滤器并随停止撤销 | 持久程序规则 |
+| 联网权限 | 「被禁止联网的应用」「程序画像」「联网管控」 | `crates/svc/src/process.rs:build_network_permissions` | 按应用聚合规则、首次请求历史与程序画像，展示被禁止/待审批/已允许状态并支持右键管理白名单 | 网络连接；首次联网拦截询问；白名单防火墙 |
+| 新程序隔离 | 「guard block」「临时拦截」「新程序临时阻止」 | `crates/svc/src/new_programs.rs:NewProgramGuardService` | 服务端在动态 WFP 会话内为新程序添加非持久阻止过滤器并随停止撤销 | 持久程序规则；联网权限页 |
 | 规则书 | 「规则列表」「rule book」 | `crates/rules/src/model.rs:RuleBook` | 内存规则集合与程序/文件夹/IP 增删、分组、清理操作 | WFP 过滤器 |
 | 规则作用范围 | 「协议端口限制」「scope」 | `crates/rules/src/scope.rs:RuleScope` | 规则限定的协议与远端端口范围，可为空表示任意 | 规则有效期 |
 | 严格模式 | 「只放行白名单」「strict mode」 | `crates/wfp/src/strict.rs:StrictSession` | 动态 WFP 会话内放行白名单并阻止其它出站连接的模式 | 临时锁网 |
@@ -42,7 +42,7 @@
 | IDS | 「Flow IDS」「行为检测」 | `crates/ids/src/analyzer.rs:IdsAnalyzer` | 基于 flow/DNS 滑动窗口的 beaconing/scan/lateral/dns/IOC 告警分析器 | Suricata 网络检测 |
 | ThreatFox IOC | 「IOC 库」「ThreatFox」 | `crates/ids/src/ioc.rs:ThreatFoxIocStore` | 本地 CSV 解析与 IP/域名 IOC 匹配、置信度过滤与旧库保留 | 在线威胁情报查询 |
 | 网络检测 | 「Suricata 检测」「eve.json 告警」 | `crates/svc/src/network_detect.rs:NetworkDetectionService` | 管理可选 Suricata 子进程、规则拼接、eve 增量读取与手动封禁的服务 | IDS 行为分析 |
-| 首次联网拦截询问 | 「首次请求弹窗」「first-request prompt」 | `crates/svc/src/first_request.rs:FirstRequestGuardService` | 白名单防火墙服务：默认拦截未放行程序出站并生成联网申请提示，支持开关、局域网放行与决策规则 | 新程序联网提醒（仅提醒/临时阻止） |
+| 首次联网拦截询问 | 「首次请求弹窗」「first-request prompt」 | `crates/svc/src/first_request.rs:FirstRequestGuardService` | 白名单防火墙服务：默认拦截未放行程序出站并生成联网申请提示，支持开关、局域网放行与决策规则 | 联网权限；新程序隔离 |
 | 白名单防火墙 | 「防火墙开关」「默认拦截」「局域网流量」 | `crates/wfp/src/first_request.rs:FirstRequestSession` | 默认拦截全部出站，仅放行内置系统进程、持久 Allow 规则与用户开启的局域网范围的动态 WFP 会话 | 严格模式、普通 Allow/Block 规则 |
 | 目标IP规则 | 「仅允许目标」「remote_ip 规则」 | `crates/rules/src/model.rs:Rule::new_program_target` | 同时匹配程序路径与远端 IP 的规则；Allow 表示仅允许该目标，Block 表示仅阻止该目标 | 程序整规则、IP 黑名单 |
 | 主题模式 | 「跟随系统」「浅色/深色主题」 | `crates/ui/src/theme.rs:ThemeMode` | 界面主题三档（Auto/Light/Dark），Auto 读取系统 AppsUseLightTheme | 仅深色切换 |
@@ -57,8 +57,8 @@
 | DNS TTL 追踪 | 「TTL tracker」「short/suspicious」 | `crates/dnsmon/src/ttl.rs:TtlTracker` | UDP/53 DNS 响应域名最小 TTL 聚合；短 <=60s，suspicious=短且 IP 变化或 TTL 差 >=60 | 缓存命中本身 |
 | 独立 DNS 监控 | 「独立可选 DNS 监控」 | `crates/svc/src/dns_monitor.rs:DnsMonitorService` | 默认关闭的独立 Npcap 会话，统计 DNS 绕过与 TTL，仅保存开关、不落原始报文 | 流量统计/审计 DNS 记录 |
 | IP 归属 | 「Team Cymru」「whois.cymru.com」 | `crates/ui/src/ip_ownership.rs:IpOwnershipService` | 默认关闭的界面后台 WHOIS 查询，仅发送公网 IP，结果缓存后用于远端 IP tooltip | 本地地址判定/未开启 |
-| 健康度 | 「health page」 | `crates/ui/src/app.rs:health_page` | 只读汇总进程监控、DNS 绕过/TTL、检测摘要与模块健康 | 程序画像/设置页 |
-| 程序画像 | 「Program profile」 | `crates/processmon/src/profile.rs:ProgramProfile` | 记录程序路径/首次最近时间/运行次数/子进程/端口/域名/LOLBin 规则 | 进程表快照 |
+| 健康度 | 「health page」 | `crates/ui/src/app.rs:health_page` | 只读汇总进程监控、DNS 绕过/TTL、检测摘要与模块健康，模块状态区分已关闭/未采集/异常/停止 | 联网权限/设置页 |
+| 程序画像 | 「Program profile」 | `crates/processmon/src/profile.rs:ProgramProfile` | 服务端记录程序路径/首次最近时间/运行次数/子进程/端口/域名/LOLBin 规则，供联网权限页聚合；界面不再单独展示画像页 | 进程表快照；联网权限 |
 | 虚拟网卡过滤 | 「virtual adapter filter」 | `crates/lan/src/environment.rs:is_virtual_adapter` | 按名称/描述关键词排除虚拟适配器（VPN 保留），用于局域网抓包与主动扫描 | 流量统计网卡选择 |
 | 主动扫描 | 「Scan now」 | `crates/lan/src/scan.rs:scan_lan` | 按适配器掩码有界枚举（<=1024）并 ICMP 探测+读 ARP 表，服务后台单飞执行可停止 | 被动抓包设备发现 |
 | 网关/DHCP 快照 | 「gateways」「dhcp_servers」 | `crates/lan/src/environment.rs:snapshot_environment` | 只读枚举适配器网关、DHCP 服务器、DNS 与租期并在界面展示 | 修改系统网络配置 |

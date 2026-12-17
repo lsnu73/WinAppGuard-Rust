@@ -24,7 +24,7 @@
 | `crates/ui/src/main.rs` | 模块声明 | `mod ip_ownership` | — |
 | `crates/ui/src/app.rs` | 设置/提示挂接 | `UiSettings`、`settings_page`、`ownership_tooltip`、连接/IDS/网络检测表 | 默认关闭；确认后保存 |
 | `crates/ui/src/refresh.rs` | 刷新任务 | `RefreshTask::Profiles`、`RefreshTask::DnsMonitor` | 相关页面刷新节流 |
-| `crates/contracts/src/process.rs` | 画像 DTO（共用健康页联动） | `ProcessProfileDto` 等 | 不属于查询请求，但程序画像页可展示 |
+| `crates/contracts/src/process.rs` | 画像 DTO（共用健康页联动） | `ProcessProfileDto` 等 | 不属于查询请求，但联网权限页可展示画像数据 |
 
 ## 4. 数据流 / 关键流程
 
