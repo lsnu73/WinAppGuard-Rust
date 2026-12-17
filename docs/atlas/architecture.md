@@ -68,7 +68,7 @@ corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、dns
 | `windows-sys` 0.61 | 直接调用 Win32 API | 保持零额外运行时依赖并精确控制句柄和 WFP 结构 | 各 crate 只开所需 feature；原始句柄需 RAII 封装 |
 | `eframe` / `egui_extras` 0.38 | 桌面窗口、虚拟化表格 | 比 WinForms 常驻内存低且纯 Rust | 0.38 的 `eframe::App` 必须实现 `ui` 方法；字体需自行挂 CJK 回退 |
 | `tray-icon` 0.25 | 系统托盘图标与菜单 | 提供 Windows 托盘入口与显示/退出动作 | 默认特性关闭；事件通过全局 receiver 在主循环轮询 |
-| `serde` / `serde_json` | 协议帧、状态与事件序列化 | 与 IPC JSON 负载一致，便于调试 | 帧长度上限 64 KiB；枚举字符串是协议的一部分 |
+| `serde` / `serde_json` | 协议帧、状态与事件序列化 | 与 IPC JSON 负载一致，便于调试 | 帧长度上限 4 MiB（与原版 ServiceProtocol.MaxMessageBytes 一致）；枚举字符串是协议的一部分 |
 | `thiserror` 2 | 错误类型派生 | 统一错误展示与来源转换 | crate 不能命名为 `core`，否则 `::core` 解析被遮蔽 |
 | `sha2` 0.10 | 生成确定性 WFP FilterKey 与规则名短哈希 | 复刻原版 .NET 的 GUID 字节布局并保持规则名稳定 | 种子去空白规则和字节序变更会导致既有过滤器失联 |
 | `rusqlite` 0.32（bundled） | SQLite 审计/DNS/流量累计仓储 | 无需系统预装 SQLite，事务/索引/迁移可控 | 仅服务进程打开；bundled 需要本机 C 编译器构建 |

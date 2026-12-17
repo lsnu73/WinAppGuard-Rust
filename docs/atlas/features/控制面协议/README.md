@@ -15,7 +15,7 @@
 - 入口：`crates/contracts/src/client.rs:PipeClient::request` 连接 `PIPE_NAME` 并发送一条 `ServiceRequest`；测试或自检可用 `PipeClient::with_pipe_name` 指向独立管道。
 - 调用链：`PipeClient::request` → `connect` 用 `CreateFileW` 重试连接，遇到 `ERROR_PIPE_BUSY` 等 `WaitNamedPipeW`，超时返回 `ClientError::Timeout` → `write_frame` 写 4 字节小端长度和 UTF-8 JSON → 服务端 `svc` 路由后返回 `ServiceResponse` → `read_frame` 读取并校验长度 → 比对响应 `id`，不一致返回 `ClientError::IdMismatch`。
 - 状态映射：`PipeClient::status` 在 `response.ok == false` 时返回 `ClientError::Service { code, message }`；`data` 反序列化失败映射为 `invalid_payload`。
-- 帧校验：`crates/contracts/src/protocol.rs:read_frame` 在分配负载缓冲前拒绝长度为 0 或大于 `MAX_FRAME_LEN`（64 KiB）的帧；`write_frame` 对空负载或超限负载返回 `FrameError::InvalidLength`。
+- 帧校验：`crates/contracts/src/protocol.rs:read_frame` 在分配负载缓冲前拒绝长度为 0 或大于 `MAX_FRAME_LEN`（4 MiB，与原版 `ServiceProtocol.MaxMessageBytes` 一致）的帧；`write_frame` 对空负载或超限负载返回 `FrameError::InvalidLength`。查询响应（如 500 条 DNS 记录约 104 KiB）可能超过旧的 64 KiB 误设上限，现回归测试覆盖超过 64 KiB 且低于 4 MiB 的响应往返。
 - 策略对账：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 声明协议命令；`crates/contracts/src/policy.rs:CommandPolicyTable::from_declared` 拒绝重复声明和非新程序隔离命令使用 `OwnerTemporaryWfp`；`crates/contracts/src/policy.rs:CommandPolicyTable::validate_against` 在服务启动时要求声明集合与注册集合一一对应且模块名一致。
 - 权限判定：`crates/contracts/src/policy.rs:ClientPermissions::allows` 按 `AccessLevel` 判定；`ClientPermissions::interactive_user` 只放行 `Read`，`elevated` 与 `owner` 默认 false，未确认身份时失败关闭；`crates/svc/src/control_plane.rs:authorize_and_dispatch` 将提权客户端的 `owner` 置为真以支持两条 `OwnerTemporaryWfp` guard 命令，普通交互用户仍拒绝。
 - 失败分支：未声明命令返回 `ErrorCode::UnknownCommand`；协议版本不等于 `PROTOCOL_VERSION`（5）返回 `VersionMismatch`；权限不足时 Write 命令且未提权返回 `NotElevated`，其它权限不足返回 `Forbidden`；`ServiceResponse::error` 把错误码写入 `errorCode` 并把 `data` 设为 null。

@@ -5,8 +5,8 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
-/// 单帧最大长度：64 KiB（对应原版 PipeCodec 上限）。
-pub const MAX_FRAME_LEN: usize = 64 * 1024;
+/// 单帧最大长度：4 MiB（与原版 ServiceProtocol.MaxMessageBytes 一致）。
+pub const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
 
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -286,6 +286,41 @@ mod tests {
         let json = serde_json::to_string(&resp).unwrap();
         assert!(!json.contains("errorCode"));
         assert!(!json.contains("message"));
+    }
+
+    #[test]
+    fn response_larger_than_64kib_roundtrips() {
+        let records: Vec<serde_json::Value> = (0..500)
+            .map(|index| {
+                serde_json::json!({
+                    "timeUnixMs": 1_797_489_638_806_i64 + index,
+                    "pid": 19368,
+                    "processPath": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+                    "processName": "msedge.exe",
+                    "queryName": format!("host-{index}.example.com"),
+                    "status": "OK",
+                    "eventId": 3008
+                })
+            })
+            .collect();
+        let response = ServiceResponse::ok(
+            11,
+            serde_json::json!({
+                "records": records,
+                "total": 764,
+                "collecting": true,
+                "retentionDays": 7
+            }),
+        );
+        let payload_bytes = serde_json::to_vec(&response).unwrap();
+        assert!(payload_bytes.len() > 64 * 1024);
+        assert!(payload_bytes.len() < MAX_FRAME_LEN);
+
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &response).unwrap();
+        let decoded: ServiceResponse = read_frame(&mut Cursor::new(&buf)).unwrap();
+        assert_eq!(decoded.id, 11);
+        assert_eq!(decoded.data["records"].as_array().unwrap().len(), 500);
     }
 
     #[test]
