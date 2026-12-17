@@ -85,6 +85,8 @@ impl ServiceResponse {
 #[serde(rename_all = "snake_case")]
 pub enum ModuleState {
     Stopped,
+    Disabled,
+    Idle,
     Starting,
     Running,
     Degraded,
@@ -95,6 +97,8 @@ impl ModuleState {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Stopped => "stopped",
+            Self::Disabled => "disabled",
+            Self::Idle => "idle",
             Self::Starting => "starting",
             Self::Running => "running",
             Self::Degraded => "degraded",
@@ -355,6 +359,8 @@ mod tests {
     fn module_state_strings_and_wire_format_are_stable() {
         let cases = [
             (ModuleState::Stopped, "stopped"),
+            (ModuleState::Disabled, "disabled"),
+            (ModuleState::Idle, "idle"),
             (ModuleState::Starting, "starting"),
             (ModuleState::Running, "running"),
             (ModuleState::Degraded, "degraded"),

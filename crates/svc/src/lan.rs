@@ -765,7 +765,7 @@ impl LanInner {
             let mut runtime = self.lock();
             runtime.collecting = false;
             runtime.last_error = None;
-            return Ok("局域网安全未启用（enabled=false）".to_string());
+            return Ok("局域网安全未启用".to_string());
         }
 
         let info = npcap_info();
@@ -1256,7 +1256,7 @@ impl LanService {
             let mut runtime = self.inner.lock();
             runtime.collecting = false;
             runtime.last_error = None;
-            return Ok("局域网安全未启用（enabled=false）".to_string());
+            return Ok("局域网安全未启用".to_string());
         }
         self.inner.restore_blocks(corelib::clock::now_unix_ms());
         self.inner.spawn_maintenance();
@@ -1299,6 +1299,15 @@ impl LanService {
             blocked_count,
             last_error: runtime.last_error.clone(),
         }
+    }
+
+    pub fn module_status(&self) -> (bool, bool, Option<String>) {
+        let runtime = self.inner.lock();
+        (
+            runtime.settings.enabled,
+            runtime.collecting,
+            runtime.last_error.clone(),
+        )
     }
 
     pub fn query(&self) -> LanView {

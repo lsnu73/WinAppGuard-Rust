@@ -191,7 +191,7 @@ impl DnsMonitorInner {
             let mut runtime = self.lock();
             runtime.collecting = false;
             runtime.last_error = None;
-            return Ok("DNS 监控未启用（enabled=false）".to_string());
+            return Ok("DNS 监控未启用".to_string());
         }
 
         let info = npcap_info();
@@ -467,7 +467,7 @@ impl DnsMonitorService {
             let mut runtime = self.inner.lock();
             runtime.collecting = false;
             runtime.last_error = None;
-            return Ok("DNS 监控未启用（enabled=false）".to_string());
+            return Ok("DNS 监控未启用".to_string());
         }
         self.inner.spawn_maintenance();
         self.inner.start_capture()
@@ -687,6 +687,29 @@ impl ServiceModule for DnsMonitorModule {
         if let Some(service) = service {
             service.stop();
         }
+    }
+
+    fn runtime_status(
+        &self,
+        shared: &Arc<ServiceShared>,
+    ) -> Option<(contracts::ModuleState, String)> {
+        let status = shared.dns_monitor.status();
+        if !status.enabled {
+            return Some((
+                contracts::ModuleState::Disabled,
+                "独立 DNS 监控已关闭".to_string(),
+            ));
+        }
+        if !status.collecting {
+            if let Some(err) = status.last_error {
+                return Some((contracts::ModuleState::Degraded, err));
+            }
+            return Some((
+                contracts::ModuleState::Idle,
+                "独立 DNS 监控已启用但当前未采集".to_string(),
+            ));
+        }
+        None
     }
 }
 

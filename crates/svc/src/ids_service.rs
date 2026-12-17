@@ -267,7 +267,7 @@ impl IdsService {
         Ok(if enabled {
             "IDS 采集已启动".to_string()
         } else {
-            "IDS 已加载（默认未启用，enabled=false）".to_string()
+            "IDS 已加载（默认未启用）".to_string()
         })
     }
 
@@ -374,6 +374,11 @@ impl IdsService {
                 }
             }
         }
+    }
+
+    pub fn module_status(&self) -> (bool, bool) {
+        let enabled = self.lock_state().settings.enabled;
+        (enabled, self.started.load(Ordering::SeqCst))
     }
 
     pub fn query(&self) -> IdsView {
@@ -898,6 +903,26 @@ impl ServiceModule for IdsModule {
         if let Some(service) = service {
             service.stop();
         }
+    }
+
+    fn runtime_status(
+        &self,
+        shared: &Arc<ServiceShared>,
+    ) -> Option<(contracts::ModuleState, String)> {
+        let (enabled, started) = shared.ids.module_status();
+        if !enabled {
+            return Some((
+                contracts::ModuleState::Disabled,
+                "IDS 功能已关闭".to_string(),
+            ));
+        }
+        if !started {
+            return Some((
+                contracts::ModuleState::Stopped,
+                "IDS 服务未运行".to_string(),
+            ));
+        }
+        None
     }
 }
 

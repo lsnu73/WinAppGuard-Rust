@@ -150,16 +150,9 @@ fn check_status(client: &PipeClient, failures: &mut Vec<String>) {
         ("process", "status.module.process"),
         ("audit", "status.module.audit"),
         ("dns", "status.module.dns"),
-        ("dns-monitor", "status.module.dns-monitor"),
         ("config-integrity", "status.module.config-integrity"),
-        ("traffic", "status.module.traffic"),
         ("new-program-guard", "status.module.new-program-guard"),
-        ("antiscan", "status.module.antiscan"),
-        ("lan", "status.module.lan"),
         ("network-block", "status.module.network-block"),
-        ("first-request-guard", "status.module.first-request-guard"),
-        ("ids", "status.module.ids"),
-        ("network", "status.module.network"),
         ("incidents", "status.module.incidents"),
     ] {
         let state = status
@@ -169,6 +162,32 @@ fn check_status(client: &PipeClient, failures: &mut Vec<String>) {
             .map(|m| m.state.as_str().to_string())
             .unwrap_or_else(|| "<缺失>".to_string());
         record(failures, state == "running", check_name, state);
+    }
+
+    for (module_name, check_name) in [
+        ("dns-monitor", "status.module.dns-monitor"),
+        ("traffic", "status.module.traffic"),
+        ("antiscan", "status.module.antiscan"),
+        ("lan", "status.module.lan"),
+        ("first-request-guard", "status.module.first-request-guard"),
+        ("ids", "status.module.ids"),
+        ("network", "status.module.network"),
+    ] {
+        let state = status
+            .modules
+            .iter()
+            .find(|m| m.name == module_name)
+            .map(|m| m.state.as_str().to_string())
+            .unwrap_or_else(|| "<缺失>".to_string());
+        record(
+            failures,
+            matches!(
+                state.as_str(),
+                "running" | "disabled" | "idle" | "degraded"
+            ),
+            check_name,
+            state,
+        );
     }
 
     match status.modules.iter().find(|m| m.name == "wfp") {

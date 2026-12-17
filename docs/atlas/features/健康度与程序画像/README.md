@@ -1,73 +1,86 @@
 # 健康度与程序画像
 
-- 最后校验：2026-12-17（@ `master`）
-- 状态：已上线（只读页面）
+- 最后校验：2026-12-18（@ `master`）
+- 状态：开发中
 
 ## 1. 业务需求
 
 - 使用角色：本机桌面用户、排障人员。
-- 使用场景：在新增的“健康度”页查看进程监控运行状态/表条目/事件数与丢失数/LOLBin 命中、DNS 绕过与 TTL 统计、检测摘要和模块健康；在“程序画像”页按关键字查看程序路径、首次/最近发现时间、运行次数、子进程、端口、域名与 LOLBin 规则。
-- 解决的问题：补齐原 C# 6.0 的健康度页与程序画像页，把服务端已有运行统计聚合为可读只读视图。
-- 成功标准：状态字段在 `StatusPayload` 可选/default 兼容旧服务；程序画像通过 IPC 查询返回稳定排序；页面只在可见时按刷新节流拉取，不直接读服务端文件或数据库。
+- 使用场景：在“健康度”页按卡片查看进程监控、DNS 绕过与 TTL、检测摘要、模块健康与独立 DNS 监控状态；程序画像数据继续作为“联网权限”页的应用域名、端口、子进程和 LOLBin 信息来源。
+- 解决的问题：原健康度页把多个指标挤在长行里且模块状态只反映宿主线程，功能关闭时仍显示运行中；排障人员无法快速区分“功能关闭”“未采集”“运行异常”和“服务已停止”。
+- 成功标准：各统计区块独立分组、字段对齐；模块健康表展示模块英文名、中文名称、明确状态、重启次数与清理后的详情；模块列表在固定高度内部滚动；功能关闭显示“已关闭”而不是“运行中/已停止”；程序画像查询保持只读兼容。
 
 ## 2. 入口与调用链
 
-- 画像与健康字段：`crates/processmon/src/profile.rs:ProgramProfile` 新增可选 `lolbin_rule`（serde default/skip none，兼容旧 JSON）；`ProgramProfileStore::set_lolbin_rule` 在 LOLBin 命中时更新画像；`crates/processmon/src/monitor.rs` 统计 `delivered_events`/`dropped_events`；`crates/svc/src/process.rs:ProcessService` 记录 `events_seen/events_lost/lolbin_matches`，提供 `health() -> ProcessHealthDto` 与 `query_profiles() -> ProcessProfilesView`（按 last_seen desc、路径升序稳定排序）。
-- IPC 与状态：`crates/contracts/src/process.rs` 定义 DTO；`QUERY_PROCESS_PROFILES = "query.process.profiles"`（Read）在 `crates/svc/src/router.rs:register_process_handlers` 注册；`StatusPayload` 增加 `process_monitor_running/process_table_entries/process_events_seen/process_events_lost/process_lolbin_matches` 及 `dns_*` 健康字段；`crates/svc/src/selftest.rs` 增加 `dns-monitor` 模块检查。
-- 界面：`crates/ui/src/app.rs` 新增 `UiPage::Health` 与 `UiPage::Profiles`（导航共 14 页，i18n `NavHealth`/`NavProfiles`）；`health_page` 读取 `StatusPayload` 与 DNS 监控视图；`profiles_page` 通过 `spawn_profiles_query` 调用 `QUERY_PROCESS_PROFILES` 并本地搜索过滤；`RefreshTask::Profiles` 3000ms、`RefreshTask::DnsMonitor` 2000ms 由 `refresh_aux_visible` 按页面可见触发。
-- 程序画像写入仍来自进程事件与 TCP 流轮询（`ProcessService::start` 回调里 `observe_process`/`observe_child`/`observe_network`），不新增写命令。
+- 画像与健康字段：`crates/processmon/src/profile.rs:ProgramProfile` 保存路径、首次/最近时间、运行次数、子进程、端口、域名与可选 `lolbin_rule`；`crates/processmon/src/monitor.rs` 统计事件投递与丢弃；`crates/svc/src/process.rs:ProcessService` 维护 `events_seen/events_lost/lolbin_matches`，提供 `health() -> ProcessHealthDto`、`query_profiles() -> ProcessProfilesView` 与 `query_network_permissions()`。
+- 模块状态覆盖：`crates/svc/src/module.rs:ServiceModule::runtime_status` 提供功能开关导致的运行状态覆盖；`ModuleHost::snapshot` 仅在宿主状态为 `Running` 时调用该钩子，用返回的 `(ModuleState, detail)` 覆盖状态与详情。`ModuleState` 新增 `Disabled`（功能已关闭）与 `Idle`（功能已启用但未采集）。
+- 各功能模块：`TrafficModule` 在 paused 时返回 `Disabled`，未采集且有错误返回 `Degraded`，否则 `Idle`；`DnsMonitorModule`、`AntiScanModule`、`LanModule`、`NetworkDetectionModule` 在 enabled=false 返回 `Disabled`，未采集按错误与状态返回 `Degraded`/`Idle`；`FirstRequestGuardModule` 在 enabled=false 返回 `Disabled`，未激活返回 `Degraded`/`Idle`；`IdsModule` 在 enabled=false 返回 `Disabled`，未启动返回 `Stopped`。
+- 健康度页面：`crates/ui/src/app.rs:health_page` 读取 `StatusPayload` 与 `dns_monitor_view`；进程监控、DNS 绕过与 TTL、检测摘要三张卡片横向并排，独立 DNS 监控与模块健康各自成组；模块健康表使用 `render_plan_table_height` 按剩余高度设置 `TableBuilder::max_scroll_height`，列包含模块、中文名称、状态、重启与详情。
+- 状态文案：`module_state_text` 把 `Running/Failed/Degraded/Starting/Stopped/Disabled/Idle` 映射为运行中/启动失败/运行异常/启动中/已停止/已关闭/未采集；`module_chinese_name` 映射模块英文名到中文名称；`module_detail_text` 清理详情中的布尔开关字样。
+- 画像查询：`query.process.profiles` 保留只读接口与 `query_profiles` 稳定排序；界面不再直接展示全部画像，改由 [联网权限](../联网权限/README.md) 的 `query.network-permissions` 消费。
 
 ## 3. 涉及文件
 
 | 文件 | 角色 | 关键符号 | 依赖与备注 |
 |---|---|---|---|
-| `crates/contracts/src/process.rs` | IPC DTO | `ProcessProfileDto`、`ProcessProfilesView`、`ProcessHealthDto` | 字段 camelCase，serde 默认兼容 |
-| `crates/contracts/src/commands.rs` | 命令声明 | `QUERY_PROCESS_PROFILES` | module process, Read |
-| `crates/contracts/src/protocol.rs` | 状态字段 | `StatusPayload.process_*`/`dns_*` | 旧服务缺字段默认值 |
+| `crates/contracts/src/protocol.rs` | 模块状态枚举与状态载荷 | `ModuleState`、`ModuleStatus`、`StatusPayload` | 状态字符串 `disabled`/`idle` 属于线协议 |
+| `crates/contracts/src/process.rs` | 画像与健康 DTO | `ProcessProfileDto`、`ProcessProfilesView`、`ProcessHealthDto`、`NetworkPermissionDto` | 字段 camelCase，serde 默认兼容 |
+| `crates/contracts/src/commands.rs` | 只读查询声明 | `QUERY_PROCESS_PROFILES`、`QUERY_NETWORK_PERMISSIONS` | module process，Read |
 | `crates/processmon/src/profile.rs` | 画像存储 | `ProgramProfile.lolbin_rule`、`set_lolbin_rule` | 旧 JSON 兼容、原子保存 |
-| `crates/processmon/src/monitor.rs` | 事件计数 | `delivered_events`/`dropped_events` | 同步回调无队列丢弃，计数供健康度 |
-| `crates/svc/src/process.rs` | 服务统计/查询 | `health`、`query_profiles` | 计数器与监控生命周期 |
-| `crates/svc/src/router.rs` | 命令/状态 | `register_process_handlers`、StatusPayload 填充 | `health()`/`status()` 映射 |
-| `crates/ui/src/app.rs` | 两个新页面 | `health_page`、`profiles_page`、`spawn_profiles_query` | 只读展示与搜索 |
-| `crates/ui/src/refresh.rs` | 刷新任务 | `RefreshTask::Profiles`、`RefreshTask::DnsMonitor` | 按页面可见刷新 |
-| `crates/ui/src/i18n.rs` | 导航文案 | `NavHealth`、`NavProfiles` | 中英文 |
-| `crates/ui/src/cli.rs` | CLI 状态测试/输出 | `StatusPayload` 新字段 | 兼容解析 |
+| `crates/processmon/src/monitor.rs` | 事件计数 | `delivered_events`/`dropped_events` | 同步回调计数供健康度 |
+| `crates/svc/src/process.rs` | 服务统计、画像与权限查询 | `health`、`query_profiles`、`query_network_permissions` | 计数器、画像与聚合逻辑 |
+| `crates/svc/src/module.rs` | 模块宿主与状态覆盖 | `ServiceModule::runtime_status`、`ModuleHost::snapshot` | 功能状态覆盖只在宿主 Running 时生效 |
+| `crates/svc/src/builtin.rs` | 功能模块状态钩子 | `TrafficModule`、`AntiScanModule`、`LanModule` | 读取服务开关返回 Disabled/Idle/Degraded |
+| `crates/svc/src/dns_monitor.rs` | DNS 监控模块状态 | `DnsMonitorModule::runtime_status` | 读取 DnsMonitorStatusDto |
+| `crates/svc/src/first_request.rs` | 首次请求模块状态 | `FirstRequestGuardModule::runtime_status`、`module_status` | enabled/active/error |
+| `crates/svc/src/ids_service.rs` | IDS 模块状态 | `IdsModule::runtime_status`、`module_status` | enabled/started |
+| `crates/svc/src/network_detect.rs` | 网络检测模块状态 | `NetworkDetectionModule::runtime_status`、`module_status` | enabled/collecting/last_error |
+| `crates/svc/src/antiscan.rs` | 反扫描状态读取 | `AntiScanService::module_status` | enabled/collecting/last_error |
+| `crates/svc/src/lan.rs` | 局域网安全状态读取 | `LanService::module_status` | enabled/collecting/last_error |
+| `crates/ui/src/app.rs` | 健康度页面、状态文案与模块中文名 | `health_page`、`module_state_text`、`module_chinese_name`、`module_detail_text`、`render_plan_table_height` | 卡片布局、内部滚动与清理详情 |
+| `crates/ui/src/refresh.rs` | 刷新任务 | `RefreshTask::Profiles`、`RefreshTask::DnsMonitor` | 页面可见 5000ms 节流 |
+| `crates/ui/src/i18n.rs` | 导航文案 | `Text::NavHealth` | 中英文 |
+| `crates/ui/src/cli.rs` | CLI 状态展示 | `StatusPayload` 模块字段 | 兼容新状态字符串 |
 
 ## 4. 数据流 / 关键流程
 
-1. 进程监控回调收到 Start 事件时更新画像（含 LOLBin 规则）并累计 `events_seen/lolbin_matches`；进程表/流轮询更新端口与域名。
-2. 界面状态轮询每 1.5 秒获取 `StatusPayload`，健康度页展示进程与 DNS 监控统计、模块状态。
-3. 切换到程序画像页时按 3 秒节流请求 `query.process.profiles`，服务端从内存画像存储映射 DTO 返回；界面搜索过滤后表格展示，不修改任何数据。
+1. 进程监控回调收到事件时更新画像并累计事件计数；进程表与 TCP 流轮询更新子进程、端口与域名。
+2. `status` 返回 `StatusPayload`；`modules_snapshot` 遍历模块，宿主为 Running 时叠加大功能开关状态；健康度页据模块状态显示中文名称与明确状态。
+3. 切换页面时 `refresh_aux_visible` 按 5 秒间隔触发 `query.process.profiles` 与 `query.dns-monitor`；联网权限页通过 `query.network-permissions` 合并使用画像数据。
+4. 健康度页各卡片只读展示，不写入服务端状态文件或数据库。
 
 ## 5. 对外接口
 
-- IPC：`query.process.profiles`（无参数）→ `ProcessProfilesView`；`status` 返回新增健康字段。
-- 数据：`program-profiles.json` 新增可选 `lolbinRule` 字段；`%ProgramData%\WinAppGuard\dns-monitor\state.json` 仅存开关。
-- 不提供画像写命令；画像清空/编辑仍不在本轮范围。
+- IPC：`status` 返回 `StatusPayload` 与 `ModuleStatus` 列表；`query.process.profiles`（无参数）→ `ProcessProfilesView`；`query.network-permissions` 见 [联网权限](../联网权限/README.md)。
+- 数据：`program-profiles.json` 保存画像与可选 `lolbinRule`；`first-request-prompts.json` 保存联网申请历史供联网权限聚合。
+- 不提供画像写命令；画像清空与编辑仍不在范围。
 
 ## 6. 配置与依赖
 
-- 无新增服务/第三方依赖；程序画像使用现有 `ProcessService` 的保存周期与原子写。
-- 旧 `program-profiles.json`（无 `lolbinRule`）可正常加载；`StatusPayload` 旧服务缺少新字段时 UI/CLI 通过 serde 默认值降级。
+- 环境变量：沿用 `WAG_SERVICE_DATA_DIR` 与 `WAG_LOCAL_DATA_DIR`。
+- 第三方：无新增；模块状态来源于各服务自身开关与状态 DTO。
+- 数据表：无新增；画像仍写入 `program-profiles.json`，状态字段兼容旧服务缺失值。
 
 ## 7. 已知限制与注意事项
 
-- 进程事件计数基于轮询同步回调，当前 `events_lost` 恒为 0（无丢弃队列），保留字段便于未来异步化；桌面通知仍为应用内横幅。
-- 程序画像只读展示，最多 512 条；界面显示路径/子进程/域名摘要，超长文本悬停查看。
-- 健康度页的 DNS 监控统计来自 `StatusPayload` 或 `query.dns-monitor`；独立 DNS 监控默认关闭时相关计数为 0。
-
-- 本功能的隐性依赖与跨模块牵连见 [map.md](map.md)。
+- 进程事件计数基于轮询同步回调，当前 `events_lost` 通常为 0，保留字段便于未来异步化。
+- 程序画像只读，最多 512 条；界面通过联网权限页展示其聚合结果，不直接编辑画像。
+- `Disabled` 表示功能开关关闭且不再采集或处理；`Idle` 表示功能启用但当前未采集；`Stopped` 表示模块宿主未运行或已停止；`Degraded` 表示启用但存在错误或未就绪；三者不能混用。
+- 健康度页模块表使用内部滚动，不扩展整个页面；详情列不显示 `true`/`false` 等布尔开关字样，由服务端与 UI 的 `module_detail_text` 共同清理。
+- 健康度统计与联网权限查询的跨模块牵连见 [map.md](map.md) 与 [顶层 map.md](../../map.md)。
 
 ## 8. 业务规则
 
 - [INV-019](../../invariants.md) —— 事件链不落命令行；健康度统计只读不改变持久格式语义。
 - [INV-028](../../invariants.md) —— DNS 健康统计来自独立默认关闭监控，不改变流量统计口径。
-- [INV-008](../../invariants.md) —— 新增命令只读（Read），不新增写权限路径。
+- [INV-032](../../invariants.md) —— 模块健康状态必须区分宿主状态与功能状态，功能关闭、未采集、异常与停止不得混用。
+- [INV-008](../../invariants.md) —— 新增查询只读，不新增写权限路径。
 
 ## 9. 设计理由
 
-- [检测模块默认关闭与轮询降级](../../decisions/检测模块默认关闭与轮询降级.md) —— 健康度展示现有轮询/检测状态，不引入高开销 ETW。
+- [检测模块默认关闭与轮询降级](../../decisions/检测模块默认关闭与轮询降级.md) —— 健康度展示现有轮询与检测状态，不引入高开销 ETW。
+- [程序画像改为联网权限并合并提示与白名单页面](../联网权限/decisions/程序画像改为联网权限并合并提示与白名单页面.md) —— 画像数据保留在服务端，界面入口合并到联网权限。
 
 ## 10. 已知坑点
 
-- 空 —— 暂无专属坑点；修改 `ProgramProfile` 序列化字段需保持旧 JSON 兼容并同步 `query_profiles` 测试。
+- [模块健康只读宿主状态掩盖功能开关](../../pitfalls/模块健康只读宿主状态掩盖功能开关.md) —— 模块宿主线程存活时功能可能已关闭或暂停，快照必须叠加功能状态。

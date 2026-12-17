@@ -208,7 +208,7 @@ impl NetworkDetectionService {
         let enabled = self.lock_state().settings.enabled;
         if !enabled {
             self.lock_runtime().last_error = None;
-            return Ok("网络检测未启用（enabled=false）".to_string());
+            return Ok("网络检测未启用".to_string());
         }
         match self.start_runtime() {
             Ok(detail) => Ok(detail),
@@ -521,6 +521,16 @@ impl NetworkDetectionService {
         now_ms: i64,
     ) -> Option<NetworkAlertDto> {
         self.ingest_eve_record(record, now_ms)
+    }
+
+    pub fn module_status(&self) -> (bool, bool, Option<String>) {
+        let state = self.lock_state();
+        let runtime = self.lock_runtime();
+        (
+            state.settings.enabled,
+            runtime.collecting,
+            runtime.last_error.clone(),
+        )
     }
 
     pub fn query(&self) -> NetworkDetectionView {
@@ -954,6 +964,29 @@ impl ServiceModule for NetworkDetectionModule {
         if let Some(service) = service {
             service.stop();
         }
+    }
+
+    fn runtime_status(
+        &self,
+        shared: &Arc<ServiceShared>,
+    ) -> Option<(contracts::ModuleState, String)> {
+        let (enabled, collecting, last_error) = shared.network.module_status();
+        if !enabled {
+            return Some((
+                contracts::ModuleState::Disabled,
+                "网络检测已关闭".to_string(),
+            ));
+        }
+        if !collecting {
+            if let Some(err) = last_error {
+                return Some((contracts::ModuleState::Degraded, err));
+            }
+            return Some((
+                contracts::ModuleState::Idle,
+                "网络检测已启用但当前未采集".to_string(),
+            ));
+        }
+        None
     }
 }
 

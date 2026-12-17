@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use wfp::{
-    is_lan_address, subscribe_block_events, BlockEvent, BlockSubscription, FirstRequestSession,
+    is_lan_address, normalize_process_path, subscribe_block_events, BlockEvent, BlockSubscription,
+    FirstRequestSession,
 };
 
 const STATE_SCHEMA: u32 = 1;
@@ -102,6 +103,11 @@ impl FirstRequestGuardService {
             state.history.drain(..excess);
         }
         state.baseline_paths = dedup_paths(state.baseline_paths);
+        for prompt in state.pending.iter_mut().chain(state.history.iter_mut()) {
+            if !prompt.process_path.trim().is_empty() {
+                prompt.process_path = normalize_process_path(&prompt.process_path);
+            }
+        }
         Self {
             log,
             state_file,
@@ -295,7 +301,7 @@ impl FirstRequestGuardService {
         let enabled = self.lock_state().enabled;
         if !enabled {
             self.active.store(false, Ordering::SeqCst);
-            return Ok("白名单防火墙未启用（enabled=false）".to_string());
+            return Ok("白名单防火墙未启用".to_string());
         }
         let detail = self.start_runtime(Some(shared));
         Ok(detail)
@@ -309,6 +315,15 @@ impl FirstRequestGuardService {
 
     pub fn is_active(&self) -> bool {
         self.active.load(Ordering::SeqCst)
+    }
+
+    pub fn module_status(&self) -> (bool, bool, Option<String>) {
+        let enabled = self.lock_state().enabled;
+        (
+            enabled,
+            self.active.load(Ordering::SeqCst),
+            self.last_error(),
+        )
     }
 
     pub fn query(&self) -> FirstRequestPromptView {
@@ -470,13 +485,13 @@ impl FirstRequestGuardService {
                 return;
             }
         }
-        let raw_path = event.process_path.trim();
+        let raw_path = normalize_process_path(event.process_path.trim());
         if raw_path.is_empty() {
             return;
         }
-        let normalized = std::path::absolute(Path::new(raw_path))
+        let normalized = std::path::absolute(Path::new(&raw_path))
             .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| raw_path.to_string());
+            .unwrap_or_else(|_| raw_path.clone());
         let (allowed, allow_lan) = {
             let state = self.lock_state();
             (self.allowed_paths(), state.allow_lan)
@@ -646,6 +661,29 @@ impl ServiceModule for FirstRequestGuardModule {
         if let Some(service) = service {
             service.stop();
         }
+    }
+
+    fn runtime_status(
+        &self,
+        shared: &Arc<ServiceShared>,
+    ) -> Option<(contracts::ModuleState, String)> {
+        let (enabled, active, last_error) = shared.first_request.module_status();
+        if !enabled {
+            return Some((
+                contracts::ModuleState::Disabled,
+                "白名单防火墙已关闭".to_string(),
+            ));
+        }
+        if !active {
+            if let Some(err) = last_error {
+                return Some((contracts::ModuleState::Degraded, err));
+            }
+            return Some((
+                contracts::ModuleState::Idle,
+                "白名单防火墙已启用但当前未激活".to_string(),
+            ));
+        }
+        None
     }
 }
 

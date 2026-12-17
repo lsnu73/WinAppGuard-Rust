@@ -628,7 +628,7 @@ impl AntiScanInner {
             let mut runtime = self.lock();
             runtime.collecting = false;
             runtime.last_error = None;
-            return Ok("反扫描未启用（enabled=false）".to_string());
+            return Ok("反扫描未启用".to_string());
         }
 
         let info = npcap_info();
@@ -1099,7 +1099,7 @@ impl AntiScanService {
             let mut runtime = self.inner.lock();
             runtime.collecting = false;
             runtime.last_error = None;
-            return Ok("反扫描未启用（enabled=false）".to_string());
+            return Ok("反扫描未启用".to_string());
         }
         self.inner.restore_blocks(corelib::clock::now_unix_ms());
         self.inner.spawn_maintenance();
@@ -1122,6 +1122,15 @@ impl AntiScanService {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         self.inner.persist();
+    }
+
+    pub fn module_status(&self) -> (bool, bool, Option<String>) {
+        let runtime = self.inner.lock();
+        (
+            runtime.settings.enabled,
+            runtime.collecting,
+            runtime.last_error.clone(),
+        )
     }
 
     pub fn query(&self) -> AntiScanView {

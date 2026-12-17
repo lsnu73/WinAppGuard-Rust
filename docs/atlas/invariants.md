@@ -86,11 +86,11 @@
   - 代码索引：见 [features/流量统计/README.md](features/流量统计/README.md)
   - 修订缘由：空 —— 未修订
 
-- **INV-015** 新程序联网提醒默认关闭，只有开启后才记录新程序；首次开启必须把当前在线程序记为基线不提醒；本地记录只保存路径、首次/最近时间与已知/基线等必要字段，状态文件损坏必须备份而非覆盖。
-  - 违反代价：默认开启会记录用户未要求的程序信息并增加常驻扫描负担；重复提醒会刷屏；记录过多信息会扩大隐私面；损坏文件被覆盖会丢失用户标记与历史。
-  - 强制点：`crates/ui/src/app.rs:UiSettings` 默认 `new_program_mode_enabled=false`/`new_program_auto_block=false`；`crates/ui/src/new_programs.rs:NewProgramStore::enable_baseline` 标记基线，`observe_connections_when` 在模式关闭时直接返回；`NewProgramRecord` 字段限定为路径/名称/首次/最近/已知/基线/通知时间；`crates/corelib/src/state_file.rs:JsonStateFile` 负责损坏改名 `.corrupt-*` 与原子写。
-  - 代码索引：见 [features/新程序联网提醒/README.md](features/新程序联网提醒/README.md)
-  - 修订缘由：空 —— 未修订
+- **INV-015** 联网权限页必须展示服务端聚合的规则、首次请求记录与程序画像状态；禁止恢复界面本地 `first-seen-programs.json` 作为联网审批记录，禁止继续生成新程序提醒队列或自动阻止队列。
+  - 违反代价：界面本地记录与服务端规则/首次请求历史会产生不一致状态，导致用户看到错误的允许或禁止结论并越过统一权限来源。
+  - 强制点：`crates/svc/src/process.rs:build_network_permissions` 为唯一状态聚合点；`crates/svc/src/router.rs:register_process_handlers` 通过 `query.network-permissions` 暴露；`crates/ui/src/main.rs` 已移除 `new_programs` 模块、`crates/ui/src/app.rs` 已移除本地新程序存储与提醒队列，白名单操作只通过 `write.rules.addProgram`/`write.rules.deleteForProgram`。
+  - 代码索引：见 [features/联网权限/README.md](features/联网权限/README.md)
+  - 修订缘由：原新程序本地记录与提醒页面已下线，页面合并为联网权限并由服务端聚合状态。
 
 - **INV-016** 新程序隔离、反扫描与局域网安全的临时阻止/封禁只能使用动态 WFP 会话与非持久过滤器，服务停止或会话关闭必须自动撤销；状态文件只保存封禁记录用于重启恢复未到期项，不得将临时过滤器写成持久对象；受保护进程禁止被阻止。
   - 违反代价：落盘或跨会话保留临时阻止会在服务异常/重启后留下不可见拦截，用户无法通过界面预期路径解除；允许阻止受保护进程会造成断网或无法自我恢复。
@@ -188,4 +188,10 @@
   - 强制点：`crates/svc/src/first_request.rs:FirstRequestGuardService::start_runtime/configure`；`crates/wfp/src/first_request.rs:FirstRequestSession::start/refresh`、`lan_ipv4_ranges`、`lan_ipv6_ranges`；`crates/contracts/src/prompt.rs:FirstRequestPromptConfigureRequest.allow_lan`；`crates/svc/src/first_request.rs:FirstRequestGuardService::handle_block_event_inner` 对 `allow_lan` 与内置路径的跳过判断。
   - 代码索引：见 [features/首次联网拦截询问/README.md](features/首次联网拦截询问/README.md)
   - 修订缘由：由用户要求防火墙改为白名单默认拦截、支持开关与局域网策略。
+
+- **INV-032** 模块健康状态必须区分宿主状态与功能状态：功能开关关闭必须返回 `Disabled`，功能启用但未采集返回 `Idle`，启用且存在错误或未就绪返回 `Degraded`，宿主线程未运行才返回 `Stopped`；界面与状态栏不得把关闭功能显示为运行中或已停止。
+  - 违反代价：关闭功能仍显示运行中会误导用户以为检测或采集仍在工作；把功能关闭显示为已停止会让用户误以为服务进程或模块线程已退出；状态语义模糊会妨碍排障与模块恢复判断。
+  - 强制点：`crates/svc/src/module.rs:ServiceModule::runtime_status` 与 `ModuleHost::snapshot` 在宿主 Running 时叠加功能状态；`crates/contracts/src/protocol.rs:ModuleState` 包含 `Disabled` 与 `Idle`；`crates/svc/src/builtin.rs:TrafficModule::runtime_status`、`crates/svc/src/dns_monitor.rs:DnsMonitorModule::runtime_status`、`crates/svc/src/first_request.rs:FirstRequestGuardModule::runtime_status`、`crates/svc/src/ids_service.rs:IdsModule::runtime_status`、`crates/svc/src/network_detect.rs:NetworkDetectionModule::runtime_status` 按开关与采集状态返回明确状态。
+  - 代码索引：见 [features/健康度与程序画像/README.md](features/健康度与程序画像/README.md)
+  - 修订缘由：健康度页需明确区分已关闭、未采集、运行异常与服务停止。
 

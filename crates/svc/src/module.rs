@@ -248,6 +248,10 @@ pub trait ServiceModule: Send + Sync {
     }
     fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String>;
     fn stop(&self);
+    /// 功能开关导致的运行状态覆盖；仅在宿主状态为 Running 时生效。
+    fn runtime_status(&self, _shared: &Arc<ServiceShared>) -> Option<(ModuleState, String)> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -390,12 +394,23 @@ impl ModuleHost {
         self.entries
             .iter()
             .map(|entry| {
-                let runtime = entry.lock_runtime();
+                let (mut state, mut detail, restarts) = {
+                    let runtime = entry.lock_runtime();
+                    (runtime.state, runtime.detail.clone(), runtime.restarts)
+                };
+                if state == ModuleState::Running {
+                    if let Some((override_state, override_detail)) =
+                        entry.module.runtime_status(&self.shared)
+                    {
+                        state = override_state;
+                        detail = override_detail;
+                    }
+                }
                 ModuleStatus {
                     name: entry.module.name().to_string(),
-                    state: runtime.state,
-                    detail: runtime.detail.clone(),
-                    restarts: runtime.restarts,
+                    state,
+                    detail,
+                    restarts,
                 }
             })
             .collect()

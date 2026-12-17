@@ -93,10 +93,9 @@ impl ServiceModule for WfpModule {
             .ensure_sublayer(true)
             .map_err(|err| format!("创建/校验 WFP 子层失败: {err}"))?;
         let detail = format!(
-            "子层就绪: key={} weight=0x{:04X} persistent={}",
+            "子层就绪: key={} weight=0x{:04X}",
             format_guid_braced(&info.key),
-            info.weight,
-            info.persistent
+            info.weight
         );
         *self.engine.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine);
         Ok(detail)
@@ -355,6 +354,29 @@ impl ServiceModule for TrafficModule {
             service.stop();
         }
     }
+
+    fn runtime_status(
+        &self,
+        shared: &Arc<ServiceShared>,
+    ) -> Option<(contracts::ModuleState, String)> {
+        let (paused, collecting, last_error) = shared.traffic.module_status();
+        if paused {
+            return Some((
+                contracts::ModuleState::Disabled,
+                "流量统计已关闭".to_string(),
+            ));
+        }
+        if !collecting {
+            if let Some(err) = last_error {
+                return Some((contracts::ModuleState::Degraded, err));
+            }
+            return Some((
+                contracts::ModuleState::Idle,
+                "流量统计已启用但当前未采集".to_string(),
+            ));
+        }
+        None
+    }
 }
 
 /// 新程序临时阻止（order 70，不可重启）：按需使用动态 WFP 会话。
@@ -446,6 +468,26 @@ impl ServiceModule for AntiScanModule {
             service.stop();
         }
     }
+
+    fn runtime_status(
+        &self,
+        shared: &Arc<ServiceShared>,
+    ) -> Option<(contracts::ModuleState, String)> {
+        let (enabled, collecting, last_error) = shared.antiscan.module_status();
+        if !enabled {
+            return Some((contracts::ModuleState::Disabled, "反扫描已关闭".to_string()));
+        }
+        if !collecting {
+            if let Some(err) = last_error {
+                return Some((contracts::ModuleState::Degraded, err));
+            }
+            return Some((
+                contracts::ModuleState::Idle,
+                "反扫描已启用但当前未采集".to_string(),
+            ));
+        }
+        None
+    }
 }
 
 /// 局域网安全服务（order 90，不可重启）。
@@ -490,6 +532,29 @@ impl ServiceModule for LanModule {
         if let Some(service) = service {
             service.stop();
         }
+    }
+
+    fn runtime_status(
+        &self,
+        shared: &Arc<ServiceShared>,
+    ) -> Option<(contracts::ModuleState, String)> {
+        let (enabled, collecting, last_error) = shared.lan.module_status();
+        if !enabled {
+            return Some((
+                contracts::ModuleState::Disabled,
+                "局域网安全已关闭".to_string(),
+            ));
+        }
+        if !collecting {
+            if let Some(err) = last_error {
+                return Some((contracts::ModuleState::Degraded, err));
+            }
+            return Some((
+                contracts::ModuleState::Idle,
+                "局域网安全已启用但当前未采集".to_string(),
+            ));
+        }
+        None
     }
 }
 
