@@ -66,6 +66,9 @@
 
 - P7–P9 变化：`HistoryDb` schema v2 保留原流量累计表；`ProcessService` 的 TCP 轮询只向 IDS/事件链提供连接元数据，不在 ETW/轮询路径累加字节，流量字节口径仍仅为 Npcap。
 - 高 PPS 采样：`TrafficService` 用采样前 `wire_packets` 秒级增量算 PPS，超过 20 万启用 1/2/4/8/16 采样，命中包字节乘 factor、包计数不放大；`TrafficStatusDto.sampled` 置真，流量页显示采样估算警示与 `PPS ~`；回落到阈值/清空/停止恢复精确。
+
+- 本功能的隐性依赖与跨模块牵连见 [map.md](map.md)。
+
 ## 8. 业务规则
 
 - [INV-013](../../invariants.md) —— 流量统计唯一口径为 Npcap 包头解析，禁止在 ETW 流路径累加字节。
@@ -76,10 +79,10 @@
 
 - [流量统计唯一口径使用Npcap](../../decisions/流量统计唯一口径使用Npcap.md) —— 字节与包计数只来自 Npcap，ETW 只给 IDS/事件链供流。
 - [流量累计写入SQLite而曲线仅驻留内存](../../decisions/流量累计写入SQLite而曲线仅驻留内存.md) —— 累计跨重启保留，5 分钟曲线重启/清空重置。
-- [流量归属基于本地端口表](../../decisions/流量归属基于本地端口表.md) —— 无 ETW 也能归属，未知包明确标为未归属。
-- [高PPS采样以估算为准并明确标注](../../decisions/高PPS采样以估算为准并明确标注.md) —— 阈值采样避免 CPU/丢包风暴，界面如实标注估算。
+- [流量归属基于本地端口表](decisions/流量归属基于本地端口表.md) —— 无 ETW 也能归属，未知包明确标为未归属。
+- [高PPS采样以估算为准并明确标注](decisions/高PPS采样以估算为准并明确标注.md) —— 阈值采样避免 CPU/丢包风暴，界面如实标注估算。
 
 ## 10. 已知坑点
 
-- [Npcap设备flags常量与实机相反](../../pitfalls/Npcap设备flags常量与实机相反.md) —— `PCAP_IF_LOOPBACK=0x1`、`PCAP_IF_UP=0x2`，常量颠倒会把真实网卡全部过滤掉。
-- [采样后的PPS不能反推采样因子](../../pitfalls/采样后的PPS不能反推采样因子.md) —— 必须用采样前捕获包数计算 PPS，否则采样会周期性振荡。
+- [Npcap设备flags常量与实机相反](pitfalls/Npcap设备flags常量与实机相反.md) —— `PCAP_IF_LOOPBACK=0x1`、`PCAP_IF_UP=0x2`，常量颠倒会把真实网卡全部过滤掉。
+- [采样后的PPS不能反推采样因子](pitfalls/采样后的PPS不能反推采样因子.md) —— 必须用采样前捕获包数计算 PPS，否则采样会周期性振荡。

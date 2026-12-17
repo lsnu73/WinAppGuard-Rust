@@ -62,6 +62,9 @@
 
 - P7–P9 变化：`DnsService::add_query_observer` 允许 IDS/事件链共享 DNS ETW 观察；`HistoryDb` 升 schema v2 并幂等新增 `incidents`/`incident_nodes`/`incident_edges`，审计/DNS/流量表保持兼容；事件链只在服务端写库。
 - 旧审计迁移入 SQLite：`HistoryDb::migrate_audit_jsonl` 解析旧 C# 短字段 JSONL/Rust camelCase JSONL，事务导入并写 meta `audit_jsonl_migrated/audit_bad_rows/audit_migrated_unix_ms/audit_backup_pending`，坏行计数不中断；提交后移到 `audit/backup`，失败保留源文件置 backup_pending；`AuditService::new_with_audit_dirs` 构造/启动时幂等执行（不受审计开关影响），`svc --migrate` 复用；`audit_migration_state()` 可查询状态。
+
+- 本功能的隐性依赖与跨模块牵连见 [map.md](map.md)。
+
 ## 8. 业务规则
 
 - [INV-008](../../invariants.md) —— 审计/DNS 写命令必须提权。
@@ -71,12 +74,12 @@
 ## 9. 设计理由
 
 - [历史数据库统一服务端写入](../../decisions/历史数据库统一服务端写入.md) —— 服务单写入者 + 界面 IPC，避免多进程竞争与越层。
-- [审计域名推测与DNS ETW分开](../../decisions/审计域名推测与DNS ETW分开.md) —— 审计用 DNS 缓存推测，DNS 页用 ETW 完成事件，两个数据源不混淆。
-- [旧审计迁移入SQLite幂等备份](../../decisions/旧审计迁移入SQLite幂等备份.md) —— 一次性迁移并保留源文件备份，失败可重试。
+- [审计域名推测与DNS ETW分开](decisions/审计域名推测与DNS ETW分开.md) —— 审计用 DNS 缓存推测，DNS 页用 ETW 完成事件，两个数据源不混淆。
+- [旧审计迁移入SQLite幂等备份](decisions/旧审计迁移入SQLite幂等备份.md) —— 一次性迁移并保留源文件备份，失败可重试。
 
 ## 10. 已知坑点
 
-- [旧Csharp数据库与状态文件兼容](../../pitfalls/旧Csharp数据库与状态文件兼容.md) —— C# 旧库/旧状态/旧设置字段与 Rust 不兼容，需迁移或兼容解析。
+- [旧Csharp数据库与状态文件兼容](pitfalls/旧Csharp数据库与状态文件兼容.md) —— C# 旧库/旧状态/旧设置字段与 Rust 不兼容，需迁移或兼容解析。
 
 - [WFP 非管理员时引擎打开成功但枚举被拒绝](../../pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md) —— WFP 事件订阅失败应视为可降级来源而不是控制面故障。
 - P4–P6 新安全模块沿用同一降级原则：WFP/Npcap 不可用只影响对应采集状态与日志，不阻断审计或控制面。

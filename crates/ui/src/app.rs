@@ -147,6 +147,13 @@ impl UiPage {
     }
 }
 
+fn nav_menu_items(lang: Lang) -> Vec<(&'static str, UiPage)> {
+    UiPage::ALL
+        .iter()
+        .map(|&page| (page.title(lang), page))
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 enum ProtectionTab {
     #[default]
@@ -2222,8 +2229,6 @@ impl WagApp {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.heading("WinAppGuard");
-            ui.separator();
             match &self.service {
                 ServiceState::Online(payload) => {
                     ui.colored_label(
@@ -2231,18 +2236,12 @@ impl WagApp {
                         self.t(Text::StatusOnline),
                     );
                     ui.separator();
-                    ui.label(format!(
-                        "{} {}",
-                        self.t(Text::Uptime),
-                        format_uptime(payload.uptime_ms)
-                    ));
+                    ui.label(status_uptime_text(payload.uptime_ms, self.lang));
                     ui.separator();
-                    ui.label(format!(
-                        "{} {} / {} {}",
-                        self.lang.pick("阻止", "Blocked"),
+                    ui.label(status_rule_counts_text(
                         payload.block_rule_count,
-                        self.lang.pick("允许", "Allowed"),
-                        payload.allow_rule_count
+                        payload.allow_rule_count,
+                        self.lang,
                     ));
                     if payload.strict_mode_active {
                         ui.separator();
@@ -2268,15 +2267,7 @@ impl WagApp {
                         .iter()
                         .filter(|m| m.state == ModuleState::Failed)
                         .count();
-                    let summary = if failed > 0 {
-                        format!(
-                            "{} {running}/{total} ({} {failed})",
-                            self.t(Text::Modules),
-                            self.t(Text::Failed)
-                        )
-                    } else {
-                        format!("{} {running}/{total}", self.t(Text::Modules))
-                    };
+                    let summary = status_modules_text(running, total, failed, self.lang);
                     let hover = payload
                         .modules
                         .iter()
@@ -2356,34 +2347,45 @@ impl WagApp {
         ui.add_space(4.0);
     }
 
-    fn nav_panel(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(8.0);
-        for page in UiPage::ALL {
-            if ui
-                .selectable_label(self.page == page, page.title(self.lang))
-                .clicked()
-                && self.page != page
-            {
-                self.page = page;
-                self.nt_confirm_clear = None;
-                self.new_program_confirm_clear = false;
-                self.ids_confirm_clear = false;
-                self.network_confirm_clear = false;
-                self.first_request_confirm_reset = false;
-                if page == UiPage::NewPrograms
-                    && self.new_program_mode_enabled
-                    && self.connections.is_empty()
-                {
-                    let now = self.now_ms();
-                    if self.scheduler.force_start(RefreshTask::Connections, now) {
-                        self.spawn_connections_scan();
-                    }
-                }
+    fn nav_menu(&mut self, ui: &mut egui::Ui) {
+        let items = nav_menu_items(self.lang);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            egui::ScrollArea::horizontal()
+                .id_salt("wag_nav_menu_scroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (title, page) in items {
+                            if ui.selectable_label(self.page == page, title).clicked() {
+                                self.switch_page(page);
+                            }
+                        }
+                    });
+                });
+        });
+        ui.add_space(4.0);
+    }
+
+    fn switch_page(&mut self, page: UiPage) {
+        if self.page == page {
+            return;
+        }
+        self.page = page;
+        self.nt_confirm_clear = None;
+        self.new_program_confirm_clear = false;
+        self.ids_confirm_clear = false;
+        self.network_confirm_clear = false;
+        self.first_request_confirm_reset = false;
+        if page == UiPage::NewPrograms
+            && self.new_program_mode_enabled
+            && self.connections.is_empty()
+        {
+            let now = self.now_ms();
+            if self.scheduler.force_start(RefreshTask::Connections, now) {
+                self.spawn_connections_scan();
             }
         }
-        ui.add_space(16.0);
-        ui.separator();
-        ui.label(egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).small());
     }
 
     fn central_panel(&mut self, ui: &mut egui::Ui) {
@@ -9412,14 +9414,11 @@ impl eframe::App for WagApp {
         self.maybe_start_refresh(now_ms);
         ui.ctx().request_repaint_after(Duration::from_millis(200));
 
-        egui::Panel::top("wag_status_bar").show(ui, |ui| self.status_bar(ui));
+        egui::Panel::top("wag_menu_bar").show(ui, |ui| self.nav_menu(ui));
         if self.incident_banner.is_some() {
             egui::Panel::top("wag_incident_banner").show(ui, |ui| self.incident_banner_bar(ui));
         }
-        egui::Panel::left("wag_nav")
-            .resizable(false)
-            .exact_size(168.0)
-            .show(ui, |ui| self.nav_panel(ui));
+        egui::Panel::bottom("wag_status_bar").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| self.central_panel(ui));
         self.first_request_modal(ui.ctx());
     }
@@ -10425,6 +10424,32 @@ fn format_uptime(ms: u64) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02}")
 }
 
+fn status_uptime_text(uptime_ms: u64, lang: Lang) -> String {
+    format!("{} {}", lang.text(Text::Uptime), format_uptime(uptime_ms))
+}
+
+fn status_rule_counts_text(blocked: u32, allowed: u32, lang: Lang) -> String {
+    format!(
+        "{} {} / {} {}",
+        lang.pick("阻止", "Blocked"),
+        blocked,
+        lang.pick("允许", "Allowed"),
+        allowed
+    )
+}
+
+fn status_modules_text(running: usize, total: usize, failed: usize, lang: Lang) -> String {
+    if failed > 0 {
+        format!(
+            "{} {running}/{total} ({} {failed})",
+            lang.text(Text::Modules),
+            lang.text(Text::Failed)
+        )
+    } else {
+        format!("{} {running}/{total}", lang.text(Text::Modules))
+    }
+}
+
 fn format_local_time(unix_ms: i64) -> String {
     match Local.timestamp_millis_opt(unix_ms).single() {
         Some(dt) => dt.format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -10787,6 +10812,46 @@ mod tests {
         );
         assert_eq!(UiPage::Incidents.title(Lang::Zh), "事件链");
         assert_eq!(UiPage::Incidents.title(Lang::En), "Incidents");
+    }
+
+    #[test]
+    fn nav_menu_lists_all_pages_in_order() {
+        for lang in Lang::ALL {
+            let items = nav_menu_items(lang);
+            assert_eq!(items.len(), UiPage::ALL.len());
+            for ((title, page), expected) in items.iter().zip(UiPage::ALL.iter()) {
+                assert_eq!(page, expected);
+                assert_eq!(*title, page.title(lang));
+            }
+        }
+    }
+
+    #[test]
+    fn status_bar_texts_omit_app_title_and_format_values() {
+        assert_eq!(status_uptime_text(3_661_000, Lang::Zh), "运行时间 01:01:01");
+        assert_eq!(status_uptime_text(3_661_000, Lang::En), "Uptime 01:01:01");
+        assert_eq!(status_rule_counts_text(3, 5, Lang::Zh), "阻止 3 / 允许 5");
+        assert_eq!(
+            status_rule_counts_text(3, 5, Lang::En),
+            "Blocked 3 / Allowed 5"
+        );
+        assert_eq!(status_modules_text(2, 3, 0, Lang::Zh), "模块 2/3");
+        assert_eq!(
+            status_modules_text(2, 3, 1, Lang::En),
+            "Modules 2/3 (failed 1)"
+        );
+        for lang in Lang::ALL {
+            for text in [
+                lang.text(Text::StatusOnline),
+                lang.text(Text::StatusOffline),
+                lang.text(Text::StatusConnecting),
+                status_uptime_text(0, lang).as_str(),
+                status_rule_counts_text(0, 0, lang).as_str(),
+                status_modules_text(0, 0, 0, lang).as_str(),
+            ] {
+                assert!(!text.contains("WinAppGuard"), "状态栏文案不应包含标题");
+            }
+        }
     }
 
     #[test]

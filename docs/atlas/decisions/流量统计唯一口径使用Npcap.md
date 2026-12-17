@@ -2,7 +2,7 @@
 
 - 状态：已采纳
 - 关联约束：INV-013
-- 关联坑点：[../pitfalls/Npcap设备flags常量与实机相反.md](../pitfalls/Npcap设备flags常量与实机相反.md)
+- 关联坑点：[../pitfalls/Npcap设备flags常量与实机相反.md](../features/流量统计/pitfalls/Npcap设备flags常量与实机相反.md)
 
 ## 背景
 

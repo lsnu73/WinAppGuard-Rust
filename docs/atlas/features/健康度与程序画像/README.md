@@ -42,7 +42,7 @@
 ## 5. 对外接口
 
 - IPC：`query.process.profiles`（无参数）→ `ProcessProfilesView`；`status` 返回新增健康字段。
-- 数据：`program-profiles.json` 新增可选 `lolbinRule` 字段；`dns-monitor/state.json` 仅存开关。
+- 数据：`program-profiles.json` 新增可选 `lolbinRule` 字段；`%ProgramData%\WinAppGuard\dns-monitor\state.json` 仅存开关。
 - 不提供画像写命令；画像清空/编辑仍不在本轮范围。
 
 ## 6. 配置与依赖
@@ -55,6 +55,8 @@
 - 进程事件计数基于轮询同步回调，当前 `events_lost` 恒为 0（无丢弃队列），保留字段便于未来异步化；桌面通知仍为应用内横幅。
 - 程序画像只读展示，最多 512 条；界面显示路径/子进程/域名摘要，超长文本悬停查看。
 - 健康度页的 DNS 监控统计来自 `StatusPayload` 或 `query.dns-monitor`；独立 DNS 监控默认关闭时相关计数为 0。
+
+- 本功能的隐性依赖与跨模块牵连见 [map.md](map.md)。
 
 ## 8. 业务规则
 

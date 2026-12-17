@@ -167,7 +167,7 @@
 
 - **INV-028** 独立 DNS 监控必须默认关闭且与流量统计分离：只有显式开启并确认后才启动独立 Npcap 会话；仅解析 UDP/53 DNS 响应与 53/853 绕过元数据，不保存原始报文或载荷，统计只驻留内存；不得并入流量统计字节口径；写命令需提权。
   - 违反代价：默认开启会增加常驻抓包句柄/线程与隐私面；保存报文或混入流量口径会破坏隐私边界与统计一致性。
-  - 强制点：`crates/contracts/src/dnsmon.rs:DnsMonitorSettingsDto` 默认 `enabled=false`；`crates/svc/src/dns_monitor.rs:DnsMonitorService::start` 未启用不启动线程；`crates/dnsmon/src/dns.rs` 仅元数据解析；`crates/contracts/src/commands.rs:CONFIGURE_DNS_MONITOR` 为 Write；`crates/svc/src/dns_monitor.rs` 仅持久化开关到 `dns-monitor/state.json`。
+  - 强制点：`crates/contracts/src/dnsmon.rs:DnsMonitorSettingsDto` 默认 `enabled=false`；`crates/svc/src/dns_monitor.rs:DnsMonitorService::start` 未启用不启动线程；`crates/dnsmon/src/dns.rs` 仅元数据解析；`crates/contracts/src/commands.rs:CONFIGURE_DNS_MONITOR` 为 Write；`crates/svc/src/dns_monitor.rs` 仅持久化开关到 `%ProgramData%\WinAppGuard\dns-monitor\state.json`。
   - 代码索引：见 [features/独立DNS监控/README.md](features/独立DNS监控/README.md)
   - 修订缘由：由用户选择“独立可选 DNS 监控，默认关闭”。
 

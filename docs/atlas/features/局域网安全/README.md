@@ -60,7 +60,7 @@
 
 ## 7. 已知限制与注意事项
 
-- 旧 C# `lan/state.json`（`trustedDevices`/`trustedDnsServers`/`dhcpBlockEnabled`/`*Utc` 设备与封禁字段）由 `load_legacy_csharp_state` 转换读取；无变化时启动/停止不覆盖旧只读文件。
+- 旧 C# `%ProgramData%\WinAppGuard\lan\state.json`（`trustedDevices`/`trustedDnsServers`/`dhcpBlockEnabled`/`*Utc` 设备与封禁字段）由 `load_legacy_csharp_state` 转换读取；无变化时启动/停止不覆盖旧只读文件。
 
 - 默认关闭，不占用抓包线程；只解析协议头与必要字段，不读取 TCP 载荷；非 Ethernet 链路、未知协议或截断帧安全跳过。
 - 本地地址信任判定当前通过 GetAdaptersInfo 获取 IPv4 与 MAC 并固定包含 loopback，未枚举本机 IPv6 适配器地址；`arp_cache_entries` 仅返回 IPv4 ARP 表；主动扫描仅覆盖非虚拟 IPv4 网卡，最多 1024 主机/适配器，不抓包不落库；扫描在后台单飞执行，调用方需轮询 `scanning`。
@@ -70,6 +70,9 @@
 - 6.x 补齐：虚拟网卡过滤、网关/DHCP 环境快照、设备/网关/DHCP trusted 标记与后台主动扫描；LanView 新字段 serde 默认兼容旧消费方。
 - P7–P9 变化：`LanService::is_trusted` 供网络检测过滤受信任来源；`LanModule` order 90，后续模块（network-block 95 / first-request-guard 97 / ids 100 / network 110 / incidents 115）不改变局域网状态与动态过滤器清理语义。
 - 运行时字典有界/TTL：`LanAnalyzer` 对 arp/na 绑定、DNS/名称解析映射、hostname hints、cooldowns 记录最近时间，`prune_runtime_state(now)` 清理 30 分钟过期项并按 4096 上限淘汰最旧，集合有单条上限；`LanService` 维护线程每 60 秒调用一次，保留 devices/trusted/关键基线，`reset_baseline` 才清基线。
+
+- 本功能的隐性依赖与跨模块牵连见 [map.md](map.md)。
+
 ## 8. 业务规则
 
 - [INV-016](../../invariants.md) —— 局域网临时封禁只用动态 WFP 会话与非持久过滤器，服务停止撤销，重启仅恢复未到期记录。
@@ -82,6 +85,7 @@
 
 - [反扫描与局域网检测独立抓包会话且默认关闭](../../decisions/反扫描与局域网检测独立抓包会话且默认关闭.md) —— 检测服务独立会话与生命周期，不耦合流量统计线程，默认关闭控制常驻开销。
 - [新程序临时阻止复用提权写路径](../../decisions/新程序临时阻止复用提权写路径.md) —— 相关临时封禁写入同样由服务端提权路径编排。
+- [局域网简化点主动扫描后台化与虚拟网卡过滤](decisions/局域网简化点主动扫描后台化与虚拟网卡过滤.md) —— 虚拟网卡统一过滤、网关/DHCP 只读快照与后台单飞可停止主动扫描。
 
 ## 10. 已知坑点
 

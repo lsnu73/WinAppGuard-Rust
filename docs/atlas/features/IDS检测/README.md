@@ -60,6 +60,9 @@
 - `alert.*` 权限在受保护模式所有者下免 UAC；未启用受保护模式的普通界面仍通过 UAC 助手。
 
 - ThreatFox 运维状态与界面：`ThreatFoxIocStore` 累计坏行 `bad_lines()`，域名与 URL host 统一过滤硬白名单，加载/重载失败保留旧库/旧阈值/旧坏行；`IdsStatusDto` 增加 `ioc_bad_lines/ioc_last_attempt_unix_ms/ioc_dataset_*`，IDS 页展示坏行与 dataset 计数；threatfox/datasets.json 读取生成时间与 IP/域名计数。
+
+- 本功能的隐性依赖与跨模块牵连见 [map.md](map.md)。
+
 ## 8. 业务规则
 
 - [INV-021](../../invariants.md) —— 检测默认关闭、只读取连接与协议元数据，缺组件/权限失败降级不崩溃。

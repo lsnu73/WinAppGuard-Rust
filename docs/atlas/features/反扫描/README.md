@@ -63,7 +63,7 @@
 
 ## 7. 已知限制与注意事项
 
-- 旧 C# `antiscan/state.json`（`blockMinutes`/`allowlist`/`address`/`blockedUntilUtc`）由 `load_legacy_csharp_state` 兼容读取；服务只在状态快照相对 `last_persisted` 变化时保存，避免只读旧文件启动/停止时反复报 `拒绝访问`。
+- 旧 C# `%ProgramData%\WinAppGuard\antiscan\state.json`（`blockMinutes`/`allowlist`/`address`/`blockedUntilUtc`）由 `load_legacy_csharp_state` 兼容读取；服务只在状态快照相对 `last_persisted` 变化时保存，避免只读旧文件启动/停止时反复报 `拒绝访问`。
 - 检测默认关闭；开启后抓 TCP SYN、UDP 与 ICMP Echo（非首分片/异常包跳过），不读取载荷；UDP 仅统计有活动监听端口的目标，丢包率 >1% 暂停 UDP 检测 10 分钟；事件含 protocol 与 probe_count；检测失败/无权限降级。
 - 目的地址集合每 30 秒刷新，网卡地址快速变化时可能短暂漏判；本机地址枚举失败时服务不把任意目的视为本机，避免把出站流误判为扫描。
 - 自动封禁只针对 high 级事件且未列入 allow list，封禁上限 32 条、TTL 可配置（默认 10 分钟）；WFP 写入失败时仍保留封禁记录并在日志记录错误，到期仍会清理记录。
@@ -71,6 +71,9 @@
 
 - P7–P9 模块顺序调整后，`AntiScanModule` 仍为 order 80，`NetworkBlockService` 为 order 95；反扫描告警与封禁状态不受 IDS/事件链默认关闭影响，当前模块总数 18（新增 dns-monitor order 45）。
 - 本轮旧版修复复核：已同步严格模式范围放行/篡改巡检、局域网运行时 TTL/上限、高 PPS 采样标注、审计 SQLite 迁移、ThreatFox IOC 运维/dataset、受保护安装回滚与服务 DACL、状态文件路径锁/唯一临时文件及对应 DTO/测试，当前描述仍有效。
+
+- 本功能的隐性依赖与跨模块牵连见 [map.md](map.md)。
+
 ## 8. 业务规则
 
 - [INV-016](../../invariants.md) —— 临时封禁只用动态 WFP 会话与非持久过滤器，停止自动撤销，重启仅恢复未到期记录。
