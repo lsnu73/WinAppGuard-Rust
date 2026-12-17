@@ -2,12 +2,9 @@ use crate::autostart;
 use crate::elevation;
 use crate::i18n::{Lang, Text};
 use crate::ip_ownership::IpOwnershipService;
-use crate::new_programs::{
-    connection_paths, filtered_new_programs, NewProgramRecord, NewProgramStore, ToastThrottle,
-};
 use crate::p1::{
-    expiry_display, filtered_connections, rule_state_for, sort_summaries, summarize_connections,
-    ConnectionFilter, RuleState, SortColumn, SummarySortColumn,
+    filtered_connections, rule_state_for, sort_summaries, summarize_connections, ConnectionFilter,
+    RuleState, SortColumn, SummarySortColumn,
 };
 use crate::refresh::{RefreshTask, UiRefreshScheduler};
 use crate::theme::{self, ThemeMode};
@@ -21,16 +18,14 @@ use contracts::commands::{
     CLEAR_DNS, CLEAR_DNS_SECURITY, CLEAR_IPV6_SECURITY, CLEAR_LAN, CLEAR_NAME_RESOLUTION,
     CLEAR_TRAFFIC, CONFIGURE_ANTISCAN, CONFIGURE_DNS_MONITOR, CONFIGURE_FIRST_REQUEST_PROMPTS,
     CONFIGURE_IDS, CONFIGURE_INCIDENTS, CONFIGURE_LAN, CONFIGURE_NETWORK_DETECTION,
-    CONFIGURE_TRAFFIC, DECIDE_FIRST_REQUEST_PROMPT, GUARD_NEW_PROGRAM_BLOCK, INCIDENT_VERDICT,
-    QUERY_ANTISCAN, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_DNS_MONITOR,
-    QUERY_DNS_SECURITY, QUERY_FIRST_REQUEST_PROMPTS, QUERY_IDS_ALERTS, QUERY_INCIDENT,
-    QUERY_INCIDENTS, QUERY_IPV6_SECURITY, QUERY_LAN, QUERY_NAME_RESOLUTION,
-    QUERY_NETWORK_DETECTION, QUERY_PROCESS_PROFILES, QUERY_TRAFFIC, REBASELINE_CONFIG_INTEGRITY,
+    CONFIGURE_TRAFFIC, DECIDE_FIRST_REQUEST_PROMPT, INCIDENT_VERDICT, QUERY_ANTISCAN, QUERY_AUDIT,
+    QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_DNS_MONITOR, QUERY_DNS_SECURITY,
+    QUERY_FIRST_REQUEST_PROMPTS, QUERY_IDS_ALERTS, QUERY_INCIDENT, QUERY_INCIDENTS,
+    QUERY_IPV6_SECURITY, QUERY_LAN, QUERY_NAME_RESOLUTION, QUERY_NETWORK_DETECTION,
+    QUERY_NETWORK_PERMISSIONS, QUERY_TRAFFIC, REBASELINE_CONFIG_INTEGRITY,
     RELEASE_ALL_NETWORK_BLOCKS, RELEASE_ANTISCAN_BLOCK, RELEASE_NETWORK_BLOCK, RESET_IPV6_BASELINE,
-    RESET_LAN_BASELINE, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM, RULES_CLEAR_ALL,
-    RULES_CLEAR_WHITELIST, RULES_DELETE, RULES_DELETE_FOR_GROUP, RULES_DELETE_FOR_PROGRAM,
-    RULES_EXPORT, RULES_IMPORT, RULES_LIST, RULES_SET_GROUP, SCAN_LAN, STOP_LAN_SCAN, TRUST_IPV6,
-    TRUST_LAN, UNTRUST_LAN,
+    RESET_LAN_BASELINE, RULES_ADD_PROGRAM, RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT,
+    RULES_LIST, SCAN_LAN, STOP_LAN_SCAN, TRUST_IPV6, TRUST_LAN, UNTRUST_LAN,
 };
 use contracts::{
     AntiScanBlockDto, AntiScanView, AuditQueryResult, ConfigIntegrityView, DnsMonitorView,
@@ -38,9 +33,9 @@ use contracts::{
     IdsSettingsDto, IdsSuppressionDto, IdsView, IncidentCommandRequest, IncidentDetailView,
     IncidentDto, IncidentQueryRequest, IncidentSettingsDto, IncidentsView, LanBlockDto,
     LanEventDto, LanView, ModuleState, NetworkAlertDto, NetworkDetectionSettingsDto,
-    NetworkDetectionView, NetworkRequest, PipeClient, ProcessProfilesView, RuleDto,
-    RuleExportResult, RulesView, SecurityView, ServiceRequest, StatusPayload, TrafficProgramDto,
-    TrafficSeriesDto, TrafficView, NETWORK_RULE_CATEGORIES, PROTOCOL_VERSION,
+    NetworkDetectionView, NetworkPermissionDto, NetworkPermissionsView, NetworkRequest, PipeClient,
+    RuleDto, RuleExportResult, RulesView, SecurityView, ServiceRequest, StatusPayload,
+    TrafficProgramDto, TrafficSeriesDto, TrafficView, NETWORK_RULE_CATEGORIES, PROTOCOL_VERSION,
 };
 use corelib::{
     verify_authenticode, AppPaths, JsonStateFile, ProcessPathCache, SignatureStatus, TcpConnection,
@@ -50,7 +45,7 @@ use eframe::egui;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -68,9 +63,8 @@ const ANTISCAN_TTL_OPTIONS: [u32; 4] = [5, 10, 30, 60];
 const ANTISCAN_SENSITIVITIES: [&str; 2] = ["standard", "conservative"];
 const LAN_RETENTION_DAYS: [u32; 4] = [1, 3, 7, 30];
 const LAN_BLOCK_CATEGORIES: [&str; 5] = ["dhcp", "arp", "ipv6", "dns", "name"];
-const NEW_PROGRAM_SAVE_INTERVAL_MS: u64 = 30_000;
 const TRAFFIC_IN_COLOR: egui::Color32 = egui::Color32::from_rgb(0x3b, 0x82, 0xf6);
-const TRAFFIC_OUT_COLOR: egui::Color32 = egui::Color32::from_rgb(0xd9, 0x7a, 0x1f);
+const TRAFFIC_OUT_COLOR: egui::Color32 = egui::Color32::from_rgb(0xe0, 0x3c, 0x3c);
 const TRAFFIC_WARN_COLOR: egui::Color32 = egui::Color32::from_rgb(0xd9, 0x3c, 0x3c);
 const TRAFFIC_CAUTION_COLOR: egui::Color32 = egui::Color32::from_rgb(0xc9, 0x8b, 0x1f);
 const IDS_SENSITIVITIES: [&str; 2] = ["standard", "conservative"];
@@ -95,8 +89,6 @@ enum UiPage {
     Health,
     Profiles,
     Protection,
-    NewPrograms,
-    StrictWhitelist,
     Logs,
     Dns,
     Ids,
@@ -106,14 +98,12 @@ enum UiPage {
 }
 
 impl UiPage {
-    const ALL: [UiPage; 13] = [
+    const ALL: [UiPage; 11] = [
         UiPage::Connections,
         UiPage::Traffic,
         UiPage::Health,
         UiPage::Profiles,
         UiPage::Protection,
-        UiPage::NewPrograms,
-        UiPage::StrictWhitelist,
         UiPage::Logs,
         UiPage::Dns,
         UiPage::Ids,
@@ -123,24 +113,19 @@ impl UiPage {
     ];
 
     fn title(self, lang: Lang) -> &'static str {
-        match self {
-            UiPage::NewPrograms => lang.pick("新程序联网提醒", "New Program Alerts"),
-            other => lang.text(match other {
-                UiPage::Connections => Text::NavConnections,
-                UiPage::Traffic => Text::NavTraffic,
-                UiPage::Health => Text::NavHealth,
-                UiPage::Profiles => Text::NavProfiles,
-                UiPage::Protection => Text::NavProtection,
-                UiPage::StrictWhitelist => Text::NavStrictWhitelist,
-                UiPage::Logs => Text::NavLogs,
-                UiPage::Dns => Text::NavDns,
-                UiPage::Ids => Text::NavIds,
-                UiPage::NetworkDetection => Text::NavNetworkDetection,
-                UiPage::Incidents => Text::NavIncidents,
-                UiPage::Settings => Text::NavSettings,
-                UiPage::NewPrograms => unreachable!(),
-            }),
-        }
+        lang.text(match self {
+            UiPage::Connections => Text::NavConnections,
+            UiPage::Traffic => Text::NavTraffic,
+            UiPage::Health => Text::NavHealth,
+            UiPage::Profiles => Text::NavProfiles,
+            UiPage::Protection => Text::NavProtection,
+            UiPage::Logs => Text::NavLogs,
+            UiPage::Dns => Text::NavDns,
+            UiPage::Ids => Text::NavIds,
+            UiPage::NetworkDetection => Text::NavNetworkDetection,
+            UiPage::Incidents => Text::NavIncidents,
+            UiPage::Settings => Text::NavSettings,
+        })
     }
 }
 
@@ -343,7 +328,7 @@ struct FirstRequestMsg {
 }
 
 struct ProfilesMsg {
-    result: Result<ProcessProfilesView, String>,
+    result: Result<NetworkPermissionsView, String>,
 }
 
 struct DnsMonitorMsg {
@@ -362,11 +347,6 @@ struct OpMsg {
 }
 
 #[derive(Debug, Clone)]
-struct NewProgramAlert {
-    process_name: String,
-    path: String,
-}
-
 struct PendingAction {
     command: &'static str,
     params: Value,
@@ -550,6 +530,391 @@ fn connection_columns_menu(
     });
 }
 
+#[derive(Debug, Clone)]
+struct TableViewState {
+    visible: Vec<bool>,
+    sort_col: Option<usize>,
+    sort_asc: bool,
+}
+
+impl Default for TableViewState {
+    fn default() -> Self {
+        Self {
+            visible: Vec::new(),
+            sort_col: None,
+            sort_asc: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TablePlan {
+    key: String,
+    labels: Vec<String>,
+    visible: Vec<usize>,
+    widths: Vec<f32>,
+    state: TableViewState,
+}
+
+fn load_table_state(ctx: &egui::Context, key: &str, columns: usize) -> TableViewState {
+    let id = egui::Id::unique(("wag_table_state", key));
+    ctx.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<TableViewState>(id);
+        if state.visible.len() != columns {
+            state.visible = vec![true; columns];
+            if state.sort_col.is_some_and(|column| column >= columns) {
+                state.sort_col = None;
+            }
+        }
+        state.clone()
+    })
+}
+
+fn store_table_state(ctx: &egui::Context, key: &str, state: &TableViewState) {
+    let id = egui::Id::unique(("wag_table_state", key));
+    ctx.data_mut(|data| {
+        data.insert_temp(id, state.clone());
+    });
+}
+
+fn table_plan<S: AsRef<str>>(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    key: &str,
+    labels: &[S],
+    default_widths: &[f32],
+) -> TablePlan {
+    let labels: Vec<String> = labels
+        .iter()
+        .map(|label| label.as_ref().to_string())
+        .collect();
+    let count = labels.len();
+    let mut state = load_table_state(ui.ctx(), key, count);
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.menu_button(lang.pick("列显示", "Columns"), |ui| {
+                for (index, label) in labels.iter().enumerate() {
+                    let mut visible = state.visible.get(index).copied().unwrap_or(true);
+                    if ui.checkbox(&mut visible, label).changed() && index < state.visible.len() {
+                        state.visible[index] = visible;
+                    }
+                }
+                if !state.visible.is_empty() && !state.visible.iter().any(|visible| *visible) {
+                    state.visible[0] = true;
+                }
+            });
+        });
+    });
+    let mut visible: Vec<usize> = (0..count)
+        .filter(|index| state.visible.get(*index).copied().unwrap_or(true))
+        .collect();
+    if visible.is_empty() && count > 0 {
+        visible.push(0);
+    }
+    let view_width = ui.available_width();
+    let cell_margin_x = ui.visuals().table.cell_margin.sum().x;
+    let spacing = cell_margin_x * visible.len() as f32 + visible.len() as f32;
+    let mut widths: Vec<f32> = visible
+        .iter()
+        .map(|index| default_widths.get(*index).copied().unwrap_or(100.0))
+        .collect();
+    let total: f32 = widths.iter().sum::<f32>() + spacing;
+    if let Some(last) = widths.last_mut() {
+        if total < view_width {
+            *last += view_width - total;
+        }
+    }
+    store_table_state(ui.ctx(), key, &state);
+    TablePlan {
+        key: key.to_string(),
+        labels: labels.to_vec(),
+        visible,
+        widths,
+        state,
+    }
+}
+
+fn table_sorted_rows<T, F>(rows: &mut [T], plan: &TablePlan, key: F)
+where
+    F: Fn(&T, usize) -> String,
+{
+    let Some(column) = plan.state.sort_col else {
+        return;
+    };
+    if column >= plan.labels.len() {
+        return;
+    }
+    rows.sort_by(|left, right| {
+        let ord = key(left, column)
+            .to_lowercase()
+            .cmp(&key(right, column).to_lowercase());
+        if plan.state.sort_asc {
+            ord
+        } else {
+            ord.reverse()
+        }
+    });
+}
+
+fn table_sortable_header(
+    mut header: egui_extras::TableRow<'_, '_>,
+    lang: Lang,
+    plan: &TablePlan,
+    pending: &mut Option<(usize, bool)>,
+) {
+    for column in &plan.visible {
+        let label = plan.labels.get(*column).map(String::as_str).unwrap_or("");
+        header.col(|ui| {
+            sortable_header(
+                ui,
+                label,
+                lang,
+                *column,
+                plan.state.sort_col,
+                plan.state.sort_asc,
+                pending,
+            );
+        });
+    }
+}
+
+fn table_finish_sort(ui: &egui::Ui, plan: &mut TablePlan, pending: Option<(usize, bool)>) {
+    if let Some((column, ascending)) = pending {
+        plan.state.sort_col = Some(column);
+        plan.state.sort_asc = ascending;
+        store_table_state(ui.ctx(), &plan.key, &plan.state);
+        ui.ctx().request_repaint();
+    }
+}
+
+fn table_scroll_ui<R>(
+    ui: &mut egui::Ui,
+    key: &str,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    egui::ScrollArea::horizontal()
+        .id_salt((key, "scroll"))
+        .auto_shrink([false, false])
+        .show(ui, add_contents)
+        .inner
+}
+
+fn table_add_columns<'a>(
+    mut table: egui_extras::TableBuilder<'a>,
+    widths: &[f32],
+) -> egui_extras::TableBuilder<'a> {
+    for width in widths {
+        table = table.column(
+            egui_extras::Column::initial(*width)
+                .at_least(*width)
+                .clip(true),
+        );
+    }
+    table
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_plan_table<T, K, C, R>(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    key: &str,
+    labels: &[&str],
+    default_widths: &[f32],
+    rows: &mut [T],
+    sort_key: K,
+    cell: C,
+    on_row: R,
+) where
+    K: Fn(&T, usize) -> String,
+    C: FnMut(&mut egui::Ui, &T, usize),
+    R: FnMut(&T, &egui::Response),
+{
+    render_plan_table_selected(
+        ui,
+        lang,
+        key,
+        labels,
+        default_widths,
+        rows,
+        sort_key,
+        cell,
+        on_row,
+        |_| false,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_plan_table_selected<T, K, C, R, S>(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    key: &str,
+    labels: &[&str],
+    default_widths: &[f32],
+    rows: &mut [T],
+    sort_key: K,
+    cell: C,
+    on_row: R,
+    selected: S,
+) where
+    K: Fn(&T, usize) -> String,
+    C: FnMut(&mut egui::Ui, &T, usize),
+    R: FnMut(&T, &egui::Response),
+    S: Fn(&T) -> bool,
+{
+    render_plan_table_internal(
+        ui,
+        lang,
+        key,
+        labels,
+        default_widths,
+        rows,
+        sort_key,
+        cell,
+        on_row,
+        selected,
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_plan_table_height<T, K, C, R>(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    key: &str,
+    labels: &[&str],
+    default_widths: &[f32],
+    rows: &mut [T],
+    sort_key: K,
+    cell: C,
+    on_row: R,
+    max_scroll_height: f32,
+) where
+    K: Fn(&T, usize) -> String,
+    C: FnMut(&mut egui::Ui, &T, usize),
+    R: FnMut(&T, &egui::Response),
+{
+    render_plan_table_internal(
+        ui,
+        lang,
+        key,
+        labels,
+        default_widths,
+        rows,
+        sort_key,
+        cell,
+        on_row,
+        |_| false,
+        Some(max_scroll_height),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_plan_table_internal<T, K, C, R, S>(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    key: &str,
+    labels: &[&str],
+    default_widths: &[f32],
+    rows: &mut [T],
+    sort_key: K,
+    mut cell: C,
+    mut on_row: R,
+    selected: S,
+    max_scroll_height: Option<f32>,
+) where
+    K: Fn(&T, usize) -> String,
+    C: FnMut(&mut egui::Ui, &T, usize),
+    R: FnMut(&T, &egui::Response),
+    S: Fn(&T) -> bool,
+{
+    let mut plan = table_plan(ui, lang, key, labels, default_widths);
+    table_sorted_rows(rows, &plan, sort_key);
+    let visible = plan.visible.clone();
+    let mut pending_sort = None;
+    table_scroll_ui(ui, key, |ui| {
+        let mut table = egui_extras::TableBuilder::new(ui)
+            .id_salt(key)
+            .striped(true)
+            .resizable(true)
+            .auto_shrink([false, false])
+            .sense(egui::Sense::click())
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+        if let Some(height) = max_scroll_height {
+            table = table
+                .min_scrolled_height(0.0)
+                .max_scroll_height(height.max(40.0));
+        }
+        let table = table_add_columns(table, &plan.widths);
+        table
+            .header(24.0, |header| {
+                table_sortable_header(header, lang, &plan, &mut pending_sort);
+            })
+            .body(|body| {
+                body.rows(22.0, rows.len(), |mut row| {
+                    let item = &rows[row.index()];
+                    row.set_selected(selected(item));
+                    for column in &visible {
+                        row.col(|ui| cell(ui, item, *column));
+                    }
+                    let response = row.response();
+                    on_row(item, &response);
+                });
+            });
+    });
+    table_finish_sort(ui, &mut plan, pending_sort);
+}
+
+fn module_chinese_name(name: &str) -> &'static str {
+    match name {
+        "storage" => "存储与数据目录",
+        "wfp" => "WFP 过滤引擎",
+        "process" => "进程监控",
+        "rules" => "规则管理",
+        "audit" => "审计记录",
+        "dns" => "DNS 记录",
+        "dns-monitor" => "独立 DNS 监控",
+        "config-integrity" => "配置完整性",
+        "traffic" => "流量统计",
+        "new-program-guard" => "新程序隔离",
+        "antiscan" => "反扫描",
+        "lan" => "局域网安全",
+        "network-block" => "网络封禁",
+        "first-request-guard" => "白名单防火墙",
+        "ids" => "IDS 入侵检测",
+        "network" => "网络检测",
+        "incidents" => "事件链",
+        "control-plane" => "控制面",
+        _ => "未知模块",
+    }
+}
+
+fn module_detail_text(detail: &str) -> String {
+    let mut text = detail.to_string();
+    for flag in [
+        "（enabled=true）",
+        "（enabled=false）",
+        "（paused=true）",
+        "（paused=false）",
+        " persistent=true",
+        " persistent=false",
+    ] {
+        text = text.replace(flag, "");
+    }
+    text
+}
+
+fn module_state_text(state: ModuleState, lang: Lang) -> &'static str {
+    match state {
+        ModuleState::Running => lang.pick("运行中", "Running"),
+        ModuleState::Failed => lang.pick("启动失败", "Failed"),
+        ModuleState::Degraded => lang.pick("运行异常", "Degraded"),
+        ModuleState::Starting => lang.pick("启动中", "Starting"),
+        ModuleState::Stopped => lang.pick("已停止", "Stopped"),
+        ModuleState::Disabled => lang.pick("已关闭", "Disabled"),
+        ModuleState::Idle => lang.pick("未采集", "Idle"),
+    }
+}
+
 fn fetch_rules() -> Result<RulesView, String> {
     let request = ServiceRequest::new(RULES_LIST, Value::Null);
     let response = PipeClient::new()
@@ -694,7 +1059,6 @@ pub struct WagApp {
     traffic_error: Option<String>,
     traffic_search: String,
     traffic_confirm_clear: bool,
-    traffic_show_adapters: bool,
     protection_tab: ProtectionTab,
     lan_sub_tab: LanSubTab,
     antiscan_view: Option<AntiScanView>,
@@ -726,17 +1090,6 @@ pub struct WagApp {
     dns_security_error: Option<String>,
     name_res_view: Option<SecurityView>,
     name_res_error: Option<String>,
-    new_program_store: NewProgramStore,
-    new_program_mode_enabled: bool,
-    new_program_auto_block: bool,
-    new_program_search: String,
-    new_program_only_new: bool,
-    new_program_confirm_clear: bool,
-    new_program_toast: Option<NewProgramAlert>,
-    toast_queue: VecDeque<NewProgramAlert>,
-    toast_throttle: ToastThrottle,
-    pending_auto_blocks: VecDeque<String>,
-    last_new_program_save_ms: u64,
     nt_confirm_clear: Option<&'static str>,
     ids_tx: Sender<IdsMsg>,
     ids_rx: Receiver<IdsMsg>,
@@ -814,9 +1167,10 @@ pub struct WagApp {
     first_request_window_prompt_id: Option<String>,
     profiles_tx: Sender<ProfilesMsg>,
     profiles_rx: Receiver<ProfilesMsg>,
-    profiles_view: Option<ProcessProfilesView>,
+    profiles_view: Option<NetworkPermissionsView>,
     profiles_error: Option<String>,
     profiles_search: String,
+    profiles_state_filter: String,
     dns_monitor_tx: Sender<DnsMonitorMsg>,
     dns_monitor_rx: Receiver<DnsMonitorMsg>,
     dns_monitor_view: Option<DnsMonitorView>,
@@ -855,12 +1209,8 @@ impl WagApp {
         let lang = Lang::from_code(&loaded.language);
         let theme_mode = loaded.theme_mode;
         let last_system_dark = theme::system_prefers_dark();
-        let new_program_mode_enabled = loaded.new_program_mode_enabled;
-        let new_program_auto_block = false;
         let ip_ownership_enabled = loaded.ip_ownership_enabled;
         let ip_ownership_notice_shown = loaded.ip_ownership_notice_shown;
-        let new_program_store =
-            NewProgramStore::load(paths.local_data_dir().join("first-seen-programs.json"));
 
         theme::install_fonts(&cc.egui_ctx);
         theme::apply_resolved(
@@ -980,7 +1330,6 @@ impl WagApp {
             traffic_error: None,
             traffic_search: String::new(),
             traffic_confirm_clear: false,
-            traffic_show_adapters: false,
             protection_tab: ProtectionTab::ConfigIntegrity,
             lan_sub_tab: LanSubTab::Devices,
             antiscan_view: None,
@@ -1012,17 +1361,6 @@ impl WagApp {
             dns_security_error: None,
             name_res_view: None,
             name_res_error: None,
-            new_program_store,
-            new_program_mode_enabled,
-            new_program_auto_block,
-            new_program_search: String::new(),
-            new_program_only_new: false,
-            new_program_confirm_clear: false,
-            new_program_toast: None,
-            toast_queue: VecDeque::new(),
-            toast_throttle: ToastThrottle::new(),
-            pending_auto_blocks: VecDeque::new(),
-            last_new_program_save_ms: 0,
             nt_confirm_clear: None,
             ids_tx,
             ids_rx,
@@ -1103,6 +1441,7 @@ impl WagApp {
             profiles_view: None,
             profiles_error: None,
             profiles_search: String::new(),
+            profiles_state_filter: "blocked".to_string(),
             dns_monitor_tx,
             dns_monitor_rx,
             dns_monitor_view: None,
@@ -1135,8 +1474,8 @@ impl WagApp {
         let value = UiSettings {
             language: self.lang.code().to_string(),
             theme_mode: self.theme_mode,
-            new_program_mode_enabled: self.new_program_mode_enabled,
-            new_program_auto_block: self.new_program_auto_block,
+            new_program_mode_enabled: false,
+            new_program_auto_block: false,
             ip_ownership_enabled: self.ip_ownership_enabled,
             ip_ownership_notice_shown: self.ip_ownership_notice_shown,
         };
@@ -1151,7 +1490,6 @@ impl WagApp {
                 Err(err) => ServiceState::Offline(err),
             };
         }
-        let mut connections_updated = false;
         while let Ok(msg) = self.conn_rx.try_recv() {
             self.scheduler.mark_finished(RefreshTask::Connections);
             self.path_cache = msg.cache;
@@ -1162,13 +1500,9 @@ impl WagApp {
                 Ok(connections) => {
                     self.connections = connections;
                     self.connections_error = None;
-                    connections_updated = true;
                 }
                 Err(err) => self.connections_error = Some(err),
             }
-        }
-        if connections_updated {
-            self.observe_new_programs();
         }
         while let Ok(msg) = self.rules_rx.try_recv() {
             self.scheduler.mark_finished(RefreshTask::Rules);
@@ -1483,8 +1817,6 @@ impl WagApp {
 
     fn connections_refresh_needed(&self) -> bool {
         self.page == UiPage::Connections
-            || self.page == UiPage::NewPrograms
-            || self.new_program_mode_enabled
     }
 
     /// 启动健康度/程序画像/DNS 监控等辅助可见页查询。
@@ -1541,83 +1873,6 @@ impl WagApp {
 
     fn force_refresh_protection(&mut self, now_ms: u64) {
         self.refresh_protection_visible(now_ms, true);
-    }
-
-    fn observe_new_programs(&mut self) {
-        if !self.new_program_mode_enabled {
-            return;
-        }
-        let now_unix = corelib::clock::now_unix_ms();
-        let new_paths = self
-            .new_program_store
-            .observe_connections(&self.connections, now_unix);
-        if !new_paths.is_empty() {
-            let now_app = self.now_ms();
-            self.last_new_program_save_ms = now_app;
-            let due = self.new_program_store.collect_due_notifications(now_unix);
-            for path in due {
-                match self.new_program_store.record(&path) {
-                    Some(record) => self.toast_queue.push_back(NewProgramAlert {
-                        process_name: record.process_name.clone(),
-                        path: record.path.clone(),
-                    }),
-                    None => self.toast_queue.push_back(NewProgramAlert {
-                        process_name: String::new(),
-                        path,
-                    }),
-                }
-            }
-            let _ = self.new_program_store.save();
-            if self.new_program_auto_block {
-                for path in new_paths {
-                    self.pending_auto_blocks.push_back(path);
-                }
-            }
-        } else if self.new_program_store.has_unsaved_changes() {
-            let now_app = self.now_ms();
-            if now_app.saturating_sub(self.last_new_program_save_ms) >= NEW_PROGRAM_SAVE_INTERVAL_MS
-            {
-                self.last_new_program_save_ms = now_app;
-                let _ = self.new_program_store.save();
-            }
-        }
-    }
-
-    fn pump_auto_blocks(&mut self) {
-        if !self.new_program_auto_block {
-            self.pending_auto_blocks.clear();
-            return;
-        }
-        if self.op_in_flight {
-            return;
-        }
-        if let Some(path) = self.pending_auto_blocks.pop_front() {
-            let label = format!(
-                "{} {path}",
-                self.lang
-                    .pick("自动阻止新程序联网", "Auto-block new program")
-            );
-            self.flush_actions(vec![PendingAction {
-                command: GUARD_NEW_PROGRAM_BLOCK,
-                params: json!({ "value": path }),
-                label,
-            }]);
-        }
-    }
-
-    fn pump_toasts(&mut self) {
-        if self.toast_queue.is_empty() {
-            return;
-        }
-        let now_unix = corelib::clock::now_unix_ms();
-        if !self.toast_throttle.can_emit(now_unix) {
-            return;
-        }
-        if let Some(alert) = self.toast_queue.pop_front() {
-            self.toast_throttle.mark_emitted(now_unix);
-            self.new_program_toast = Some(alert);
-            self.update_tray_tooltip();
-        }
     }
 
     fn maybe_start_refresh(&mut self, now_ms: u64) {
@@ -2081,13 +2336,13 @@ impl WagApp {
             .name("ui-profiles".to_string())
             .spawn(move || {
                 let result =
-                    fetch_query::<ProcessProfilesView>(QUERY_PROCESS_PROFILES, Value::Null);
+                    fetch_query::<NetworkPermissionsView>(QUERY_NETWORK_PERMISSIONS, Value::Null);
                 let _ = tx.send(ProfilesMsg { result });
             })
             .is_ok();
         if !spawned {
             self.scheduler.mark_finished(RefreshTask::Profiles);
-            self.profiles_error = Some("无法创建程序画像查询线程".to_string());
+            self.profiles_error = Some("无法创建联网权限查询线程".to_string());
         }
     }
 
@@ -2251,7 +2506,7 @@ impl WagApp {
         if let Some(tray) = &self.tray {
             tray.set_tooltip(lang_tray_tooltip(
                 self.lang,
-                self.new_program_toast.is_some(),
+                false,
                 self.incident_banner.is_some(),
             ));
         }
@@ -2455,7 +2710,14 @@ impl WagApp {
                     let hover = payload
                         .modules
                         .iter()
-                        .map(|m| format!("{}: {} - {}", m.name, m.state.as_str(), m.detail))
+                        .map(|m| {
+                            format!(
+                                "{}: {} - {}",
+                                m.name,
+                                module_state_text(m.state, self.lang),
+                                m.detail
+                            )
+                        })
                         .collect::<Vec<_>>()
                         .join("\n");
                     ui.label(summary).on_hover_text(hover);
@@ -2510,30 +2772,6 @@ impl WagApp {
                 self.op_status = None;
             }
         }
-        if let Some(alert) = self.new_program_toast.clone() {
-            let mut dismiss = false;
-            ui.horizontal(|ui| {
-                let name = if alert.process_name.trim().is_empty() {
-                    display_file_name(&alert.path).unwrap_or(alert.path.as_str())
-                } else {
-                    alert.process_name.as_str()
-                };
-                let text = format!(
-                    "{}: {} ({})",
-                    self.lang.pick("新程序联网提醒", "New program alert"),
-                    name,
-                    alert.path
-                );
-                ui.colored_label(TRAFFIC_CAUTION_COLOR, text);
-                if ui.small_button("x").clicked() {
-                    dismiss = true;
-                }
-            });
-            if dismiss {
-                self.new_program_toast = None;
-                self.update_tray_tooltip();
-            }
-        }
         ui.add_space(4.0);
     }
 
@@ -2563,25 +2801,13 @@ impl WagApp {
         }
         self.page = page;
         self.nt_confirm_clear = None;
-        self.new_program_confirm_clear = false;
         self.ids_confirm_clear = false;
         self.network_confirm_clear = false;
-        if page == UiPage::NewPrograms
-            && self.new_program_mode_enabled
-            && self.connections.is_empty()
-        {
-            let now = self.now_ms();
-            if self.scheduler.force_start(RefreshTask::Connections, now) {
-                self.spawn_connections_scan();
-            }
-        }
     }
 
     fn central_panel(&mut self, ui: &mut egui::Ui) {
         match self.page {
             UiPage::Connections => self.connections_page(ui),
-            UiPage::NewPrograms => self.new_programs_page(ui),
-            UiPage::StrictWhitelist => self.whitelist_page(ui),
             UiPage::Logs => self.logs_page(ui),
             UiPage::Dns => self.dns_page(ui),
             UiPage::Traffic => self.traffic_page(ui),
@@ -2661,7 +2887,19 @@ impl WagApp {
             sort: self.sort_column,
             ascending: self.sort_ascending,
         };
-        let filtered = filtered_connections(&self.connections, &filter);
+        let mut filtered = filtered_connections(&self.connections, &filter);
+        if self.sort_column == Some(SortColumn::Sign) {
+            filtered.sort_by(|a, b| {
+                let left = signature_cell_text(&signatures, &a.process.path, lang);
+                let right = signature_cell_text(&signatures, &b.process.path, lang);
+                let ord = left.cmp(right);
+                if self.sort_ascending {
+                    ord
+                } else {
+                    ord.reverse()
+                }
+            });
+        }
         if filtered.is_empty() {
             ui.label(lang.text(Text::ConnectionsNoMatch));
             return;
@@ -2903,9 +3141,15 @@ impl WagApp {
                                         raw_sort_ascending,
                                         &mut pending_raw_sort,
                                     ),
-                                    ConnectionColumn::Sign => {
-                                        ui.strong(lang.pick("签名", "Sign"));
-                                    }
+                                    ConnectionColumn::Sign => sortable_header(
+                                        ui,
+                                        lang.pick("签名", "Sign"),
+                                        lang,
+                                        SortColumn::Sign,
+                                        raw_sort_column,
+                                        raw_sort_ascending,
+                                        &mut pending_raw_sort,
+                                    ),
                                     ConnectionColumn::Path => sortable_header(
                                         ui,
                                         lang.text(Text::ColumnPath),
@@ -3021,250 +3265,6 @@ impl WagApp {
             });
     }
 
-    fn rule_add_form(
-        &mut self,
-        ui: &mut egui::Ui,
-        action: &'static str,
-        lang: Lang,
-        pending: &mut Vec<PendingAction>,
-    ) {
-        let expiry = EXPIRY_VALUES[self.expiry_choice];
-        let group = self.group_input.trim().to_string();
-        ui.horizontal(|ui| {
-            ui.label(lang.pick("分组", "Group"));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.group_input)
-                    .desired_width(140.0)
-                    .hint_text(lang.pick("可选", "optional")),
-            );
-            ui.label(lang.pick("到期", "Expiry"));
-            self.expiry_combo(ui, lang, "rule_expiry");
-        });
-        ui.horizontal(|ui| {
-            ui.label(lang.pick("程序路径", "Program path"));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.program_input)
-                    .desired_width(360.0)
-                    .hint_text(r"C:\Tools\App.exe"),
-            );
-            let text = if action == "block" {
-                lang.pick("添加阻止", "Add block")
-            } else {
-                lang.pick("加入白名单", "Add to whitelist")
-            };
-            if ui.button(text).clicked() && !self.program_input.trim().is_empty() {
-                pending.push(PendingAction {
-                    command: RULES_ADD_PROGRAM,
-                    params: json!({
-                        "value": self.program_input.trim(),
-                        "action": action,
-                        "expiry": expiry,
-                        "group": group,
-                    }),
-                    label: format!("{text} {}", self.program_input.trim()),
-                });
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(lang.pick("文件夹路径", "Folder path"));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.folder_input)
-                    .desired_width(360.0)
-                    .hint_text(
-                        lang.pick("快照添加文件夹内全部 .exe", "Add all .exe files in folder"),
-                    ),
-            );
-            let text = if action == "block" {
-                lang.pick("添加文件夹阻止", "Add folder block")
-            } else {
-                lang.pick("添加文件夹白名单", "Add folder whitelist")
-            };
-            if ui.button(text).clicked() && !self.folder_input.trim().is_empty() {
-                pending.push(PendingAction {
-                    command: RULES_ADD_FOLDER,
-                    params: json!({
-                        "value": self.folder_input.trim(),
-                        "action": action,
-                        "expiry": expiry,
-                        "group": group,
-                    }),
-                    label: format!("{text} {}", self.folder_input.trim()),
-                });
-            }
-        });
-        if action == "block" {
-            ui.horizontal(|ui| {
-                ui.label(lang.pick("封禁 IP", "Block IP"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.ip_input)
-                        .desired_width(200.0)
-                        .hint_text("203.0.113.10 / 2001:db8::1"),
-                );
-                if ui
-                    .button(lang.pick("添加 IP 阻止", "Add IP block"))
-                    .clicked()
-                    && !self.ip_input.trim().is_empty()
-                {
-                    pending.push(PendingAction {
-                        command: RULES_ADD_IP,
-                        params: json!({
-                            "value": self.ip_input.trim(),
-                            "expiry": expiry,
-                            "group": group,
-                        }),
-                        label: format!(
-                            "{} {}",
-                            lang.pick("阻止 IP", "Block IP"),
-                            self.ip_input.trim()
-                        ),
-                    });
-                }
-            });
-        }
-    }
-
-    fn rule_list_table(
-        &mut self,
-        ui: &mut egui::Ui,
-        action: &'static str,
-        lang: Lang,
-        rules: &[RuleDto],
-        pending: &mut Vec<PendingAction>,
-    ) {
-        let group_input = self.group_input.trim().to_string();
-        let table_rules: Vec<RuleDto> = rules.to_vec();
-        let empty_text = if action == "block" {
-            lang.pick(
-                "黑名单是空的：可在连接页阻止程序或在下方添加规则。",
-                "Blocklist is empty: block from Connections or add a rule below.",
-            )
-        } else {
-            lang.pick(
-                "白名单是空的：严格模式开启后只有白名单与系统必需程序可联网。",
-                "Whitelist is empty: only whitelisted and essential programs can connect in strict mode.",
-            )
-        };
-        if table_rules.is_empty() {
-            ui.label(empty_text);
-            return;
-        }
-        egui_extras::TableBuilder::new(ui)
-            .striped(true)
-            .resizable(true)
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(egui_extras::Column::initial(200.0).clip(true))
-            .column(egui_extras::Column::exact(58.0))
-            .column(egui_extras::Column::remainder().clip(true))
-            .column(egui_extras::Column::initial(150.0).clip(true))
-            .column(egui_extras::Column::initial(110.0).clip(true))
-            .column(egui_extras::Column::exact(130.0))
-            .header(24.0, |mut header| {
-                for key in [
-                    lang.pick("规则名", "Rule"),
-                    lang.pick("类型", "Kind"),
-                    lang.pick("目标", "Target"),
-                    lang.pick("到期", "Expiry"),
-                    lang.pick("分组", "Group"),
-                    lang.pick("操作", "Actions"),
-                ] {
-                    header.col(|ui| {
-                        ui.strong(key);
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(22.0, table_rules.len(), |mut row| {
-                    let rule = &table_rules[row.index()];
-                    row.col(|ui| {
-                        ui.label(&rule.name).on_hover_text(&rule.name);
-                    });
-                    row.col(|ui| {
-                        ui.label(if rule.kind == "ip" {
-                            "IP"
-                        } else {
-                            lang.pick("程序", "Program")
-                        });
-                    });
-                    row.col(|ui| {
-                        ui.label(&rule.value).on_hover_text(&rule.value);
-                    });
-                    row.col(|ui| {
-                        ui.label(expiry_display(&rule.expiry));
-                    });
-                    row.col(|ui| {
-                        ui.label(if rule.group.is_empty() {
-                            "—"
-                        } else {
-                            rule.group.as_str()
-                        });
-                    });
-                    row.col(|ui| {
-                        ui.horizontal(|ui| {
-                            if ui.small_button(lang.pick("分组", "Group")).clicked() {
-                                pending.push(PendingAction {
-                                    command: RULES_SET_GROUP,
-                                    params: json!({
-                                        "ruleName": rule.name,
-                                        "group": group_input,
-                                    }),
-                                    label: format!(
-                                        "{} {}",
-                                        lang.pick("设置分组", "Set group"),
-                                        rule.name
-                                    ),
-                                });
-                            }
-                            if ui.small_button(lang.pick("删除", "Delete")).clicked() {
-                                pending.push(PendingAction {
-                                    command: RULES_DELETE,
-                                    params: json!({"ruleName": rule.name}),
-                                    label: format!(
-                                        "{} {}",
-                                        lang.pick("删除规则", "Delete rule"),
-                                        rule.name
-                                    ),
-                                });
-                            }
-                        });
-                    });
-                });
-            });
-    }
-
-    fn rule_io_row(
-        &mut self,
-        ui: &mut egui::Ui,
-        action: &'static str,
-        lang: Lang,
-        pending: &mut Vec<PendingAction>,
-    ) {
-        let mut export_clicked = false;
-        let mut import_clicked = false;
-        ui.horizontal(|ui| {
-            ui.label(lang.pick("导入/导出文件", "Import/export file"));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.io_path)
-                    .desired_width(360.0)
-                    .hint_text(r"C:\Temp\rules.json"),
-            );
-            if ui.button(lang.pick("导出", "Export")).clicked() {
-                export_clicked = true;
-            }
-            if ui.button(lang.pick("导入", "Import")).clicked() {
-                import_clicked = true;
-            }
-        });
-        if export_clicked {
-            let path = self.io_path.trim().to_string();
-            self.spawn_export(action, path);
-        }
-        if import_clicked {
-            let path = self.io_path.trim().to_string();
-            self.spawn_import(action, path);
-        }
-        let _ = pending;
-    }
-
     fn firewall_controls(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         let view = self.first_request_view.clone();
@@ -3362,460 +3362,8 @@ impl WagApp {
         }
     }
 
-    fn whitelist_page(&mut self, ui: &mut egui::Ui) {
-        let lang = self.lang;
-        let mut pending: Vec<PendingAction> = Vec::new();
-        let all_rules = self.rules.clone();
-        let allow_rules: Vec<RuleDto> = all_rules
-            .iter()
-            .filter(|r| r.action == "allow")
-            .cloned()
-            .collect();
-        let groups = collect_groups(&allow_rules);
-
-        ui.horizontal(|ui| {
-            ui.label(format!(
-                "{} {}",
-                lang.pick("白名单", "Whitelist"),
-                allow_rules.len()
-            ));
-            if let Some(err) = &self.rules_error {
-                ui.separator();
-                ui.colored_label(egui::Color32::from_rgb(0xd9, 0x3c, 0x3c), err);
-            }
-        });
-        ui.label(lang.pick(
-            "防火墙开启后默认拦截全部出站流量，仅放行白名单程序、内置系统进程与已允许的目标；被拦截的软件会弹窗申请联网权限。关闭防火墙后白名单不再生效。",
-            "With the firewall enabled, all outbound traffic is blocked by default; only whitelisted programs, built-in system processes and explicitly allowed targets are permitted. Blocked programs prompt for network access. Turning the firewall off disables the whitelist.",
-        ));
-        ui.add_space(4.0);
-        self.firewall_controls(ui);
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let mut filter = self.rule_group_filter.clone();
-            let selected_text = group_filter_label(&filter, lang);
-            egui::ComboBox::from_id_salt("whitelist_group_filter")
-                .selected_text(selected_text)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut filter,
-                        GROUP_ALL.to_string(),
-                        lang.pick("全部分组", "All groups"),
-                    );
-                    ui.selectable_value(
-                        &mut filter,
-                        GROUP_UNGROUPED.to_string(),
-                        lang.pick("未分组", "Ungrouped"),
-                    );
-                    for group in &groups {
-                        ui.selectable_value(&mut filter, group.clone(), group);
-                    }
-                });
-            self.rule_group_filter = filter;
-            if !self.rule_group_filter.is_empty()
-                && self.rule_group_filter != GROUP_UNGROUPED
-                && ui
-                    .button(lang.pick("删除本组规则", "Delete group rules"))
-                    .clicked()
-            {
-                let group = self.rule_group_filter.clone();
-                pending.push(PendingAction {
-                    command: RULES_DELETE_FOR_GROUP,
-                    params: json!({"value": group, "action": "allow"}),
-                    label: format!("{} {group}", lang.pick("删除分组规则", "Delete group")),
-                });
-            }
-            if ui
-                .button(lang.pick("清空白名单…", "Clear whitelist…"))
-                .clicked()
-            {
-                self.confirm_clear = Some("allow");
-            }
-        });
-        if self.confirm_clear == Some("allow") {
-            ui.horizontal(|ui| {
-                ui.colored_label(
-                    egui::Color32::from_rgb(0xd9, 0x3c, 0x3c),
-                    lang.pick(
-                        "确认清空全部白名单规则？防火墙生效时这些程序会立即断网。",
-                        "Clear all whitelist rules? With the firewall on these programs will lose network immediately.",
-                    ),
-                );
-                if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
-                    pending.push(PendingAction {
-                        command: RULES_CLEAR_WHITELIST,
-                        params: Value::Null,
-                        label: lang.pick("清空白名单", "Clear whitelist").to_string(),
-                    });
-                    self.confirm_clear = None;
-                }
-                if ui.button(lang.pick("取消", "Cancel")).clicked() {
-                    self.confirm_clear = None;
-                }
-            });
-        }
-        ui.add_space(4.0);
-        self.rule_add_form(ui, "allow", lang, &mut pending);
-        ui.add_space(4.0);
-        self.rule_io_row(ui, "allow", lang, &mut pending);
-        ui.add_space(6.0);
-        let filtered: Vec<RuleDto> = allow_rules
-            .iter()
-            .filter(|r| group_matches(&r.group, &self.rule_group_filter))
-            .cloned()
-            .collect();
-        self.rule_list_table(ui, "allow", lang, &filtered, &mut pending);
-        if ui
-            .button(lang.pick("清空全部规则…", "Clear all rules…"))
-            .clicked()
-        {
-            self.confirm_clear = Some("all");
-        }
-        if self.confirm_clear == Some("all") {
-            ui.horizontal(|ui| {
-                ui.colored_label(
-                    egui::Color32::from_rgb(0xd9, 0x3c, 0x3c),
-                    lang.pick(
-                        "确认删除本程序创建的全部规则？",
-                        "Delete every rule created by WinAppGuard?",
-                    ),
-                );
-                if ui
-                    .button(lang.pick("确认全部清空", "Confirm clear all"))
-                    .clicked()
-                {
-                    pending.push(PendingAction {
-                        command: RULES_CLEAR_ALL,
-                        params: Value::Null,
-                        label: lang.pick("清空全部规则", "Clear all rules").to_string(),
-                    });
-                    self.confirm_clear = None;
-                }
-                if ui.button(lang.pick("取消", "Cancel")).clicked() {
-                    self.confirm_clear = None;
-                }
-            });
-        }
-        self.flush_actions(pending);
-    }
-
-    fn new_programs_page(&mut self, ui: &mut egui::Ui) {
-        let lang = self.lang;
-        let mut pending: Vec<PendingAction> = Vec::new();
-        let records: Vec<NewProgramRecord> = self.new_program_store.records().to_vec();
-        let new_count = records.iter().filter(|record| record.is_new()).count();
-        let rules = self.rules.clone();
-        let now_for_refresh = self.now_ms();
-
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{} {}",
-                lang.pick("记录数", "Records"),
-                records.len()
-            ));
-            ui.separator();
-            let pending_text = format!(
-                "{} {new_count}",
-                lang.pick("待处理新程序", "Pending new programs")
-            );
-            if new_count > 0 {
-                ui.colored_label(TRAFFIC_CAUTION_COLOR, pending_text);
-            } else {
-                ui.label(pending_text);
-            }
-            if self.scheduler.is_in_flight(RefreshTask::Connections) {
-                ui.separator();
-                ui.label(lang.pick("连接扫描中…", "Scanning connections…"));
-            }
-        });
-        if let Some(err) = self.new_program_store.error() {
-            ui.colored_label(
-                TRAFFIC_WARN_COLOR,
-                format!(
-                    "{}: {err}",
-                    lang.pick("提醒记录读写错误", "Alert store error")
-                ),
-            );
-        }
-        ui.add_space(4.0);
-        self.first_request_prompt_section(ui);
-        ui.add_space(6.0);
-        ui.separator();
-
-        let mut mode = self.new_program_mode_enabled;
-        let mut mode_changed = false;
-        ui.horizontal(|ui| {
-            mode_changed = ui
-                .checkbox(
-                    &mut mode,
-                    lang.pick("启用新程序联网提醒", "Enable new program alerts"),
-                )
-                .changed();
-        });
-        if mode_changed {
-            self.new_program_mode_enabled = mode;
-            self.save_settings();
-            if mode {
-                let paths = connection_paths(&self.connections);
-                let count = self.new_program_store.enable_baseline(&paths);
-                let _ = self.new_program_store.save();
-                self.op_status = Some((
-                    true,
-                    format!(
-                        "{}: {count} ({})",
-                        lang.pick(
-                            "已启用提醒并基线化当前联网程序",
-                            "Alerts enabled; baselined current programs"
-                        ),
-                        lang.pick("这些程序不会触发提醒", "these will not alert")
-                    ),
-                ));
-                if self.connections.is_empty()
-                    && self
-                        .scheduler
-                        .force_start(RefreshTask::Connections, now_for_refresh)
-                {
-                    self.spawn_connections_scan();
-                }
-            } else {
-                self.pending_auto_blocks.clear();
-            }
-        }
-        ui.label(lang.pick(
-            "新程序联网由白名单防火墙默认拦截并弹窗申请权限；此处仅记录发现的程序，不会创建黑名单规则。",
-            "New program connections are blocked by the whitelist firewall and prompt for permission; this page only records discovered programs and creates no blocklist rules.",
-        ));
-        ui.label(lang.pick(
-            "仅在本机保存程序路径、进程名与首次/最近联网时间，不记录 IP、域名、端口或命令行。",
-            "Only program paths, process names and first/last seen times are stored locally; no IPs, domains, ports or command lines are recorded.",
-        ));
-        ui.add_space(4.0);
-
-        let mut manual_refresh = false;
-        let mut mark_all_known = false;
-        ui.horizontal(|ui| {
-            ui.label(lang.text(Text::Search));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.new_program_search)
-                    .hint_text(lang.pick("按程序名或路径过滤", "Filter by process or path"))
-                    .desired_width(240.0),
-            );
-            ui.checkbox(
-                &mut self.new_program_only_new,
-                lang.pick("只看新程序", "Only new"),
-            );
-            ui.separator();
-            if ui.button(lang.pick("全部已读", "Mark all known")).clicked() {
-                mark_all_known = true;
-            }
-            if ui
-                .button(lang.pick("清空记录…", "Clear records…"))
-                .clicked()
-            {
-                self.new_program_confirm_clear = true;
-            }
-            if ui.button(lang.text(Text::Refresh)).clicked() {
-                manual_refresh = true;
-            }
-        });
-        if mark_all_known {
-            let changed = self.new_program_store.mark_all_known();
-            if changed > 0 {
-                let _ = self.new_program_store.save();
-            }
-            self.op_status = Some((
-                true,
-                format!("{}: {changed}", lang.pick("全部已读", "Mark all known")),
-            ));
-        }
-        if manual_refresh {
-            let now = self.now_ms();
-            if self.scheduler.force_start(RefreshTask::Connections, now) {
-                self.spawn_connections_scan();
-            }
-        }
-        if self.new_program_confirm_clear {
-            let mut confirmed = false;
-            let mut cancelled = false;
-            ui.horizontal(|ui| {
-                ui.colored_label(
-                    TRAFFIC_WARN_COLOR,
-                    lang.pick(
-                        "确认清空全部新程序联网记录？",
-                        "Clear all new program records?",
-                    ),
-                );
-                if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
-                    confirmed = true;
-                }
-                if ui.button(lang.pick("取消", "Cancel")).clicked() {
-                    cancelled = true;
-                }
-            });
-            if confirmed {
-                self.new_program_store.clear();
-                let _ = self.new_program_store.save();
-                self.new_program_confirm_clear = false;
-            }
-            if cancelled {
-                self.new_program_confirm_clear = false;
-            }
-        }
-        ui.add_space(6.0);
-
-        let filtered: Vec<NewProgramRecord> = filtered_new_programs(
-            &records,
-            &self.new_program_search,
-            self.new_program_only_new,
-        )
-        .into_iter()
-        .cloned()
-        .collect();
-        let mut filtered = filtered;
-        filtered.sort_by(|a, b| {
-            b.is_new()
-                .cmp(&a.is_new())
-                .then(b.last_seen_unix_ms.cmp(&a.last_seen_unix_ms))
-                .then(a.path.cmp(&b.path))
-        });
-
-        if records.is_empty() {
-            ui.label(lang.pick("暂无新程序记录。", "No new program records yet."));
-        } else if filtered.is_empty() {
-            ui.label(lang.pick(
-                "没有匹配当前过滤条件的程序。",
-                "No programs match the current filter.",
-            ));
-        } else {
-            let mut mark_known_paths: Vec<String> = Vec::new();
-            let mut delete_paths: Vec<String> = Vec::new();
-            egui_extras::TableBuilder::new(ui)
-                .striped(true)
-                .resizable(true)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(egui_extras::Column::initial(130.0).clip(true))
-                .column(egui_extras::Column::initial(220.0).clip(true))
-                .column(egui_extras::Column::initial(145.0).clip(true))
-                .column(egui_extras::Column::initial(145.0).clip(true))
-                .column(egui_extras::Column::exact(60.0))
-                .column(egui_extras::Column::exact(90.0))
-                .column(egui_extras::Column::remainder().clip(true))
-                .header(24.0, |mut header| {
-                    for key in [
-                        lang.pick("程序名", "Process"),
-                        lang.pick("路径", "Path"),
-                        lang.pick("首次联网时间", "First seen"),
-                        lang.pick("最近联网时间", "Last seen"),
-                        lang.pick("状态", "Status"),
-                        lang.pick("来源", "Source"),
-                        lang.pick("操作", "Actions"),
-                    ] {
-                        header.col(|ui| {
-                            ui.strong(key);
-                        });
-                    }
-                })
-                .body(|body| {
-                    body.rows(22.0, filtered.len(), |mut row| {
-                        let record = &filtered[row.index()];
-                        row.col(|ui| {
-                            let name = if record.process_name.trim().is_empty() {
-                                display_file_name(&record.path).unwrap_or("-").to_string()
-                            } else {
-                                record.process_name.clone()
-                            };
-                            ui.label(name).on_hover_text(record.path.as_str());
-                        });
-                        row.col(|ui| {
-                            ui.label(record.path.as_str())
-                                .on_hover_text(record.path.as_str());
-                        });
-                        row.col(|ui| {
-                            ui.monospace(format_local_time(record.first_seen_unix_ms));
-                        });
-                        row.col(|ui| {
-                            ui.monospace(format_local_time(record.last_seen_unix_ms));
-                        });
-                        row.col(|ui| {
-                            if record.is_new() {
-                                ui.colored_label(TRAFFIC_CAUTION_COLOR, lang.pick("新", "New"));
-                            } else {
-                                ui.label(lang.pick("已知", "Known"));
-                            }
-                        });
-                        row.col(|ui| {
-                            if record.baseline {
-                                ui.label(lang.pick("启用时基线", "Baseline"));
-                            } else {
-                                ui.label(lang.pick("首次发现", "First seen"));
-                            }
-                        });
-                        row.col(|ui| {
-                            ui.horizontal(|ui| {
-                                let rule_state = rule_state_for(&record.path, &rules);
-                                let allow_label = if rule_state == RuleState::Allowed {
-                                    lang.pick("移出白名单", "Unwhitelist")
-                                } else {
-                                    lang.pick("加入白名单", "Whitelist")
-                                };
-                                if ui.small_button(allow_label).clicked() {
-                                    let command = if rule_state == RuleState::Allowed {
-                                        RULES_DELETE_FOR_PROGRAM
-                                    } else {
-                                        RULES_ADD_PROGRAM
-                                    };
-                                    pending.push(PendingAction {
-                                        command,
-                                        params: json!({ "value": record.path, "action": "allow" }),
-                                        label: format!("{allow_label} {}", record.path),
-                                    });
-                                }
-                                if record.is_new()
-                                    && ui
-                                        .small_button(lang.pick("标记已知", "Mark known"))
-                                        .clicked()
-                                {
-                                    mark_known_paths.push(record.path.clone());
-                                }
-                                if ui.small_button(lang.pick("删除", "Delete")).clicked() {
-                                    delete_paths.push(record.path.clone());
-                                }
-                            });
-                        });
-                    });
-                });
-            let mut changed = false;
-            for path in mark_known_paths {
-                changed |= self.new_program_store.mark_known(&path);
-            }
-            for path in delete_paths {
-                changed |= self.new_program_store.delete(&path);
-            }
-            if changed {
-                let _ = self.new_program_store.save();
-            }
-        }
-        self.flush_actions(pending);
-    }
-
     fn health_page(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
-        ui.add_space(4.0);
-        let mut manual_refresh = false;
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(lang.text(Text::Refresh)).clicked() {
-                manual_refresh = true;
-            }
-            if self.scheduler.is_in_flight(RefreshTask::ServiceStatus)
-                || self.scheduler.is_in_flight(RefreshTask::DnsMonitor)
-            {
-                ui.label(lang.pick("刷新中…", "Refreshing…"));
-            }
-        });
-        if manual_refresh {
-            let now = self.now_ms();
-            self.request_manual_refresh(now);
-        }
         match &self.service {
             ServiceState::Online(payload) => {
                 let running = payload.process_monitor_running;
@@ -3831,138 +3379,202 @@ impl WagApp {
                 let ttl_suspicious = payload.dns_ttl_suspicious_domains;
                 let dns_enabled = payload.dns_monitor_enabled;
                 let dns_collecting = payload.dns_monitor_collecting;
-                let modules = payload.modules.clone();
+                let mut modules = payload.modules.clone();
                 let ids_alerts_new = payload.ids_alerts_new;
                 let network_alerts_new = payload.network_alerts_new;
                 let incidents_active = payload.incidents_active;
                 let uptime_ms = payload.uptime_ms;
 
-                ui.separator();
-                ui.strong(lang.pick("进程监控", "Process monitoring"));
-                ui.label(format!(
-                    "{}: {} | {}: {} | {}: {} | {}: {} | {}: {}",
-                    lang.pick("运行", "Running"),
-                    if running {
-                        lang.pick("是", "yes")
-                    } else {
-                        lang.pick("否", "no")
-                    },
-                    lang.pick("进程表条目", "Table entries"),
-                    table_entries,
-                    lang.pick("事件数", "Events seen"),
-                    events_seen,
-                    lang.pick("丢失数", "Events lost"),
-                    events_lost,
-                    lang.pick("LOLBin 命中", "LOLBin matches"),
-                    lolbin_matches
-                ));
-                ui.add_space(6.0);
-                ui.separator();
-                ui.strong(lang.pick("DNS 绕过与 TTL", "DNS bypass & TTL"));
-                let ttl_summary = format!("{ttl_short}/{ttl_suspicious}");
-                ui.label(format!(
-                    "{}: {} | {}: {} | {}: {} | {}: {} | {}: {}",
-                    lang.pick("独立监控", "Monitor"),
-                    if dns_enabled {
-                        lang.pick("已启用", "enabled")
-                    } else {
-                        lang.pick("未启用", "disabled")
-                    },
-                    lang.pick("采集", "Collecting"),
-                    if dns_collecting {
-                        lang.pick("是", "yes")
-                    } else {
-                        lang.pick("否", "no")
-                    },
-                    lang.pick("绕过次数", "Bypass count"),
-                    bypass_count,
-                    lang.pick("TTL 域名", "TTL domains"),
-                    ttl_domains,
-                    lang.pick("短/可疑 TTL", "Short/suspicious"),
-                    ttl_summary
-                ));
-                if let Some(remote) = bypass_last_remote
-                    .as_deref()
-                    .filter(|v| !v.trim().is_empty())
-                {
-                    ui.label(format!(
-                        "{}: {} {}",
-                        lang.pick("最近绕过目标", "Last bypass target"),
-                        remote,
-                        bypass_last_unix_ms
-                            .map(format_local_time)
-                            .unwrap_or_default()
-                    ));
-                }
-                ui.add_space(6.0);
-                ui.separator();
-                ui.strong(lang.pick("检测摘要", "Detection summary"));
-                ui.label(format!(
-                    "IDS {}: {} | {}: {} | {}: {} | {}: {}",
-                    lang.pick("新告警", "new alerts"),
-                    ids_alerts_new,
-                    lang.pick("网络告警", "network alerts"),
-                    network_alerts_new,
-                    lang.pick("活动事件链", "active incidents"),
-                    incidents_active,
-                    lang.pick("运行时间", "Uptime"),
-                    format_uptime(uptime_ms)
-                ));
-                ui.add_space(6.0);
-                ui.separator();
-                ui.strong(lang.pick("模块健康", "Module health"));
-                if modules.is_empty() {
-                    ui.label(lang.pick("暂无模块状态。", "No module status yet."));
-                } else {
-                    egui_extras::TableBuilder::new(ui)
-                        .striped(true)
-                        .resizable(true)
-                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(egui_extras::Column::initial(140.0).clip(true))
-                        .column(egui_extras::Column::exact(90.0))
-                        .column(egui_extras::Column::exact(70.0))
-                        .column(egui_extras::Column::remainder().clip(true))
-                        .header(24.0, |mut header| {
-                            for key in [
-                                lang.pick("模块", "Module"),
-                                lang.pick("状态", "State"),
-                                lang.pick("重启", "Restarts"),
-                                lang.pick("详情", "Detail"),
-                            ] {
-                                header.col(|ui| {
-                                    ui.strong(key);
+                ui.columns(3, |columns| {
+                    egui::Frame::group(columns[0].style()).show(&mut columns[0], |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.strong(lang.pick("进程监控", "Process monitoring"));
+                        ui.add_space(4.0);
+                        egui::Grid::new("health_process_grid")
+                            .num_columns(2)
+                            .spacing([24.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label(lang.pick("运行状态", "Running"));
+                                if running {
+                                    ui.colored_label(
+                                        TRAFFIC_OK_COLOR,
+                                        lang.pick("运行中", "Running"),
+                                    );
+                                } else {
+                                    ui.colored_label(
+                                        TRAFFIC_CAUTION_COLOR,
+                                        lang.pick("已停止", "Stopped"),
+                                    );
+                                }
+                                ui.end_row();
+                                ui.label(lang.pick("进程表条目", "Table entries"));
+                                ui.monospace(table_entries.to_string());
+                                ui.end_row();
+                                ui.label(lang.pick("事件数", "Events seen"));
+                                ui.monospace(events_seen.to_string());
+                                ui.end_row();
+                                ui.label(lang.pick("丢失数", "Events lost"));
+                                ui.monospace(events_lost.to_string());
+                                ui.end_row();
+                                ui.label(lang.pick("LOLBin 命中", "LOLBin matches"));
+                                ui.monospace(lolbin_matches.to_string());
+                                ui.end_row();
+                            });
+                    });
+                    egui::Frame::group(columns[1].style()).show(&mut columns[1], |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.strong(lang.pick("DNS 绕过与 TTL", "DNS bypass & TTL"));
+                        ui.add_space(4.0);
+                        egui::Grid::new("health_dns_grid")
+                            .num_columns(2)
+                            .spacing([24.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label(lang.pick("独立监控", "Monitor"));
+                                if dns_enabled {
+                                    ui.colored_label(
+                                        TRAFFIC_OK_COLOR,
+                                        lang.pick("已启用", "Enabled"),
+                                    );
+                                } else {
+                                    ui.colored_label(
+                                        TRAFFIC_CAUTION_COLOR,
+                                        lang.pick("未启用", "Disabled"),
+                                    );
+                                }
+                                ui.end_row();
+                                ui.label(lang.pick("采集", "Collecting"));
+                                ui.label(if dns_collecting {
+                                    lang.pick("是", "yes")
+                                } else {
+                                    lang.pick("否", "no")
                                 });
-                            }
-                        })
-                        .body(|body| {
-                            body.rows(22.0, modules.len(), |mut row| {
-                                let module = &modules[row.index()];
-                                row.col(|ui| {
+                                ui.end_row();
+                                ui.label(lang.pick("绕过次数", "Bypass count"));
+                                ui.monospace(bypass_count.to_string());
+                                ui.end_row();
+                                ui.label(lang.pick("TTL 域名", "TTL domains"));
+                                ui.monospace(ttl_domains.to_string());
+                                ui.end_row();
+                                ui.label(lang.pick("短/可疑 TTL", "Short/suspicious"));
+                                ui.monospace(format!("{ttl_short}/{ttl_suspicious}"));
+                                ui.end_row();
+                                if let Some(remote) = bypass_last_remote
+                                    .as_deref()
+                                    .filter(|v| !v.trim().is_empty())
+                                {
+                                    ui.label(lang.pick("最近绕过目标", "Last bypass target"));
+                                    ui.label(format!(
+                                        "{}{}",
+                                        remote,
+                                        bypass_last_unix_ms
+                                            .map(|ts| format!("  {}", format_local_time(ts)))
+                                            .unwrap_or_default()
+                                    ));
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                    egui::Frame::group(columns[2].style()).show(&mut columns[2], |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.strong(lang.pick("检测摘要", "Detection summary"));
+                        ui.add_space(4.0);
+                        egui::Grid::new("health_detection_grid")
+                            .num_columns(2)
+                            .spacing([24.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label(lang.pick("IDS 新告警", "IDS new alerts"));
+                                ui.monospace(ids_alerts_new.to_string());
+                                ui.end_row();
+                                ui.label(lang.pick("网络告警", "Network alerts"));
+                                ui.monospace(network_alerts_new.to_string());
+                                ui.end_row();
+                                ui.label(lang.pick("活动事件链", "Active incidents"));
+                                ui.monospace(incidents_active.to_string());
+                                ui.end_row();
+                                ui.label(lang.pick("运行时间", "Uptime"));
+                                ui.monospace(format_uptime(uptime_ms));
+                                ui.end_row();
+                            });
+                    });
+                });
+                ui.add_space(8.0);
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.strong(lang.pick("模块健康", "Module health"));
+                    ui.add_space(4.0);
+                    if modules.is_empty() {
+                        ui.label(lang.pick("暂无模块状态。", "No module status yet."));
+                    } else {
+                        let labels = [
+                            lang.pick("模块", "Module"),
+                            lang.pick("中文名称", "Chinese name"),
+                            lang.pick("状态", "State"),
+                            lang.pick("重启", "Restarts"),
+                            lang.pick("详情", "Detail"),
+                        ];
+                        let widths = [150.0, 150.0, 90.0, 70.0, 320.0];
+                        let table_height = (ui.available_height() - 60.0).max(40.0);
+                        render_plan_table_height(
+                            ui,
+                            lang,
+                            "health_modules_table",
+                            &labels,
+                            &widths,
+                            &mut modules,
+                            |module, column| match column {
+                                0 => module.name.clone(),
+                                1 => module_chinese_name(&module.name).to_string(),
+                                2 => module_state_text(module.state, lang).to_string(),
+                                3 => module.restarts.to_string(),
+                                _ => module_detail_text(&module.detail),
+                            },
+                            |ui, module, column| match column {
+                                0 => {
                                     ui.monospace(&module.name);
-                                });
-                                row.col(|ui| {
-                                    let state = match module.state {
+                                }
+                                1 => {
+                                    ui.label(module_chinese_name(&module.name));
+                                }
+                                2 => {
+                                    let (color, text) = match module.state {
                                         ModuleState::Running => {
                                             (TRAFFIC_OK_COLOR, lang.pick("运行中", "Running"))
                                         }
                                         ModuleState::Failed => {
-                                            (TRAFFIC_WARN_COLOR, lang.pick("失败", "Failed"))
+                                            (TRAFFIC_WARN_COLOR, lang.pick("启动失败", "Failed"))
                                         }
-                                        _ => {
+                                        ModuleState::Degraded => {
+                                            (TRAFFIC_WARN_COLOR, lang.pick("运行异常", "Degraded"))
+                                        }
+                                        ModuleState::Starting => {
+                                            (TRAFFIC_CAUTION_COLOR, lang.pick("启动中", "Starting"))
+                                        }
+                                        ModuleState::Stopped => {
                                             (TRAFFIC_CAUTION_COLOR, lang.pick("已停止", "Stopped"))
                                         }
+                                        ModuleState::Disabled => (
+                                            ui.visuals().weak_text_color(),
+                                            lang.pick("已关闭", "Disabled"),
+                                        ),
+                                        ModuleState::Idle => {
+                                            (TRAFFIC_CAUTION_COLOR, lang.pick("未采集", "Idle"))
+                                        }
                                     };
-                                    ui.colored_label(state.0, state.1);
-                                });
-                                row.col(|ui| {
+                                    ui.colored_label(color, text);
+                                }
+                                3 => {
                                     ui.monospace(module.restarts.to_string());
-                                });
-                                row.col(|ui| {
-                                    ui.label(&module.detail).on_hover_text(&module.detail);
-                                });
-                            });
-                        });
-                }
+                                }
+                                _ => {
+                                    let detail = module_detail_text(&module.detail);
+                                    ui.label(&detail).on_hover_text(&detail);
+                                }
+                            },
+                            |_, _| {},
+                            table_height,
+                        );
+                    }
+                });
             }
             ServiceState::Offline(err) => {
                 ui.colored_label(
@@ -3976,60 +3588,78 @@ impl WagApp {
         }
         if let Some(monitor) = self.dns_monitor_view.clone() {
             let status = &monitor.status;
-            ui.add_space(6.0);
-            ui.separator();
-            ui.strong(lang.pick("独立 DNS 监控状态", "Independent DNS monitor status"));
-            ui.label(format!(
-                "{}: {} | {}: {} | Npcap: {} | {} {}",
-                lang.pick("启用", "Enabled"),
-                if status.enabled {
-                    lang.pick("是", "yes")
-                } else {
-                    lang.pick("否", "no")
-                },
-                lang.pick("采集", "Collecting"),
-                if status.collecting {
-                    lang.pick("是", "yes")
-                } else {
-                    lang.pick("否", "no")
-                },
-                if status.npcap_available {
-                    lang.pick("可用", "available")
-                } else {
-                    lang.pick("不可用", "unavailable")
-                },
-                lang.pick("绕过次数", "Bypass count"),
-                status.bypass_count
-            ));
-            if let Some(err) = status
-                .last_error
-                .as_deref()
-                .filter(|v| !v.trim().is_empty())
-            {
-                ui.colored_label(TRAFFIC_WARN_COLOR, err);
-            }
+            ui.add_space(8.0);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.strong(lang.pick("独立 DNS 监控状态", "Independent DNS monitor status"));
+                ui.add_space(4.0);
+                egui::Grid::new("health_dns_monitor_grid")
+                    .num_columns(2)
+                    .spacing([24.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label(lang.pick("启用", "Enabled"));
+                        ui.label(if status.enabled {
+                            lang.pick("是", "yes")
+                        } else {
+                            lang.pick("否", "no")
+                        });
+                        ui.end_row();
+                        ui.label(lang.pick("采集", "Collecting"));
+                        ui.label(if status.collecting {
+                            lang.pick("是", "yes")
+                        } else {
+                            lang.pick("否", "no")
+                        });
+                        ui.end_row();
+                        ui.label("Npcap");
+                        ui.label(if status.npcap_available {
+                            lang.pick("可用", "available")
+                        } else {
+                            lang.pick("不可用", "unavailable")
+                        });
+                        ui.end_row();
+                        ui.label(lang.pick("绕过次数", "Bypass count"));
+                        ui.monospace(status.bypass_count.to_string());
+                        ui.end_row();
+                    });
+                if let Some(err) = status
+                    .last_error
+                    .as_deref()
+                    .filter(|v| !v.trim().is_empty())
+                {
+                    ui.add_space(2.0);
+                    ui.colored_label(TRAFFIC_WARN_COLOR, err);
+                }
+            });
         }
     }
 
     fn profiles_page(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
-        let mut manual_refresh = false;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        self.firewall_controls(ui);
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(lang.pick("搜索程序/路径/域名", "Search program/path/domain"));
-            ui.add(egui::TextEdit::singleline(&mut self.profiles_search).desired_width(240.0));
-            if ui.button(lang.text(Text::Refresh)).clicked() {
-                manual_refresh = true;
-            }
-            if self.scheduler.is_in_flight(RefreshTask::Profiles) {
-                ui.label(lang.pick("刷新中…", "Refreshing…"));
-            }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.profiles_search)
+                    .hint_text(lang.pick("搜索程序、路径或域名", "Search program, path or domain"))
+                    .desired_width(240.0),
+            );
+            ui.separator();
+            ui.label(lang.pick("状态", "State"));
+            let selected = permission_filter_label(&self.profiles_state_filter, lang);
+            egui::ComboBox::from_id_salt("profiles_state_filter")
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    for option in ["blocked", "allowed", "all"] {
+                        ui.selectable_value(
+                            &mut self.profiles_state_filter,
+                            option.to_string(),
+                            permission_filter_label(option, lang),
+                        );
+                    }
+                });
         });
-        if manual_refresh {
-            let now = self.now_ms();
-            if self.scheduler.force_start(RefreshTask::Profiles, now) {
-                self.spawn_profiles_query();
-            }
-        }
         if let Some(err) = &self.profiles_error {
             ui.colored_label(
                 TRAFFIC_WARN_COLOR,
@@ -4038,125 +3668,196 @@ impl WagApp {
         }
         let Some(view) = self.profiles_view.clone() else {
             if self.profiles_error.is_none() {
-                ui.label(lang.pick("正在查询程序画像…", "Loading program profiles…"));
+                ui.label(lang.pick("正在查询联网权限…", "Loading network permissions…"));
             }
             return;
         };
         let query = self.profiles_search.trim().to_ascii_lowercase();
-        let profiles: Vec<_> = view
-            .profiles
+        let state_filter = self.profiles_state_filter.as_str();
+        let mut programs: Vec<NetworkPermissionDto> = view
+            .programs
             .iter()
-            .filter(|profile| {
-                query.is_empty()
-                    || profile.name.to_ascii_lowercase().contains(&query)
-                    || profile.path.to_ascii_lowercase().contains(&query)
-                    || profile
+            .filter(|program| {
+                let state_matches = match state_filter {
+                    "blocked" => program.state == "pending" || program.state == "blocked",
+                    "allowed" => program.state == "allowed",
+                    _ => true,
+                };
+                let query_matches = query.is_empty()
+                    || program.name.to_ascii_lowercase().contains(&query)
+                    || program.path.to_ascii_lowercase().contains(&query)
+                    || program
                         .domains
                         .iter()
                         .any(|domain| domain.to_ascii_lowercase().contains(&query))
-                    || profile
+                    || program
                         .child_names
                         .iter()
                         .any(|child| child.to_ascii_lowercase().contains(&query))
-                    || profile
+                    || program
                         .lolbin_rule
                         .as_deref()
-                        .is_some_and(|rule| rule.to_ascii_lowercase().contains(&query))
+                        .is_some_and(|rule| rule.to_ascii_lowercase().contains(&query));
+                state_matches && query_matches
             })
             .cloned()
             .collect();
         ui.label(format!(
-            "{}: {} / {}",
-            lang.pick("画像数", "Profiles"),
-            profiles.len(),
-            view.total
+            "{} {} | {} {} | {} {} | {} {}",
+            lang.pick("已禁止", "Blocked"),
+            view.blocked_count,
+            lang.pick("待审批", "Pending"),
+            view.pending_count,
+            lang.pick("已允许", "Allowed"),
+            view.allowed_count,
+            lang.pick("当前显示", "Showing"),
+            programs.len()
         ));
-        if profiles.is_empty() {
-            ui.label(lang.pick("暂无程序画像。", "No program profiles yet."));
+        if programs.is_empty() {
+            let empty = match state_filter {
+                "allowed" => lang.pick("当前没有已允许联网的应用。", "No allowed applications."),
+                "all" => lang.pick("暂无联网权限记录。", "No network permission records yet."),
+                _ => lang.pick("当前没有被禁止联网的应用。", "No blocked applications."),
+            };
+            ui.label(empty);
             return;
         }
-        egui_extras::TableBuilder::new(ui)
-            .striped(true)
-            .resizable(true)
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(egui_extras::Column::initial(150.0).clip(true))
-            .column(egui_extras::Column::initial(240.0).clip(true))
-            .column(egui_extras::Column::initial(150.0).clip(true))
-            .column(egui_extras::Column::initial(150.0).clip(true))
-            .column(egui_extras::Column::exact(60.0))
-            .column(egui_extras::Column::initial(150.0).clip(true))
-            .column(egui_extras::Column::initial(120.0).clip(true))
-            .column(egui_extras::Column::remainder().clip(true))
-            .header(24.0, |mut header| {
-                for key in [
-                    lang.pick("程序", "Program"),
-                    lang.pick("路径", "Path"),
-                    lang.pick("首次发现", "First seen"),
-                    lang.pick("最近发现", "Last seen"),
-                    lang.pick("运行次数", "Runs"),
-                    lang.pick("子进程", "Children"),
-                    lang.pick("端口", "Ports"),
-                    lang.pick("域名 / LOLBin", "Domains / LOLBin"),
-                ] {
-                    header.col(|ui| {
-                        ui.strong(key);
+        let labels = [
+            lang.pick("状态", "State"),
+            lang.pick("程序", "Program"),
+            lang.pick("路径", "Path"),
+            lang.pick("最近拦截", "Last attempt"),
+            lang.pick("拦截次数", "Blocked"),
+            lang.pick("首次发现", "First seen"),
+            lang.pick("最近运行", "Last seen"),
+            lang.pick("运行次数", "Runs"),
+            lang.pick("分组", "Group"),
+            lang.pick("子进程", "Children"),
+            lang.pick("端口", "Ports"),
+            lang.pick("域名 / LOLBin", "Domains / LOLBin"),
+        ];
+        let widths = [
+            90.0, 150.0, 240.0, 150.0, 70.0, 150.0, 150.0, 60.0, 90.0, 150.0, 120.0, 260.0,
+        ];
+        render_plan_table(
+            ui,
+            lang,
+            "network_permissions_table",
+            &labels,
+            &widths,
+            &mut programs,
+            |program, column| match column {
+                0 => program_state_label(&program.state, lang).to_string(),
+                1 => program.name.clone(),
+                2 => program.path.clone(),
+                3 => program.last_attempt_unix_ms.to_string(),
+                4 => program.blocked_count.to_string(),
+                5 => program.first_seen_unix_ms.to_string(),
+                6 => program.last_seen_unix_ms.to_string(),
+                7 => program.run_count.to_string(),
+                8 => program.group.clone(),
+                9 => program.child_names.join(", "),
+                10 => program
+                    .observed_ports
+                    .iter()
+                    .map(|port| port.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                _ => program.domains.join(", "),
+            },
+            |ui, program, column| match column {
+                0 => {
+                    let color = match program.state.as_str() {
+                        "allowed" => TRAFFIC_OK_COLOR,
+                        "pending" => TRAFFIC_CAUTION_COLOR,
+                        "blocked" => TRAFFIC_WARN_COLOR,
+                        _ => ui.visuals().weak_text_color(),
+                    };
+                    ui.colored_label(color, program_state_label(&program.state, lang));
+                }
+                1 => {
+                    ui.label(&program.name).on_hover_text(&program.path);
+                }
+                2 => {
+                    ui.label(&program.path).on_hover_text(&program.path);
+                }
+                3 => {
+                    let text = if program.last_attempt_unix_ms > 0 {
+                        format_local_time(program.last_attempt_unix_ms)
+                    } else {
+                        "-".to_string()
+                    };
+                    ui.monospace(text);
+                }
+                4 => {
+                    ui.monospace(program.blocked_count.to_string());
+                }
+                5 => {
+                    let text = if program.first_seen_unix_ms > 0 {
+                        format_local_time(program.first_seen_unix_ms)
+                    } else {
+                        "-".to_string()
+                    };
+                    ui.monospace(text);
+                }
+                6 => {
+                    let text = if program.last_seen_unix_ms > 0 {
+                        format_local_time(program.last_seen_unix_ms)
+                    } else {
+                        "-".to_string()
+                    };
+                    ui.monospace(text);
+                }
+                7 => {
+                    ui.monospace(program.run_count.to_string());
+                }
+                8 => {
+                    ui.label(if program.group.trim().is_empty() {
+                        "-"
+                    } else {
+                        program.group.as_str()
                     });
                 }
-            })
-            .body(|body| {
-                body.rows(22.0, profiles.len(), |mut row| {
-                    let profile = &profiles[row.index()];
-                    row.col(|ui| {
-                        ui.label(&profile.name).on_hover_text(&profile.path);
-                    });
-                    row.col(|ui| {
-                        ui.label(&profile.path).on_hover_text(&profile.path);
-                    });
-                    row.col(|ui| {
-                        ui.monospace(format_local_time(profile.first_seen_unix_ms));
-                    });
-                    row.col(|ui| {
-                        ui.monospace(format_local_time(profile.last_seen_unix_ms));
-                    });
-                    row.col(|ui| {
-                        ui.monospace(profile.run_count.to_string());
-                    });
-                    row.col(|ui| {
-                        let children = profile.child_names.join(", ");
-                        let shown = if children.is_empty() {
-                            "-"
-                        } else {
-                            children.as_str()
-                        };
-                        ui.label(shown).on_hover_text(shown);
-                    });
-                    row.col(|ui| {
-                        let ports: Vec<String> = profile
-                            .observed_ports
-                            .iter()
-                            .map(|port| port.to_string())
-                            .collect();
-                        let text = if ports.is_empty() {
-                            "-".to_string()
-                        } else {
-                            ports.join(", ")
-                        };
-                        ui.label(&text).on_hover_text(&text);
-                    });
-                    row.col(|ui| {
-                        let mut parts = profile.domains.clone();
-                        if let Some(rule) = &profile.lolbin_rule {
-                            parts.push(format!("LOLBin: {rule}"));
-                        }
-                        let text = if parts.is_empty() {
-                            "-".to_string()
-                        } else {
-                            parts.join(", ")
-                        };
-                        ui.label(&text).on_hover_text(&text);
-                    });
-                });
-            });
+                9 => {
+                    let children = program.child_names.join(", ");
+                    let shown = if children.is_empty() {
+                        "-"
+                    } else {
+                        children.as_str()
+                    };
+                    ui.label(shown).on_hover_text(shown);
+                }
+                10 => {
+                    let ports: Vec<String> = program
+                        .observed_ports
+                        .iter()
+                        .map(|port| port.to_string())
+                        .collect();
+                    let text = if ports.is_empty() {
+                        "-".to_string()
+                    } else {
+                        ports.join(", ")
+                    };
+                    ui.label(&text).on_hover_text(&text);
+                }
+                _ => {
+                    let mut parts = program.domains.clone();
+                    if let Some(rule) = &program.lolbin_rule {
+                        parts.push(format!("LOLBin: {rule}"));
+                    }
+                    let text = if parts.is_empty() {
+                        "-".to_string()
+                    } else {
+                        parts.join(", ")
+                    };
+                    ui.label(&text).on_hover_text(&text);
+                }
+            },
+            |program, response| {
+                permission_row_context_menu(response, program, lang, &mut pending);
+            },
+        );
+        self.flush_actions(pending);
     }
 
     fn protection_page(&mut self, ui: &mut egui::Ui) {
@@ -4304,132 +4005,130 @@ impl WagApp {
         if view.items.is_empty() {
             ui.label(lang.pick("暂无配置项数据。", "No config items yet."));
         } else {
-            let items = view.items.clone();
-            egui_extras::TableBuilder::new(ui)
-                .striped(true)
-                .resizable(true)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(egui_extras::Column::initial(110.0).clip(true))
-                .column(egui_extras::Column::initial(160.0).clip(true))
-                .column(egui_extras::Column::exact(80.0))
-                .column(egui_extras::Column::remainder().clip(true))
-                .column(egui_extras::Column::remainder().clip(true))
-                .header(24.0, |mut header| {
-                    for key in [
-                        lang.pick("类型", "Kind"),
-                        lang.pick("范围", "Scope"),
-                        lang.pick("状态变化", "Change"),
-                        lang.pick("当前值", "Current"),
-                        lang.pick("基线值", "Baseline"),
-                    ] {
-                        header.col(|ui| {
-                            ui.strong(key);
-                        });
+            let mut items = view.items.clone();
+            let labels = [
+                lang.pick("类型", "Kind"),
+                lang.pick("范围", "Scope"),
+                lang.pick("状态变化", "Change"),
+                lang.pick("当前值", "Current"),
+                lang.pick("基线值", "Baseline"),
+            ];
+            let widths = [110.0, 160.0, 80.0, 240.0, 240.0];
+            render_plan_table(
+                ui,
+                lang,
+                "config_items_table",
+                &labels,
+                &widths,
+                &mut items,
+                |item, column| match column {
+                    0 => item.kind.clone(),
+                    1 => item.scope.clone(),
+                    2 => item.changed.to_string(),
+                    3 => item.current.clone(),
+                    _ => item.baseline.clone(),
+                },
+                |ui, item, column| match column {
+                    0 => {
+                        ui.label(&item.kind).on_hover_text(&item.kind);
                     }
-                })
-                .body(|body| {
-                    body.rows(22.0, items.len(), |mut row| {
-                        let item = &items[row.index()];
-                        row.col(|ui| {
-                            ui.label(&item.kind).on_hover_text(&item.kind);
-                        });
-                        row.col(|ui| {
-                            ui.label(&item.scope).on_hover_text(&item.scope);
-                        });
-                        row.col(|ui| {
-                            let text = if item.changed {
-                                lang.pick("已变化", "Changed")
-                            } else {
-                                lang.pick("未变化", "Unchanged")
-                            };
-                            if item.severity.trim().is_empty() {
-                                ui.label(text);
-                            } else {
-                                ui.label(text).on_hover_text(&item.severity);
-                            }
-                        });
-                        row.col(|ui| {
-                            let text = if item.current.is_empty() {
-                                "—"
-                            } else {
-                                item.current.as_str()
-                            };
-                            ui.label(text).on_hover_text(item.current.as_str());
-                        });
-                        row.col(|ui| {
-                            let text = if !item.baseline_exists || item.baseline.is_empty() {
-                                "—"
-                            } else {
-                                item.baseline.as_str()
-                            };
-                            ui.label(text).on_hover_text(item.baseline.as_str());
-                        });
-                    });
-                });
+                    1 => {
+                        ui.label(&item.scope).on_hover_text(&item.scope);
+                    }
+                    2 => {
+                        let text = if item.changed {
+                            lang.pick("已变化", "Changed")
+                        } else {
+                            lang.pick("未变化", "Unchanged")
+                        };
+                        if item.severity.trim().is_empty() {
+                            ui.label(text);
+                        } else {
+                            ui.label(text).on_hover_text(&item.severity);
+                        }
+                    }
+                    3 => {
+                        let text = if item.current.is_empty() {
+                            "—"
+                        } else {
+                            item.current.as_str()
+                        };
+                        ui.label(text).on_hover_text(item.current.as_str());
+                    }
+                    _ => {
+                        let text = if !item.baseline_exists || item.baseline.is_empty() {
+                            "—"
+                        } else {
+                            item.baseline.as_str()
+                        };
+                        ui.label(text).on_hover_text(item.baseline.as_str());
+                    }
+                },
+                |_, _| {},
+            );
         }
         ui.add_space(8.0);
         ui.strong(lang.pick("变更事件", "Change events"));
         if view.events.is_empty() {
             ui.label(lang.pick("暂无配置变更事件。", "No config change events yet."));
         } else {
-            let events = view.events.clone();
-            egui_extras::TableBuilder::new(ui)
-                .striped(true)
-                .resizable(true)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(egui_extras::Column::initial(150.0).clip(true))
-                .column(egui_extras::Column::initial(100.0).clip(true))
-                .column(egui_extras::Column::initial(140.0).clip(true))
-                .column(egui_extras::Column::remainder().clip(true))
-                .column(egui_extras::Column::initial(120.0).clip(true))
-                .column(egui_extras::Column::initial(120.0).clip(true))
-                .header(24.0, |mut header| {
-                    for key in [
-                        lang.pick("本地时间", "Local time"),
-                        lang.pick("类型", "Kind"),
-                        lang.pick("范围", "Scope"),
-                        lang.pick("摘要", "Summary"),
-                        lang.pick("旧值", "Old"),
-                        lang.pick("新值", "New"),
-                    ] {
-                        header.col(|ui| {
-                            ui.strong(key);
-                        });
+            let mut events = view.events.clone();
+            let labels = [
+                lang.pick("本地时间", "Local time"),
+                lang.pick("类型", "Kind"),
+                lang.pick("范围", "Scope"),
+                lang.pick("摘要", "Summary"),
+                lang.pick("旧值", "Old"),
+                lang.pick("新值", "New"),
+            ];
+            let widths = [150.0, 100.0, 140.0, 240.0, 120.0, 120.0];
+            render_plan_table(
+                ui,
+                lang,
+                "config_events_table",
+                &labels,
+                &widths,
+                &mut events,
+                |event, column| match column {
+                    0 => event.time_unix_ms.to_string(),
+                    1 => event.kind.clone(),
+                    2 => event.scope.clone(),
+                    3 => event.summary.clone(),
+                    4 => event.old_value.clone(),
+                    _ => event.new_value.clone(),
+                },
+                |ui, event, column| match column {
+                    0 => {
+                        ui.monospace(format_local_time(event.time_unix_ms));
                     }
-                })
-                .body(|body| {
-                    body.rows(22.0, events.len(), |mut row| {
-                        let event = &events[row.index()];
-                        row.col(|ui| {
-                            ui.monospace(format_local_time(event.time_unix_ms));
-                        });
-                        row.col(|ui| {
-                            ui.label(&event.kind).on_hover_text(&event.kind);
-                        });
-                        row.col(|ui| {
-                            ui.label(&event.scope).on_hover_text(&event.scope);
-                        });
-                        row.col(|ui| {
-                            ui.label(&event.summary).on_hover_text(&event.summary);
-                        });
-                        row.col(|ui| {
-                            let text = if event.old_value.is_empty() {
-                                "—"
-                            } else {
-                                event.old_value.as_str()
-                            };
-                            ui.label(text).on_hover_text(event.old_value.as_str());
-                        });
-                        row.col(|ui| {
-                            let text = if event.new_value.is_empty() {
-                                "—"
-                            } else {
-                                event.new_value.as_str()
-                            };
-                            ui.label(text).on_hover_text(event.new_value.as_str());
-                        });
-                    });
-                });
+                    1 => {
+                        ui.label(&event.kind).on_hover_text(&event.kind);
+                    }
+                    2 => {
+                        ui.label(&event.scope).on_hover_text(&event.scope);
+                    }
+                    3 => {
+                        ui.label(&event.summary).on_hover_text(&event.summary);
+                    }
+                    4 => {
+                        let text = if event.old_value.is_empty() {
+                            "—"
+                        } else {
+                            event.old_value.as_str()
+                        };
+                        ui.label(text).on_hover_text(event.old_value.as_str());
+                    }
+                    _ => {
+                        let text = if event.new_value.is_empty() {
+                            "—"
+                        } else {
+                            event.new_value.as_str()
+                        };
+                        ui.label(text).on_hover_text(event.new_value.as_str());
+                    }
+                },
+                |_, _| {},
+            );
         }
         self.flush_actions(pending);
     }
@@ -4439,24 +4138,7 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.antiscan_view.clone();
         let local_error = self.antiscan_error.clone();
-        let mut manual_refresh = false;
-
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(lang.pick("反扫描（P5）", "Anti-scan (P5)"));
-            ui.separator();
-            if self.scheduler.is_in_flight(RefreshTask::AntiScan) {
-                ui.label(lang.pick("刷新中…", "Refreshing…"));
-            } else {
-                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
-            }
-            if ui.button(lang.text(Text::Refresh)).clicked() {
-                manual_refresh = true;
-            }
-        });
-        if manual_refresh {
-            let now = self.now_ms();
-            self.request_manual_refresh(now);
-        }
+        ui.strong(lang.pick("反扫描（P5）", "Anti-scan (P5)"));
         if let Some(err) = &local_error {
             ui.colored_label(
                 TRAFFIC_WARN_COLOR,
@@ -4649,65 +4331,64 @@ impl WagApp {
             if view.events.is_empty() {
                 ui.label(lang.pick("暂无扫描事件。", "No scan events yet."));
             } else {
-                let events = view.events.clone();
-                egui_extras::TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(egui_extras::Column::initial(150.0).clip(true))
-                    .column(egui_extras::Column::initial(130.0).clip(true))
-                    .column(egui_extras::Column::exact(60.0))
-                    .column(egui_extras::Column::exact(70.0))
-                    .column(egui_extras::Column::initial(70.0).clip(true))
-                    .column(egui_extras::Column::initial(70.0).clip(true))
-                    .column(egui_extras::Column::initial(80.0).clip(true))
-                    .column(egui_extras::Column::remainder().clip(true))
-                    .header(24.0, |mut header| {
-                        for key in [
-                            lang.pick("时间", "Time"),
-                            lang.pick("来源 IP", "Source IP"),
-                            lang.pick("协议", "Proto"),
-                            lang.pick("级别", "Severity"),
-                            lang.pick("探测数", "Probes"),
-                            lang.pick("端口数", "Ports"),
-                            lang.pick("本机 IP 数", "Local IPs"),
-                            lang.pick("摘要", "Summary"),
-                        ] {
-                            header.col(|ui| {
-                                ui.strong(key);
-                            });
+                let mut events = view.events.clone();
+                let labels = [
+                    lang.pick("时间", "Time"),
+                    lang.pick("来源 IP", "Source IP"),
+                    lang.pick("协议", "Proto"),
+                    lang.pick("级别", "Severity"),
+                    lang.pick("探测数", "Probes"),
+                    lang.pick("端口数", "Ports"),
+                    lang.pick("本机 IP 数", "Local IPs"),
+                    lang.pick("摘要", "Summary"),
+                ];
+                let widths = [150.0, 130.0, 60.0, 70.0, 70.0, 70.0, 80.0, 240.0];
+                render_plan_table(
+                    ui,
+                    lang,
+                    "antiscan_events_table",
+                    &labels,
+                    &widths,
+                    &mut events,
+                    |event, column| match column {
+                        0 => event.time_unix_ms.to_string(),
+                        1 => event.source_ip.clone(),
+                        2 => event.protocol.clone(),
+                        3 => event.severity.clone(),
+                        4 => event.probe_count.to_string(),
+                        5 => event.unique_ports.to_string(),
+                        6 => event.unique_local_ips.to_string(),
+                        _ => event.summary.clone(),
+                    },
+                    |ui, event, column| match column {
+                        0 => {
+                            ui.monospace(format_local_time(event.time_unix_ms));
                         }
-                    })
-                    .body(|body| {
-                        body.rows(22.0, events.len(), |mut row| {
-                            let event = &events[row.index()];
-                            row.col(|ui| {
-                                ui.monospace(format_local_time(event.time_unix_ms));
-                            });
-                            row.col(|ui| {
-                                ui.monospace(&event.source_ip)
-                                    .on_hover_text(&event.source_ip);
-                            });
-                            row.col(|ui| {
-                                ui.label(event.protocol.to_ascii_uppercase());
-                            });
-                            row.col(|ui| {
-                                ui.label(&event.severity);
-                            });
-                            row.col(|ui| {
-                                ui.monospace(event.probe_count.to_string());
-                            });
-                            row.col(|ui| {
-                                ui.monospace(event.unique_ports.to_string());
-                            });
-                            row.col(|ui| {
-                                ui.monospace(event.unique_local_ips.to_string());
-                            });
-                            row.col(|ui| {
-                                ui.label(&event.summary).on_hover_text(&event.summary);
-                            });
-                        });
-                    });
+                        1 => {
+                            ui.monospace(&event.source_ip)
+                                .on_hover_text(&event.source_ip);
+                        }
+                        2 => {
+                            ui.label(event.protocol.to_ascii_uppercase());
+                        }
+                        3 => {
+                            ui.label(&event.severity);
+                        }
+                        4 => {
+                            ui.monospace(event.probe_count.to_string());
+                        }
+                        5 => {
+                            ui.monospace(event.unique_ports.to_string());
+                        }
+                        6 => {
+                            ui.monospace(event.unique_local_ips.to_string());
+                        }
+                        _ => {
+                            ui.label(&event.summary).on_hover_text(&event.summary);
+                        }
+                    },
+                    |_, _| {},
+                );
             }
         }
 
@@ -4768,60 +4449,59 @@ impl WagApp {
             if view.blocks.is_empty() {
                 ui.label(lang.pick("当前没有封禁来源。", "No blocked sources."));
             } else {
-                let blocks: Vec<AntiScanBlockDto> = view.blocks.clone();
-                egui_extras::TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(egui_extras::Column::initial(130.0).clip(true))
-                    .column(egui_extras::Column::initial(150.0).clip(true))
-                    .column(egui_extras::Column::initial(150.0).clip(true))
-                    .column(egui_extras::Column::remainder().clip(true))
-                    .column(egui_extras::Column::exact(80.0))
-                    .header(24.0, |mut header| {
-                        for key in [
-                            lang.pick("来源 IP", "Source IP"),
-                            lang.pick("创建时间", "Created"),
-                            lang.pick("到期时间", "Expires"),
-                            lang.pick("摘要", "Summary"),
-                            lang.pick("操作", "Actions"),
-                        ] {
-                            header.col(|ui| {
-                                ui.strong(key);
-                            });
+                let mut blocks: Vec<AntiScanBlockDto> = view.blocks.clone();
+                let labels = [
+                    lang.pick("来源 IP", "Source IP"),
+                    lang.pick("创建时间", "Created"),
+                    lang.pick("到期时间", "Expires"),
+                    lang.pick("摘要", "Summary"),
+                    lang.pick("操作", "Actions"),
+                ];
+                let widths = [130.0, 150.0, 150.0, 220.0, 80.0];
+                render_plan_table(
+                    ui,
+                    lang,
+                    "antiscan_blocks_table",
+                    &labels,
+                    &widths,
+                    &mut blocks,
+                    |block, column| match column {
+                        0 => block.source_ip.clone(),
+                        1 => block.created_unix_ms.to_string(),
+                        2 => block.expires_unix_ms.to_string(),
+                        3 => block.summary.clone(),
+                        _ => String::new(),
+                    },
+                    |ui, block, column| match column {
+                        0 => {
+                            ui.monospace(&block.source_ip)
+                                .on_hover_text(&block.source_ip);
                         }
-                    })
-                    .body(|body| {
-                        body.rows(22.0, blocks.len(), |mut row| {
-                            let block = &blocks[row.index()];
-                            row.col(|ui| {
-                                ui.monospace(&block.source_ip)
-                                    .on_hover_text(&block.source_ip);
-                            });
-                            row.col(|ui| {
-                                ui.monospace(format_local_time(block.created_unix_ms));
-                            });
-                            row.col(|ui| {
-                                ui.monospace(format_local_time(block.expires_unix_ms));
-                            });
-                            row.col(|ui| {
-                                ui.label(&block.summary).on_hover_text(&block.summary);
-                            });
-                            row.col(|ui| {
-                                if ui.small_button(lang.pick("解除", "Release")).clicked() {
-                                    pending.push(PendingAction {
-                                        command: RELEASE_ANTISCAN_BLOCK,
-                                        params: json!({ "value": block.source_ip.clone() }),
-                                        label: format!(
-                                            "{} {}",
-                                            lang.pick("解除封禁", "Release block"),
-                                            block.source_ip
-                                        ),
-                                    });
-                                }
-                            });
-                        });
-                    });
+                        1 => {
+                            ui.monospace(format_local_time(block.created_unix_ms));
+                        }
+                        2 => {
+                            ui.monospace(format_local_time(block.expires_unix_ms));
+                        }
+                        3 => {
+                            ui.label(&block.summary).on_hover_text(&block.summary);
+                        }
+                        _ => {
+                            if ui.small_button(lang.pick("解除", "Release")).clicked() {
+                                pending.push(PendingAction {
+                                    command: RELEASE_ANTISCAN_BLOCK,
+                                    params: json!({ "value": block.source_ip.clone() }),
+                                    label: format!(
+                                        "{} {}",
+                                        lang.pick("解除封禁", "Release block"),
+                                        block.source_ip
+                                    ),
+                                });
+                            }
+                        }
+                    },
+                    |_, _| {},
+                );
             }
         }
         self.flush_actions(pending);
@@ -4863,28 +4543,11 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.lan_view.clone();
         let local_error = self.lan_error.clone();
-        let mut manual_refresh = false;
         let scanning = view.as_ref().map(|v| v.scanning).unwrap_or(false);
-
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(lang.pick(
-                "局域网设备发现（ARP/DHCP）",
-                "LAN device discovery (ARP/DHCP)",
-            ));
-            ui.separator();
-            if self.scheduler.is_in_flight(RefreshTask::Lan) {
-                ui.label(lang.pick("刷新中…", "Refreshing…"));
-            } else {
-                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
-            }
-            if ui.button(lang.text(Text::Refresh)).clicked() {
-                manual_refresh = true;
-            }
-        });
-        if manual_refresh {
-            let now = self.now_ms();
-            self.request_manual_refresh(now);
-        }
+        ui.strong(lang.pick(
+            "局域网设备发现（ARP/DHCP）",
+            "LAN device discovery (ARP/DHCP)",
+        ));
         if let Some(err) = &local_error {
             ui.colored_label(
                 TRAFFIC_WARN_COLOR,
@@ -5181,84 +4844,83 @@ impl WagApp {
             if view.devices.is_empty() {
                 ui.label(lang.pick("暂无设备记录。", "No devices yet."));
             } else {
-                let devices = view.devices.clone();
+                let mut devices = view.devices.clone();
                 let trusted = view.trusted.clone();
-                egui_extras::TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(egui_extras::Column::initial(130.0).clip(true))
-                    .column(egui_extras::Column::initial(120.0).clip(true))
-                    .column(egui_extras::Column::initial(130.0).clip(true))
-                    .column(egui_extras::Column::initial(130.0).clip(true))
-                    .column(egui_extras::Column::initial(145.0).clip(true))
-                    .column(egui_extras::Column::initial(145.0).clip(true))
-                    .column(egui_extras::Column::exact(70.0))
-                    .column(egui_extras::Column::exact(90.0))
-                    .header(24.0, |mut header| {
-                        for key in [
-                            "MAC",
-                            lang.pick("IP", "IP"),
-                            lang.pick("主机名", "Hostname"),
-                            lang.pick("厂商", "Vendor"),
-                            lang.pick("首次发现", "First seen"),
-                            lang.pick("最近发现", "Last seen"),
-                            lang.pick("信任", "Trusted"),
-                            lang.pick("操作", "Actions"),
-                        ] {
-                            header.col(|ui| {
-                                ui.strong(key);
-                            });
-                        }
-                    })
-                    .body(|body| {
-                        body.rows(22.0, devices.len(), |mut row| {
-                            let device = &devices[row.index()];
-                            let trusted_by_mac = trusted.iter().any(|entry| {
-                                !entry.trim().is_empty()
-                                    && entry.trim().eq_ignore_ascii_case(device.mac.trim())
-                            });
-                            let trusted_by_ip = !device.ip.trim().is_empty()
-                                && trusted.iter().any(|entry| {
-                                    entry.trim().eq_ignore_ascii_case(device.ip.trim())
-                                });
-                            let is_trusted = device.trusted || trusted_by_mac || trusted_by_ip;
-                            let trust_token = if trusted_by_ip && !trusted_by_mac {
-                                device.ip.clone()
-                            } else if !device.mac.trim().is_empty() {
-                                device.mac.clone()
-                            } else {
-                                device.ip.clone()
-                            };
-                            row.col(|ui| {
+                let labels = [
+                    "MAC",
+                    lang.pick("IP", "IP"),
+                    lang.pick("主机名", "Hostname"),
+                    lang.pick("厂商", "Vendor"),
+                    lang.pick("首次发现", "First seen"),
+                    lang.pick("最近发现", "Last seen"),
+                    lang.pick("信任", "Trusted"),
+                    lang.pick("操作", "Actions"),
+                ];
+                let widths = [130.0, 120.0, 130.0, 130.0, 145.0, 145.0, 70.0, 90.0];
+                render_plan_table(
+                    ui,
+                    lang,
+                    "lan_devices_table",
+                    &labels,
+                    &widths,
+                    &mut devices,
+                    |device, column| match column {
+                        0 => device.mac.clone(),
+                        1 => device.ip.clone(),
+                        2 => device.hostname.clone(),
+                        3 => device.vendor.clone(),
+                        4 => device.first_seen_unix_ms.to_string(),
+                        5 => device.last_seen_unix_ms.to_string(),
+                        6 => device.trusted.to_string(),
+                        _ => String::new(),
+                    },
+                    |ui, device, column| {
+                        let trusted_by_mac = trusted.iter().any(|entry| {
+                            !entry.trim().is_empty()
+                                && entry.trim().eq_ignore_ascii_case(device.mac.trim())
+                        });
+                        let trusted_by_ip = !device.ip.trim().is_empty()
+                            && trusted
+                                .iter()
+                                .any(|entry| entry.trim().eq_ignore_ascii_case(device.ip.trim()));
+                        let is_trusted = device.trusted || trusted_by_mac || trusted_by_ip;
+                        let trust_token = if trusted_by_ip && !trusted_by_mac {
+                            device.ip.clone()
+                        } else if !device.mac.trim().is_empty() {
+                            device.mac.clone()
+                        } else {
+                            device.ip.clone()
+                        };
+                        match column {
+                            0 => {
                                 ui.monospace(&device.mac).on_hover_text(&device.mac);
-                            });
-                            row.col(|ui| {
+                            }
+                            1 => {
                                 let ip = if device.ip.is_empty() {
                                     "-"
                                 } else {
                                     device.ip.as_str()
                                 };
                                 ui.monospace(ip).on_hover_text(ip);
-                            });
-                            row.col(|ui| {
+                            }
+                            2 => {
                                 let host = if device.hostname.is_empty() {
                                     "-"
                                 } else {
                                     device.hostname.as_str()
                                 };
                                 ui.label(host).on_hover_text(host);
-                            });
-                            row.col(|ui| {
+                            }
+                            3 => {
                                 ui.label(&device.vendor).on_hover_text(&device.vendor);
-                            });
-                            row.col(|ui| {
+                            }
+                            4 => {
                                 ui.monospace(format_local_time(device.first_seen_unix_ms));
-                            });
-                            row.col(|ui| {
+                            }
+                            5 => {
                                 ui.monospace(format_local_time(device.last_seen_unix_ms));
-                            });
-                            row.col(|ui| {
+                            }
+                            6 => {
                                 if is_trusted {
                                     ui.colored_label(
                                         TRAFFIC_OK_COLOR,
@@ -5267,8 +4929,8 @@ impl WagApp {
                                 } else {
                                     ui.label("-");
                                 }
-                            });
-                            row.col(|ui| {
+                            }
+                            _ => {
                                 if !trust_token.trim().is_empty() {
                                     if is_trusted {
                                         if ui
@@ -5298,9 +4960,11 @@ impl WagApp {
                                         });
                                     }
                                 }
-                            });
-                        });
-                    });
+                            }
+                        }
+                    },
+                    |_, _| {},
+                );
             }
 
             ui.add_space(6.0);
@@ -5308,47 +4972,46 @@ impl WagApp {
             if view.gateways.is_empty() {
                 ui.label(lang.pick("暂无网关信息。", "No gateway information yet."));
             } else {
-                let gateways = view.gateways.clone();
-                egui_extras::TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(egui_extras::Column::initial(140.0).clip(true))
-                    .column(egui_extras::Column::initial(140.0).clip(true))
-                    .column(egui_extras::Column::remainder().clip(true))
-                    .column(egui_extras::Column::exact(70.0))
-                    .column(egui_extras::Column::exact(90.0))
-                    .header(24.0, |mut header| {
-                        for key in [
-                            lang.pick("网关 IP", "Gateway IP"),
-                            "MAC",
-                            lang.pick("网卡", "Adapter"),
-                            lang.pick("信任", "Trusted"),
-                            lang.pick("操作", "Actions"),
-                        ] {
-                            header.col(|ui| {
-                                ui.strong(key);
-                            });
-                        }
-                    })
-                    .body(|body| {
-                        body.rows(22.0, gateways.len(), |mut row| {
-                            let gateway = &gateways[row.index()];
-                            let token = if !gateway.ip.trim().is_empty() {
-                                gateway.ip.clone()
-                            } else {
-                                gateway.mac.clone()
-                            };
-                            row.col(|ui| {
+                let mut gateways = view.gateways.clone();
+                let labels = [
+                    lang.pick("网关 IP", "Gateway IP"),
+                    "MAC",
+                    lang.pick("网卡", "Adapter"),
+                    lang.pick("信任", "Trusted"),
+                    lang.pick("操作", "Actions"),
+                ];
+                let widths = [140.0, 140.0, 220.0, 70.0, 90.0];
+                render_plan_table(
+                    ui,
+                    lang,
+                    "lan_gateways_table",
+                    &labels,
+                    &widths,
+                    &mut gateways,
+                    |gateway, column| match column {
+                        0 => gateway.ip.clone(),
+                        1 => gateway.mac.clone(),
+                        2 => gateway.adapter.clone(),
+                        3 => gateway.trusted.to_string(),
+                        _ => String::new(),
+                    },
+                    |ui, gateway, column| {
+                        let token = if !gateway.ip.trim().is_empty() {
+                            gateway.ip.clone()
+                        } else {
+                            gateway.mac.clone()
+                        };
+                        match column {
+                            0 => {
                                 ui.monospace(&gateway.ip).on_hover_text(&gateway.ip);
-                            });
-                            row.col(|ui| {
+                            }
+                            1 => {
                                 ui.monospace(&gateway.mac).on_hover_text(&gateway.mac);
-                            });
-                            row.col(|ui| {
+                            }
+                            2 => {
                                 ui.label(&gateway.adapter).on_hover_text(&gateway.adapter);
-                            });
-                            row.col(|ui| {
+                            }
+                            3 => {
                                 if gateway.trusted {
                                     ui.colored_label(
                                         TRAFFIC_OK_COLOR,
@@ -5357,8 +5020,8 @@ impl WagApp {
                                 } else {
                                     ui.label("-");
                                 }
-                            });
-                            row.col(|ui| {
+                            }
+                            _ => {
                                 if !token.trim().is_empty() {
                                     let label = if gateway.trusted {
                                         lang.pick("取消信任", "Untrust")
@@ -5377,9 +5040,11 @@ impl WagApp {
                                         });
                                     }
                                 }
-                            });
-                        });
-                    });
+                            }
+                        }
+                    },
+                    |_, _| {},
+                );
             }
 
             ui.add_space(6.0);
@@ -5387,58 +5052,57 @@ impl WagApp {
             if view.dhcp_servers.is_empty() {
                 ui.label(lang.pick("暂无 DHCP 服务器信息。", "No DHCP server information yet."));
             } else {
-                let dhcp_servers = view.dhcp_servers.clone();
-                egui_extras::TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(egui_extras::Column::initial(140.0).clip(true))
-                    .column(egui_extras::Column::initial(140.0).clip(true))
-                    .column(egui_extras::Column::initial(120.0).clip(true))
-                    .column(egui_extras::Column::initial(160.0).clip(true))
-                    .column(egui_extras::Column::exact(70.0))
-                    .column(egui_extras::Column::exact(70.0))
-                    .column(egui_extras::Column::exact(90.0))
-                    .header(24.0, |mut header| {
-                        for key in [
-                            lang.pick("服务器 IP", "Server IP"),
-                            "MAC",
-                            lang.pick("网关", "Gateway"),
-                            "DNS",
-                            lang.pick("租期(秒)", "Lease(s)"),
-                            lang.pick("信任", "Trusted"),
-                            lang.pick("操作", "Actions"),
-                        ] {
-                            header.col(|ui| {
-                                ui.strong(key);
-                            });
-                        }
-                    })
-                    .body(|body| {
-                        body.rows(22.0, dhcp_servers.len(), |mut row| {
-                            let server = &dhcp_servers[row.index()];
-                            let token = if !server.server_ip.trim().is_empty() {
-                                server.server_ip.clone()
-                            } else {
-                                server.mac.clone()
-                            };
-                            row.col(|ui| {
+                let mut dhcp_servers = view.dhcp_servers.clone();
+                let labels = [
+                    lang.pick("服务器 IP", "Server IP"),
+                    "MAC",
+                    lang.pick("网关", "Gateway"),
+                    "DNS",
+                    lang.pick("租期(秒)", "Lease(s)"),
+                    lang.pick("信任", "Trusted"),
+                    lang.pick("操作", "Actions"),
+                ];
+                let widths = [140.0, 140.0, 120.0, 160.0, 70.0, 70.0, 90.0];
+                render_plan_table(
+                    ui,
+                    lang,
+                    "lan_dhcp_table",
+                    &labels,
+                    &widths,
+                    &mut dhcp_servers,
+                    |server, column| match column {
+                        0 => server.server_ip.clone(),
+                        1 => server.mac.clone(),
+                        2 => server.gateway.clone(),
+                        3 => server.dns.clone(),
+                        4 => server.lease_seconds.to_string(),
+                        5 => server.trusted.to_string(),
+                        _ => String::new(),
+                    },
+                    |ui, server, column| {
+                        let token = if !server.server_ip.trim().is_empty() {
+                            server.server_ip.clone()
+                        } else {
+                            server.mac.clone()
+                        };
+                        match column {
+                            0 => {
                                 ui.monospace(&server.server_ip)
                                     .on_hover_text(&server.server_ip);
-                            });
-                            row.col(|ui| {
+                            }
+                            1 => {
                                 ui.monospace(&server.mac).on_hover_text(&server.mac);
-                            });
-                            row.col(|ui| {
+                            }
+                            2 => {
                                 ui.monospace(&server.gateway).on_hover_text(&server.gateway);
-                            });
-                            row.col(|ui| {
+                            }
+                            3 => {
                                 ui.monospace(&server.dns).on_hover_text(&server.dns);
-                            });
-                            row.col(|ui| {
+                            }
+                            4 => {
                                 ui.monospace(server.lease_seconds.to_string());
-                            });
-                            row.col(|ui| {
+                            }
+                            5 => {
                                 if server.trusted {
                                     ui.colored_label(
                                         TRAFFIC_OK_COLOR,
@@ -5447,8 +5111,8 @@ impl WagApp {
                                 } else {
                                     ui.label("-");
                                 }
-                            });
-                            row.col(|ui| {
+                            }
+                            _ => {
                                 if !token.trim().is_empty() {
                                     let label = if server.trusted {
                                         lang.pick("取消信任", "Untrust")
@@ -5467,9 +5131,11 @@ impl WagApp {
                                         });
                                     }
                                 }
-                            });
-                        });
-                    });
+                            }
+                        }
+                    },
+                    |_, _| {},
+                );
             }
         }
 
@@ -5499,24 +5165,7 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.ipv6_view.clone();
         let local_error = self.ipv6_error.clone();
-        let mut manual_refresh = false;
-
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(lang.pick("IPv6 安全（P6）", "IPv6 security (P6)"));
-            ui.separator();
-            if self.scheduler.is_in_flight(RefreshTask::Lan) {
-                ui.label(lang.pick("刷新中…", "Refreshing…"));
-            } else {
-                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
-            }
-            if ui.button(lang.text(Text::Refresh)).clicked() {
-                manual_refresh = true;
-            }
-        });
-        if manual_refresh {
-            let now = self.now_ms();
-            self.request_manual_refresh(now);
-        }
+        ui.strong(lang.pick("IPv6 安全（P6）", "IPv6 security (P6)"));
         if let Some(err) = &local_error {
             ui.colored_label(
                 TRAFFIC_WARN_COLOR,
@@ -5653,24 +5302,7 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.dns_security_view.clone();
         let local_error = self.dns_security_error.clone();
-        let mut manual_refresh = false;
-
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(lang.pick("DNS 安全（P6）", "DNS security (P6)"));
-            ui.separator();
-            if self.scheduler.is_in_flight(RefreshTask::Lan) {
-                ui.label(lang.pick("刷新中…", "Refreshing…"));
-            } else {
-                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
-            }
-            if ui.button(lang.text(Text::Refresh)).clicked() {
-                manual_refresh = true;
-            }
-        });
-        if manual_refresh {
-            let now = self.now_ms();
-            self.request_manual_refresh(now);
-        }
+        ui.strong(lang.pick("DNS 安全（P6）", "DNS security (P6)"));
         if let Some(err) = &local_error {
             ui.colored_label(
                 TRAFFIC_WARN_COLOR,
@@ -5897,24 +5529,7 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.name_res_view.clone();
         let local_error = self.name_res_error.clone();
-        let mut manual_refresh = false;
-
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(lang.pick("名称解析安全（P6）", "Name resolution security (P6)"));
-            ui.separator();
-            if self.scheduler.is_in_flight(RefreshTask::Lan) {
-                ui.label(lang.pick("刷新中…", "Refreshing…"));
-            } else {
-                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
-            }
-            if ui.button(lang.text(Text::Refresh)).clicked() {
-                manual_refresh = true;
-            }
-        });
-        if manual_refresh {
-            let now = self.now_ms();
-            self.request_manual_refresh(now);
-        }
+        ui.strong(lang.pick("名称解析安全（P6）", "Name resolution security (P6)"));
         if let Some(err) = &local_error {
             ui.colored_label(
                 TRAFFIC_WARN_COLOR,
@@ -6141,64 +5756,63 @@ impl WagApp {
                 ));
             }
             Some(view) => {
-                let events = view.events.clone();
-                egui_extras::TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(egui_extras::Column::initial(150.0).clip(true))
-                    .column(egui_extras::Column::exact(64.0))
-                    .column(egui_extras::Column::initial(160.0).clip(true))
-                    .column(egui_extras::Column::initial(160.0).clip(true))
-                    .column(egui_extras::Column::remainder().clip(true))
-                    .header(24.0, |mut header| {
-                        for key in [
-                            lang.pick("本地时间", "Local time"),
-                            lang.pick("类型", "Kind"),
-                            lang.pick("进程", "Process"),
-                            lang.pick("远端", "Remote"),
-                            lang.pick("域名", "Domain"),
-                        ] {
-                            header.col(|ui| {
-                                ui.strong(key);
-                            });
+                let mut events = view.events.clone();
+                let labels = [
+                    lang.pick("本地时间", "Local time"),
+                    lang.pick("类型", "Kind"),
+                    lang.pick("进程", "Process"),
+                    lang.pick("远端", "Remote"),
+                    lang.pick("域名", "Domain"),
+                ];
+                let widths = [150.0, 64.0, 160.0, 160.0, 240.0];
+                render_plan_table(
+                    ui,
+                    lang,
+                    "audit_table",
+                    &labels,
+                    &widths,
+                    &mut events,
+                    |event, column| match column {
+                        0 => event.time_unix_ms.to_string(),
+                        1 => event.kind.clone(),
+                        2 => event.process_path.clone(),
+                        3 => format!("{}:{}", event.remote_address, event.remote_port),
+                        _ => event.domain.clone().unwrap_or_default(),
+                    },
+                    |ui, event, column| match column {
+                        0 => {
+                            ui.monospace(format_local_time(event.time_unix_ms));
                         }
-                    })
-                    .body(|body| {
-                        body.rows(22.0, events.len(), |mut row| {
-                            let event = &events[row.index()];
-                            row.col(|ui| {
-                                ui.monospace(format_local_time(event.time_unix_ms));
-                            });
-                            row.col(|ui| {
-                                ui.label(audit_kind_label(&event.kind, lang));
-                            });
-                            row.col(|ui| match display_file_name(&event.process_path) {
-                                Some(name) => {
-                                    ui.label(name).on_hover_text(event.process_path.as_str());
-                                }
-                                None => {
-                                    ui.label("-");
-                                }
-                            });
-                            row.col(|ui| {
-                                let remote = if event.remote_address.trim().is_empty() {
-                                    "-".to_string()
-                                } else {
-                                    format!("{}:{}", event.remote_address, event.remote_port)
-                                };
-                                ui.monospace(remote.as_str()).on_hover_text(remote.as_str());
-                            });
-                            row.col(|ui| {
-                                let domain = audit_domain_label(
-                                    event.domain.as_deref(),
-                                    event.domain_is_guess,
-                                    lang,
-                                );
-                                ui.label(domain.as_str()).on_hover_text(domain.as_str());
-                            });
-                        });
-                    });
+                        1 => {
+                            ui.label(audit_kind_label(&event.kind, lang));
+                        }
+                        2 => match display_file_name(&event.process_path) {
+                            Some(name) => {
+                                ui.label(name).on_hover_text(event.process_path.as_str());
+                            }
+                            None => {
+                                ui.label("-");
+                            }
+                        },
+                        3 => {
+                            let remote = if event.remote_address.trim().is_empty() {
+                                "-".to_string()
+                            } else {
+                                format!("{}:{}", event.remote_address, event.remote_port)
+                            };
+                            ui.monospace(remote.as_str()).on_hover_text(remote.as_str());
+                        }
+                        _ => {
+                            let domain = audit_domain_label(
+                                event.domain.as_deref(),
+                                event.domain_is_guess,
+                                lang,
+                            );
+                            ui.label(domain.as_str()).on_hover_text(domain.as_str());
+                        }
+                    },
+                    |_, _| {},
+                );
             }
         }
         if let Some(view) = &view {
@@ -6306,7 +5920,6 @@ impl WagApp {
             }
         });
         ui.horizontal(|ui| {
-            ui.label(lang.text(Text::Search));
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.dns_search_input)
                     .hint_text(lang.pick("搜索进程或域名", "Search process or domain"))
@@ -6358,65 +5971,64 @@ impl WagApp {
                 ));
             }
             Some(view) => {
-                let records = view.records.clone();
-                egui_extras::TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(egui_extras::Column::initial(150.0).clip(true))
-                    .column(egui_extras::Column::initial(160.0).clip(true))
-                    .column(egui_extras::Column::exact(64.0))
-                    .column(egui_extras::Column::remainder().clip(true))
-                    .column(egui_extras::Column::initial(110.0).clip(true))
-                    .header(24.0, |mut header| {
-                        for key in [
-                            lang.pick("本地时间", "Local time"),
-                            lang.pick("进程", "Process"),
-                            "PID",
-                            lang.pick("查询域名", "Query name"),
-                            lang.pick("状态", "Status"),
-                        ] {
-                            header.col(|ui| {
-                                ui.strong(key);
-                            });
+                let mut records = view.records.clone();
+                let labels = [
+                    lang.pick("本地时间", "Local time"),
+                    lang.pick("进程", "Process"),
+                    "PID",
+                    lang.pick("查询域名", "Query name"),
+                    lang.pick("状态", "Status"),
+                ];
+                let widths = [150.0, 160.0, 64.0, 240.0, 110.0];
+                render_plan_table(
+                    ui,
+                    lang,
+                    "dns_records_table",
+                    &labels,
+                    &widths,
+                    &mut records,
+                    |record, column| match column {
+                        0 => record.time_unix_ms.to_string(),
+                        1 => record.process_name.clone(),
+                        2 => record.pid.to_string(),
+                        3 => record.query_name.clone(),
+                        _ => record.status.clone(),
+                    },
+                    |ui, record, column| match column {
+                        0 => {
+                            ui.monospace(format_local_time(record.time_unix_ms));
                         }
-                    })
-                    .body(|body| {
-                        body.rows(22.0, records.len(), |mut row| {
-                            let record = &records[row.index()];
-                            row.col(|ui| {
-                                ui.monospace(format_local_time(record.time_unix_ms));
-                            });
-                            row.col(|ui| {
-                                let name = if record.process_name.trim().is_empty() {
-                                    format!("PID {}", record.pid)
-                                } else {
-                                    record.process_name.clone()
-                                };
-                                let hover = if record.process_path.trim().is_empty() {
-                                    name.clone()
-                                } else {
-                                    record.process_path.clone()
-                                };
-                                ui.label(name.as_str()).on_hover_text(hover.as_str());
-                            });
-                            row.col(|ui| {
-                                ui.monospace(record.pid.to_string());
-                            });
-                            row.col(|ui| {
-                                ui.label(record.query_name.as_str())
-                                    .on_hover_text(record.query_name.as_str());
-                            });
-                            row.col(|ui| {
-                                let status = if record.status.trim().is_empty() {
-                                    "-"
-                                } else {
-                                    record.status.as_str()
-                                };
-                                ui.label(status).on_hover_text(status);
-                            });
-                        });
-                    });
+                        1 => {
+                            let name = if record.process_name.trim().is_empty() {
+                                format!("PID {}", record.pid)
+                            } else {
+                                record.process_name.clone()
+                            };
+                            let hover = if record.process_path.trim().is_empty() {
+                                name.clone()
+                            } else {
+                                record.process_path.clone()
+                            };
+                            ui.label(name.as_str()).on_hover_text(hover.as_str());
+                        }
+                        2 => {
+                            ui.monospace(record.pid.to_string());
+                        }
+                        3 => {
+                            ui.label(record.query_name.as_str())
+                                .on_hover_text(record.query_name.as_str());
+                        }
+                        _ => {
+                            let status = if record.status.trim().is_empty() {
+                                "-"
+                            } else {
+                                record.status.as_str()
+                            };
+                            ui.label(status).on_hover_text(status);
+                        }
+                    },
+                    |_, _| {},
+                );
             }
         }
         if let Some(view) = &view {
@@ -6469,34 +6081,6 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.traffic_view.clone();
         let local_error = self.traffic_error.clone();
-        let mut manual_refresh = false;
-
-        ui.horizontal(|ui| {
-            if self.scheduler.is_in_flight(RefreshTask::Traffic) {
-                ui.label(lang.pick("刷新中…", "Refreshing…"));
-            } else if self.scheduler.auto_refresh() {
-                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
-            } else {
-                ui.label(lang.pick("自动刷新已关闭", "Auto refresh off"));
-            }
-            ui.separator();
-            if ui.button(lang.text(Text::Refresh)).clicked() {
-                manual_refresh = true;
-            }
-        });
-        ui.label(
-            egui::RichText::new(lang.pick(
-                "累计值跨服务重启保留；5 分钟曲线在服务重启或清空后重置；数据来自 Npcap（仅解析 TCP/UDP 头，不含载荷）。",
-                "Cumulative totals persist across service restarts; the 5-minute chart resets on service restart or clear; data comes from Npcap (TCP/UDP headers only, no payload).",
-            ))
-            .small()
-            .weak(),
-        );
-        if manual_refresh {
-            let now = self.now_ms();
-            self.request_manual_refresh(now);
-        }
-        ui.add_space(4.0);
 
         if let Some(view) = &view {
             let status = &view.status;
@@ -6559,12 +6143,6 @@ impl WagApp {
                 }
                 ui.separator();
                 ui.label(format!(
-                    "{} {}",
-                    lang.pick("统计起点", "Since"),
-                    format_local_time(status.started_unix_ms)
-                ));
-                ui.separator();
-                ui.label(format!(
                     "{} {}/s",
                     lang.pick("上传", "Upload"),
                     format_bytes(status.rate_out_bps)
@@ -6573,19 +6151,6 @@ impl WagApp {
                     "{} {}/s",
                     lang.pick("下载", "Download"),
                     format_bytes(status.rate_in_bps)
-                ));
-                ui.separator();
-                let pps_text = if status.sampled {
-                    format!("PPS ~{}", status.pps)
-                } else {
-                    format!("PPS {}", status.pps)
-                };
-                ui.label(pps_text);
-                ui.separator();
-                ui.label(format!(
-                    "{} {}",
-                    lang.pick("丢包", "Dropped"),
-                    status.dropped
                 ));
                 ui.separator();
                 let adapter_text = if status.failed_adapter_count > 0 {
@@ -6626,6 +6191,94 @@ impl WagApp {
                 if !hover.is_empty() {
                     adapter_resp.on_hover_text(hover);
                 }
+                let selected_device = status
+                    .device_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty());
+                let mut device_options: Vec<(String, String)> = view
+                    .devices
+                    .iter()
+                    .map(|device| (device.device.clone(), device.name.clone()))
+                    .collect();
+                for adapter in &view.adapters {
+                    if !device_options
+                        .iter()
+                        .any(|(device, _)| device.eq_ignore_ascii_case(adapter.device.as_str()))
+                    {
+                        device_options.push((adapter.device.clone(), adapter.name.clone()));
+                    }
+                }
+                let selected_text = if status.default_route_only {
+                    lang.pick("默认路由网卡", "Default route adapter")
+                        .to_string()
+                } else if let Some(name) = selected_device {
+                    device_options
+                        .iter()
+                        .find(|(device, description)| {
+                            device.eq_ignore_ascii_case(name)
+                                || description.eq_ignore_ascii_case(name)
+                        })
+                        .map(|(device, description)| {
+                            if description.trim().is_empty() {
+                                device.clone()
+                            } else {
+                                description.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| name.to_string())
+                } else {
+                    lang.pick("全部网卡", "All adapters").to_string()
+                };
+                let mut selection: Option<(String, bool)> = None;
+                egui::ComboBox::from_id_salt("traffic_adapter_select")
+                    .selected_text(selected_text)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                selected_device.is_none() && !status.default_route_only,
+                                lang.pick("全部网卡", "All adapters"),
+                            )
+                            .clicked()
+                        {
+                            selection = Some((String::new(), false));
+                        }
+                        if ui
+                            .selectable_label(
+                                status.default_route_only,
+                                lang.pick("默认路由网卡", "Default route adapter"),
+                            )
+                            .clicked()
+                        {
+                            selection = Some((String::new(), true));
+                        }
+                        for (device, description) in &device_options {
+                            let label = if description.trim().is_empty() {
+                                device.clone()
+                            } else {
+                                description.clone()
+                            };
+                            let selected = selected_device.is_some_and(|name| {
+                                device.eq_ignore_ascii_case(name)
+                                    || description.eq_ignore_ascii_case(name)
+                            });
+                            if ui.selectable_label(selected, label).clicked() {
+                                selection = Some((device.clone(), false));
+                            }
+                        }
+                    });
+                if let Some((device_name, default_route_only)) = selection {
+                    pending.push(PendingAction {
+                        command: CONFIGURE_TRAFFIC,
+                        params: json!({
+                            "deviceName": device_name,
+                            "defaultRouteOnly": default_route_only,
+                        }),
+                        label: lang
+                            .pick("切换流量采集网卡", "Change traffic capture adapter")
+                            .to_string(),
+                    });
+                }
             });
 
             if status.sampled {
@@ -6664,16 +6317,6 @@ impl WagApp {
         ui.add_space(4.0);
 
         ui.horizontal(|ui| {
-            ui.label(lang.text(Text::Search));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.traffic_search)
-                    .hint_text(lang.pick(
-                        "按程序名、路径或 PID 过滤",
-                        "Filter by program, path or PID",
-                    ))
-                    .desired_width(280.0),
-            );
-            ui.separator();
             if let Some(view) = &view {
                 let paused = view.status.paused;
                 let label = if paused {
@@ -6698,8 +6341,8 @@ impl WagApp {
                 ui.colored_label(
                     TRAFFIC_WARN_COLOR,
                     lang.pick(
-                        "确认清空全部流量统计（累计值清零并重置 5 分钟曲线）？",
-                        "Clear all traffic stats (totals reset and 5-minute chart cleared)?",
+                        "确认清空全部流量统计（累计值清零并重置趋势图）？",
+                        "Clear all traffic stats (totals reset and chart cleared)?",
                     ),
                 );
                 if ui.button(lang.pick("确认清空", "Confirm clear")).clicked() {
@@ -6736,227 +6379,283 @@ impl WagApp {
             return;
         };
 
-        ui.horizontal(|ui| {
-            ui.strong(lang.pick(
-                "最近 5 分钟（服务重启或清空后重置）",
-                "Last 5 minutes (resets on service restart or clear)",
-            ));
-            ui.separator();
-            ui.colored_label(TRAFFIC_IN_COLOR, lang.pick("下载", "Download"));
-            ui.colored_label(TRAFFIC_OUT_COLOR, lang.pick("上传", "Upload"));
-        });
         traffic_series_chart(ui, lang, &view.series);
+        traffic_chart_summary(ui, lang, &view.series, &view.status);
         ui.add_space(8.0);
 
-        ui.horizontal(|ui| {
-            ui.strong(lang.pick("程序流量", "Program traffic"));
-            ui.separator();
-            ui.label(format!(
-                "{} {}",
-                lang.pick("程序数", "Programs"),
-                view.programs.len()
-            ));
-        });
-        if view.programs.is_empty() {
-            ui.label(lang.pick(
-                "本次服务运行以来还没有统计到任何程序流量",
-                "No program traffic has been recorded since the service started",
-            ));
-        } else {
-            let search = self.traffic_search.trim().to_string();
-            let filtered = filtered_traffic_programs(&view.programs, &search);
-            if filtered.is_empty() {
-                ui.label(lang.pick(
-                    "没有匹配当前过滤条件的程序流量。",
-                    "No program traffic matches the current filter.",
-                ));
-            } else {
-                egui_extras::TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(egui_extras::Column::initial(150.0).clip(true))
-                    .column(egui_extras::Column::remainder().clip(true))
-                    .column(egui_extras::Column::initial(86.0).clip(true))
-                    .column(egui_extras::Column::initial(86.0).clip(true))
-                    .column(egui_extras::Column::initial(86.0).clip(true))
-                    .column(egui_extras::Column::initial(150.0).clip(true))
-                    .header(24.0, |mut header| {
-                        for key in [
-                            lang.text(Text::ColumnProcess),
-                            lang.text(Text::ColumnPath),
-                            lang.pick("上传", "Upload"),
-                            lang.pick("下载", "Download"),
-                            lang.pick("总计", "Total"),
-                            lang.pick("最后活动", "Last active"),
-                        ] {
-                            header.col(|ui| {
-                                ui.strong(key);
-                            });
-                        }
-                    })
-                    .body(|body| {
-                        body.rows(22.0, filtered.len(), |mut row| {
-                            let program = filtered[row.index()];
-                            row.col(|ui| {
-                                let name = if program.name.trim().is_empty() {
-                                    program.key.as_str()
-                                } else {
-                                    program.name.as_str()
-                                };
-                                let mut hover = name.to_string();
-                                if !program.pids.is_empty() {
-                                    let pids = program
-                                        .pids
-                                        .iter()
-                                        .map(u32::to_string)
-                                        .collect::<Vec<_>>()
-                                        .join(", ");
-                                    hover.push_str(&format!("\nPID: {pids}"));
+        let view_programs = view.programs.clone();
+        let view_adapters = view.adapters.clone();
+        let mut new_search = self.traffic_search.clone();
+        ui.columns(2, |columns| {
+            columns[0].vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(lang.pick("程序流量", "Program traffic"));
+                    ui.separator();
+                    ui.label(format!(
+                        "{} {}",
+                        lang.pick("程序数", "Programs"),
+                        view_programs.len()
+                    ));
+                });
+                ui.add(
+                    egui::TextEdit::singleline(&mut new_search)
+                        .hint_text(lang.pick(
+                            "按程序名、路径或 PID 过滤",
+                            "Filter by program, path or PID",
+                        ))
+                        .desired_width(ui.available_width()),
+                );
+                if view_programs.is_empty() {
+                    ui.label(lang.pick(
+                        "本次服务运行以来还没有统计到任何程序流量",
+                        "No program traffic has been recorded since the service started",
+                    ));
+                    return;
+                }
+                let search = new_search.trim().to_string();
+                let mut filtered = filtered_traffic_programs(&view_programs, &search);
+                if filtered.is_empty() {
+                    ui.label(lang.pick(
+                        "没有匹配当前过滤条件的程序流量。",
+                        "No program traffic matches the current filter.",
+                    ));
+                    return;
+                }
+                let labels = vec![
+                    lang.text(Text::ColumnProcess),
+                    lang.text(Text::ColumnPath),
+                    lang.pick("上传", "Upload"),
+                    lang.pick("下载", "Download"),
+                    lang.pick("总计", "Total"),
+                    lang.pick("最后活动", "Last active"),
+                ];
+                let defaults = vec![150.0, 220.0, 86.0, 86.0, 86.0, 150.0];
+                let mut plan = table_plan(ui, lang, "traffic_programs", &labels, &defaults);
+                table_sorted_rows(&mut filtered, &plan, |program, column| match column {
+                    0 => program.name.clone(),
+                    1 => program
+                        .path
+                        .as_deref()
+                        .map(str::to_string)
+                        .unwrap_or_default(),
+                    2 => format!("{:020}", program.bytes_out),
+                    3 => format!("{:020}", program.bytes_in),
+                    4 => format!("{:020}", program.bytes_in.saturating_add(program.bytes_out)),
+                    5 => format!("{:020}", program.last_seen_unix_ms.max(0)),
+                    _ => String::new(),
+                });
+                let visible = plan.visible.clone();
+                let mut pending_sort = None;
+                table_scroll_ui(ui, "traffic_programs", |ui| {
+                    let table = egui_extras::TableBuilder::new(ui)
+                        .id_salt("traffic_programs")
+                        .striped(true)
+                        .resizable(true)
+                        .auto_shrink([false, false])
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+                    let table = table_add_columns(table, &plan.widths);
+                    table
+                        .header(24.0, |header| {
+                            table_sortable_header(header, lang, &plan, &mut pending_sort);
+                        })
+                        .body(|body| {
+                            body.rows(22.0, filtered.len(), |mut row| {
+                                let program = filtered[row.index()];
+                                for column in &visible {
+                                    match column {
+                                        0 => row.col(|ui| {
+                                            let name = if program.name.trim().is_empty() {
+                                                program.key.as_str()
+                                            } else {
+                                                program.name.as_str()
+                                            };
+                                            let mut hover = name.to_string();
+                                            if !program.pids.is_empty() {
+                                                let pids = program
+                                                    .pids
+                                                    .iter()
+                                                    .map(u32::to_string)
+                                                    .collect::<Vec<_>>()
+                                                    .join(", ");
+                                                hover.push_str(&format!("\nPID: {pids}"));
+                                            }
+                                            if !program.key.trim().is_empty() {
+                                                hover.push_str(&format!("\n{}", program.key));
+                                            }
+                                            ui.label(name).on_hover_text(hover);
+                                        }),
+                                        1 => row.col(|ui| {
+                                            let path = program
+                                                .path
+                                                .as_deref()
+                                                .map(str::trim)
+                                                .filter(|path| !path.is_empty());
+                                            match path {
+                                                Some(path) if program.is_path_known => {
+                                                    ui.label(path).on_hover_text(path);
+                                                }
+                                                Some(path) => {
+                                                    ui.label(
+                                                        lang.pick("(无法获取)", "(unavailable)"),
+                                                    )
+                                                    .on_hover_text(path);
+                                                }
+                                                None => {
+                                                    ui.label(
+                                                        lang.pick("(无法获取)", "(unavailable)"),
+                                                    )
+                                                    .on_hover_text(program.key.as_str());
+                                                }
+                                            }
+                                        }),
+                                        2 => row.col(|ui| {
+                                            ui.monospace(format_bytes(program.bytes_out));
+                                        }),
+                                        3 => row.col(|ui| {
+                                            ui.monospace(format_bytes(program.bytes_in));
+                                        }),
+                                        4 => row.col(|ui| {
+                                            ui.monospace(format_bytes(
+                                                program.bytes_in.saturating_add(program.bytes_out),
+                                            ));
+                                        }),
+                                        5 => row.col(|ui| {
+                                            let last = if program.last_seen_unix_ms > 0 {
+                                                format_local_time(program.last_seen_unix_ms)
+                                            } else {
+                                                "-".to_string()
+                                            };
+                                            ui.monospace(last);
+                                        }),
+                                        _ => row.col(|_ui| {}),
+                                    };
                                 }
-                                if !program.key.trim().is_empty() {
-                                    hover.push_str(&format!("\n{}", program.key));
-                                }
-                                ui.label(name).on_hover_text(hover);
-                            });
-                            row.col(|ui| {
-                                let path = program
-                                    .path
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|path| !path.is_empty());
-                                match path {
-                                    Some(path) if program.is_path_known => {
-                                        ui.label(path).on_hover_text(path);
-                                    }
-                                    Some(path) => {
-                                        ui.label(lang.pick("(无法获取)", "(unavailable)"))
-                                            .on_hover_text(path);
-                                    }
-                                    None => {
-                                        ui.label(lang.pick("(无法获取)", "(unavailable)"))
-                                            .on_hover_text(program.key.as_str());
-                                    }
-                                }
-                            });
-                            row.col(|ui| {
-                                ui.monospace(format_bytes(program.bytes_out));
-                            });
-                            row.col(|ui| {
-                                ui.monospace(format_bytes(program.bytes_in));
-                            });
-                            row.col(|ui| {
-                                ui.monospace(format_bytes(
-                                    program.bytes_in.saturating_add(program.bytes_out),
-                                ));
-                            });
-                            row.col(|ui| {
-                                let last = if program.last_seen_unix_ms > 0 {
-                                    format_local_time(program.last_seen_unix_ms)
-                                } else {
-                                    "-".to_string()
-                                };
-                                ui.monospace(last);
                             });
                         });
-                    });
-            }
-        }
-        ui.add_space(8.0);
+                });
+                table_finish_sort(ui, &mut plan, pending_sort);
+            });
 
-        let adapters = view.adapters.clone();
-        let collapsing = egui::CollapsingHeader::new(lang.pick("网卡统计", "Adapters"))
-            .default_open(self.traffic_show_adapters)
-            .show(ui, |ui| {
-                if adapters.is_empty() {
+            columns[1].vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(lang.pick("网卡统计", "Adapter stats"));
+                    ui.separator();
+                    ui.label(format!(
+                        "{} {}",
+                        lang.pick("网卡", "Adapters"),
+                        view_adapters.len()
+                    ));
+                });
+                if view_adapters.is_empty() {
                     ui.label(lang.pick(
                         "暂无网卡统计（未采集或未找到 Npcap）。",
                         "No adapter stats yet (not collecting or Npcap not found).",
                     ));
-                } else {
-                    egui_extras::TableBuilder::new(ui)
+                    return;
+                }
+                let labels = vec![
+                    lang.pick("设备", "Device"),
+                    lang.pick("名称", "Name"),
+                    lang.pick("状态", "State"),
+                    lang.pick("上传", "Upload"),
+                    lang.pick("下载", "Download"),
+                    lang.pick("TCP 包", "TCP pkts"),
+                    lang.pick("UDP 包", "UDP pkts"),
+                    lang.pick("接收", "Received"),
+                    lang.pick("丢包", "Dropped"),
+                    lang.pick("错误", "Error"),
+                ];
+                let defaults = vec![
+                    110.0, 110.0, 64.0, 78.0, 78.0, 72.0, 72.0, 78.0, 68.0, 100.0,
+                ];
+                let mut plan = table_plan(ui, lang, "traffic_adapters", &labels, &defaults);
+                let mut adapters = view_adapters.clone();
+                table_sorted_rows(&mut adapters, &plan, |adapter, column| match column {
+                    0 => adapter.device.clone(),
+                    1 => adapter.name.clone(),
+                    2 => adapter.state.clone(),
+                    3 => format!("{:020}", adapter.bytes_out),
+                    4 => format!("{:020}", adapter.bytes_in),
+                    5 => format!("{:020}", adapter.tcp_packets),
+                    6 => format!("{:020}", adapter.udp_packets),
+                    7 => format!("{:020}", adapter.received),
+                    8 => format!("{:020}", adapter.dropped),
+                    9 => adapter.last_error.clone().unwrap_or_default(),
+                    _ => String::new(),
+                });
+                let visible = plan.visible.clone();
+                let mut pending_sort = None;
+                table_scroll_ui(ui, "traffic_adapters", |ui| {
+                    let table = egui_extras::TableBuilder::new(ui)
+                        .id_salt("traffic_adapters")
                         .striped(true)
                         .resizable(true)
-                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(egui_extras::Column::initial(110.0).clip(true))
-                        .column(egui_extras::Column::initial(110.0).clip(true))
-                        .column(egui_extras::Column::initial(64.0).clip(true))
-                        .column(egui_extras::Column::initial(78.0).clip(true))
-                        .column(egui_extras::Column::initial(78.0).clip(true))
-                        .column(egui_extras::Column::initial(72.0).clip(true))
-                        .column(egui_extras::Column::initial(72.0).clip(true))
-                        .column(egui_extras::Column::initial(78.0).clip(true))
-                        .column(egui_extras::Column::initial(68.0).clip(true))
-                        .column(egui_extras::Column::remainder().clip(true))
-                        .header(24.0, |mut header| {
-                            for key in [
-                                lang.pick("设备", "Device"),
-                                lang.pick("名称", "Name"),
-                                lang.pick("状态", "State"),
-                                lang.pick("上传", "Upload"),
-                                lang.pick("下载", "Download"),
-                                lang.pick("TCP 包", "TCP pkts"),
-                                lang.pick("UDP 包", "UDP pkts"),
-                                lang.pick("接收", "Received"),
-                                lang.pick("丢包", "Dropped"),
-                                lang.pick("错误", "Error"),
-                            ] {
-                                header.col(|ui| {
-                                    ui.strong(key);
-                                });
-                            }
+                        .auto_shrink([false, false])
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+                    let table = table_add_columns(table, &plan.widths);
+                    table
+                        .header(24.0, |header| {
+                            table_sortable_header(header, lang, &plan, &mut pending_sort);
                         })
                         .body(|body| {
                             body.rows(22.0, adapters.len(), |mut row| {
                                 let adapter = &adapters[row.index()];
-                                row.col(|ui| {
-                                    ui.label(&adapter.device).on_hover_text(&adapter.device);
-                                });
-                                row.col(|ui| {
-                                    ui.label(&adapter.name).on_hover_text(&adapter.name);
-                                });
-                                row.col(|ui| {
-                                    ui.label(&adapter.state).on_hover_text(&adapter.state);
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(format_bytes(adapter.bytes_out));
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(format_bytes(adapter.bytes_in));
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(adapter.tcp_packets.to_string());
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(adapter.udp_packets.to_string());
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(adapter.received.to_string());
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(adapter.dropped.to_string());
-                                });
-                                row.col(|ui| {
-                                    match adapter
-                                        .last_error
-                                        .as_deref()
-                                        .map(str::trim)
-                                        .filter(|err| !err.is_empty())
-                                    {
-                                        Some(err) => {
-                                            ui.colored_label(TRAFFIC_WARN_COLOR, err)
-                                                .on_hover_text(err);
-                                        }
-                                        None => {
-                                            ui.label("-");
-                                        }
-                                    }
-                                });
+                                for column in &visible {
+                                    match column {
+                                        0 => row.col(|ui| {
+                                            ui.label(&adapter.device)
+                                                .on_hover_text(&adapter.device);
+                                        }),
+                                        1 => row.col(|ui| {
+                                            ui.label(&adapter.name).on_hover_text(&adapter.name);
+                                        }),
+                                        2 => row.col(|ui| {
+                                            ui.label(&adapter.state).on_hover_text(&adapter.state);
+                                        }),
+                                        3 => row.col(|ui| {
+                                            ui.monospace(format_bytes(adapter.bytes_out));
+                                        }),
+                                        4 => row.col(|ui| {
+                                            ui.monospace(format_bytes(adapter.bytes_in));
+                                        }),
+                                        5 => row.col(|ui| {
+                                            ui.monospace(adapter.tcp_packets.to_string());
+                                        }),
+                                        6 => row.col(|ui| {
+                                            ui.monospace(adapter.udp_packets.to_string());
+                                        }),
+                                        7 => row.col(|ui| {
+                                            ui.monospace(adapter.received.to_string());
+                                        }),
+                                        8 => row.col(|ui| {
+                                            ui.monospace(adapter.dropped.to_string());
+                                        }),
+                                        9 => row.col(|ui| {
+                                            match adapter
+                                                .last_error
+                                                .as_deref()
+                                                .map(str::trim)
+                                                .filter(|err| !err.is_empty())
+                                            {
+                                                Some(err) => {
+                                                    ui.colored_label(TRAFFIC_WARN_COLOR, err)
+                                                        .on_hover_text(err);
+                                                }
+                                                None => {
+                                                    ui.label("-");
+                                                }
+                                            }
+                                        }),
+                                        _ => row.col(|_ui| {}),
+                                    };
+                                }
                             });
                         });
-                }
+                });
+                table_finish_sort(ui, &mut plan, pending_sort);
             });
-        self.traffic_show_adapters = collapsing.openness > 0.0;
+        });
+        self.traffic_search = new_search;
         self.flush_actions(pending);
     }
 
@@ -6965,22 +6664,6 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.ids_view.clone();
         let local_error = self.ids_error.clone();
-        let mut manual_refresh = false;
-
-        ui.horizontal_wrapped(|ui| {
-            if self.scheduler.is_in_flight(RefreshTask::Ids) {
-                ui.label(lang.pick("刷新中…", "Refreshing…"));
-            } else {
-                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
-            }
-            if ui.button(lang.text(Text::Refresh)).clicked() {
-                manual_refresh = true;
-            }
-        });
-        if manual_refresh {
-            let now = self.now_ms();
-            self.request_manual_refresh(now);
-        }
         if let Some(err) = &local_error {
             ui.colored_label(
                 TRAFFIC_WARN_COLOR,
@@ -7208,7 +6891,6 @@ impl WagApp {
         ui.horizontal_wrapped(|ui| {
             ui.strong(lang.pick("IDS 告警", "IDS alerts"));
             ui.separator();
-            ui.label(lang.text(Text::Search));
             ui.add(
                 egui::TextEdit::singleline(&mut self.ids_search)
                     .hint_text(lang.pick(
@@ -7297,7 +6979,7 @@ impl WagApp {
             if alerts.is_empty() {
                 ui.label(lang.pick("暂无 IDS 告警。", "No IDS alerts yet."));
             } else {
-                let filtered: Vec<IdsAlertDto> =
+                let mut filtered: Vec<IdsAlertDto> =
                     filtered_ids_alerts(&alerts, &self.ids_search, self.ids_only_unread)
                         .into_iter()
                         .cloned()
@@ -7313,141 +6995,138 @@ impl WagApp {
                     let mut clicked_alert: Option<String> = None;
                     let ip_ownership_enabled = self.ip_ownership_enabled;
                     let ip_ownership = &self.ip_ownership;
-                    egui_extras::TableBuilder::new(ui)
-                        .striped(true)
-                        .resizable(true)
-                        .sense(egui::Sense::click())
-                        .auto_shrink([false, false])
-                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(egui_extras::Column::initial(140.0).clip(true))
-                        .column(egui_extras::Column::exact(58.0))
-                        .column(egui_extras::Column::initial(120.0).clip(true))
-                        .column(egui_extras::Column::initial(120.0).clip(true))
-                        .column(egui_extras::Column::exact(54.0))
-                        .column(egui_extras::Column::initial(120.0).clip(true))
-                        .column(egui_extras::Column::remainder().clip(true).resizable(false))
-                        .column(egui_extras::Column::exact(64.0))
-                        .column(egui_extras::Column::initial(130.0).clip(true))
-                        .column(egui_extras::Column::exact(110.0))
-                        .header(24.0, |mut header| {
-                            for key in [
-                                lang.pick("时间", "Time"),
-                                lang.pick("级别", "Severity"),
-                                lang.pick("规则", "Rule"),
-                                lang.pick("进程", "Process"),
-                                "PID",
-                                lang.pick("目标", "Target"),
-                                lang.pick("证据", "Evidence"),
-                                lang.pick("状态", "Status"),
-                                lang.pick("远端", "Remote"),
-                                lang.pick("操作", "Actions"),
-                            ] {
-                                header.col(|ui| {
-                                    ui.strong(key);
+                    let labels = [
+                        lang.pick("时间", "Time"),
+                        lang.pick("级别", "Severity"),
+                        lang.pick("规则", "Rule"),
+                        lang.pick("进程", "Process"),
+                        "PID",
+                        lang.pick("目标", "Target"),
+                        lang.pick("证据", "Evidence"),
+                        lang.pick("状态", "Status"),
+                        lang.pick("远端", "Remote"),
+                        lang.pick("操作", "Actions"),
+                    ];
+                    let widths = [
+                        140.0, 58.0, 120.0, 120.0, 54.0, 120.0, 160.0, 64.0, 130.0, 110.0,
+                    ];
+                    render_plan_table_selected(
+                        ui,
+                        lang,
+                        "ids_alerts_table",
+                        &labels,
+                        &widths,
+                        &mut filtered,
+                        |alert, column| match column {
+                            0 => alert.time_unix_ms.to_string(),
+                            1 => alert.severity.clone(),
+                            2 => alert.rule_name.clone(),
+                            3 => alert.process_name.clone(),
+                            4 => alert.pid.to_string(),
+                            5 => alert.target.clone(),
+                            6 => alert.evidence.clone(),
+                            7 => alert.status.clone(),
+                            8 => alert.remote_address.clone().unwrap_or_default(),
+                            _ => String::new(),
+                        },
+                        |ui, alert, column| match column {
+                            0 => {
+                                ui.monospace(format_local_time(alert.time_unix_ms));
+                            }
+                            1 => {
+                                ui.colored_label(severity_color(&alert.severity), &alert.severity);
+                            }
+                            2 => {
+                                let rule = if alert.rule_name.trim().is_empty() {
+                                    alert.rule_id.as_str()
+                                } else {
+                                    alert.rule_name.as_str()
+                                };
+                                ui.label(rule).on_hover_text(format!(
+                                    "{} / {}",
+                                    alert.rule_id, alert.rule_name
+                                ));
+                            }
+                            3 => {
+                                let name = if alert.process_name.trim().is_empty() {
+                                    format!("PID {}", alert.pid)
+                                } else {
+                                    alert.process_name.clone()
+                                };
+                                let hover =
+                                    alert.process_path.clone().unwrap_or_else(|| name.clone());
+                                ui.label(name).on_hover_text(hover);
+                            }
+                            4 => {
+                                ui.monospace(alert.pid.to_string());
+                            }
+                            5 => {
+                                ui.label(&alert.target).on_hover_text(&alert.target);
+                            }
+                            6 => {
+                                ui.label(&alert.evidence).on_hover_text(&alert.evidence);
+                            }
+                            7 => {
+                                ui.label(ids_alert_status_label(&alert.status, lang));
+                            }
+                            8 => {
+                                let remote = format_remote(
+                                    alert.remote_address.as_deref(),
+                                    alert.remote_port,
+                                );
+                                let response = ui.monospace(&remote);
+                                let mut tip = remote.clone();
+                                if let Some(extra) =
+                                    alert.remote_address.as_deref().and_then(|ip| {
+                                        ownership_tooltip(
+                                            lang,
+                                            ip_ownership_enabled,
+                                            ip_ownership,
+                                            ip,
+                                        )
+                                    })
+                                {
+                                    tip = format!("{remote}\n{extra}");
+                                }
+                                response.on_hover_text(tip);
+                            }
+                            _ => {
+                                ui.horizontal(|ui| {
+                                    if ui.small_button(lang.pick("已读", "Ack")).clicked() {
+                                        pending.push(PendingAction {
+                                            command: ALERT_IDS_ACK,
+                                            params: json!({"idsAlertId": alert.id}),
+                                            label: format!(
+                                                "{} {}",
+                                                lang.pick("标记 IDS 告警已读", "Ack IDS alert"),
+                                                alert.id
+                                            ),
+                                        });
+                                    }
+                                    if ui.small_button(lang.pick("封禁", "Block")).clicked() {
+                                        pending.push(PendingAction {
+                                            command: BLOCK_IDS_ALERT,
+                                            params: json!({
+                                                "idsAlertId": alert.id,
+                                                "idsBlockMinutes": minutes,
+                                            }),
+                                            label: format!(
+                                                "{} {}",
+                                                lang.pick("封禁 IDS 告警", "Block IDS alert"),
+                                                alert.id
+                                            ),
+                                        });
+                                    }
                                 });
                             }
-                        })
-                        .body(|body| {
-                            body.rows(22.0, filtered.len(), |mut row| {
-                                let alert = &filtered[row.index()];
-                                row.set_selected(selected.as_deref() == Some(alert.id.as_str()));
-                                row.col(|ui| {
-                                    ui.monospace(format_local_time(alert.time_unix_ms));
-                                });
-                                row.col(|ui| {
-                                    ui.colored_label(
-                                        severity_color(&alert.severity),
-                                        &alert.severity,
-                                    );
-                                });
-                                row.col(|ui| {
-                                    let rule = if alert.rule_name.trim().is_empty() {
-                                        alert.rule_id.as_str()
-                                    } else {
-                                        alert.rule_name.as_str()
-                                    };
-                                    ui.label(rule).on_hover_text(format!(
-                                        "{} / {}",
-                                        alert.rule_id, alert.rule_name
-                                    ));
-                                });
-                                row.col(|ui| {
-                                    let name = if alert.process_name.trim().is_empty() {
-                                        format!("PID {}", alert.pid)
-                                    } else {
-                                        alert.process_name.clone()
-                                    };
-                                    let hover =
-                                        alert.process_path.clone().unwrap_or_else(|| name.clone());
-                                    ui.label(name).on_hover_text(hover);
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(alert.pid.to_string());
-                                });
-                                row.col(|ui| {
-                                    ui.label(&alert.target).on_hover_text(&alert.target);
-                                });
-                                row.col(|ui| {
-                                    ui.label(&alert.evidence).on_hover_text(&alert.evidence);
-                                });
-                                row.col(|ui| {
-                                    ui.label(ids_alert_status_label(&alert.status, lang));
-                                });
-                                row.col(|ui| {
-                                    let remote = format_remote(
-                                        alert.remote_address.as_deref(),
-                                        alert.remote_port,
-                                    );
-                                    let response = ui.monospace(&remote);
-                                    let mut tip = remote.clone();
-                                    if let Some(extra) =
-                                        alert.remote_address.as_deref().and_then(|ip| {
-                                            ownership_tooltip(
-                                                lang,
-                                                ip_ownership_enabled,
-                                                ip_ownership,
-                                                ip,
-                                            )
-                                        })
-                                    {
-                                        tip = format!("{remote}\n{extra}");
-                                    }
-                                    response.on_hover_text(tip);
-                                });
-                                row.col(|ui| {
-                                    ui.horizontal(|ui| {
-                                        if ui.small_button(lang.pick("已读", "Ack")).clicked() {
-                                            pending.push(PendingAction {
-                                                command: ALERT_IDS_ACK,
-                                                params: json!({"idsAlertId": alert.id}),
-                                                label: format!(
-                                                    "{} {}",
-                                                    lang.pick("标记 IDS 告警已读", "Ack IDS alert"),
-                                                    alert.id
-                                                ),
-                                            });
-                                        }
-                                        if ui.small_button(lang.pick("封禁", "Block")).clicked() {
-                                            pending.push(PendingAction {
-                                                command: BLOCK_IDS_ALERT,
-                                                params: json!({
-                                                    "idsAlertId": alert.id,
-                                                    "idsBlockMinutes": minutes,
-                                                }),
-                                                label: format!(
-                                                    "{} {}",
-                                                    lang.pick("封禁 IDS 告警", "Block IDS alert"),
-                                                    alert.id
-                                                ),
-                                            });
-                                        }
-                                    });
-                                });
-                                if row.response().clicked() {
-                                    clicked_alert = Some(alert.id.clone());
-                                }
-                            });
-                        });
+                        },
+                        |alert, response| {
+                            if response.clicked() {
+                                clicked_alert = Some(alert.id.clone());
+                            }
+                        },
+                        |alert| selected.as_deref() == Some(alert.id.as_str()),
+                    );
                     if let Some(id) = clicked_alert {
                         self.ids_selected_alert = Some(id);
                     }
@@ -7461,88 +7140,86 @@ impl WagApp {
             if view.suppressions.is_empty() {
                 ui.label(lang.pick("暂无抑制规则。", "No suppressions yet."));
             } else {
-                let suppressions = view.suppressions.clone();
-                egui_extras::TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .auto_shrink([false, false])
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(egui_extras::Column::initial(120.0).clip(true))
-                    .column(egui_extras::Column::initial(110.0).clip(true))
-                    .column(egui_extras::Column::initial(180.0).clip(true))
-                    .column(egui_extras::Column::initial(130.0).clip(true))
-                    .column(egui_extras::Column::remainder().clip(true).resizable(false))
-                    .column(egui_extras::Column::exact(70.0))
-                    .header(24.0, |mut header| {
-                        for key in [
-                            "ID",
-                            lang.pick("规则", "Rule"),
-                            lang.pick("进程", "Process"),
-                            lang.pick("目标", "Target"),
-                            lang.pick("到期", "Expires"),
-                            lang.pick("操作", "Actions"),
-                        ] {
-                            header.col(|ui| {
-                                ui.strong(key);
-                            });
+                let mut suppressions = view.suppressions.clone();
+                let labels = [
+                    "ID",
+                    lang.pick("规则", "Rule"),
+                    lang.pick("进程", "Process"),
+                    lang.pick("目标", "Target"),
+                    lang.pick("到期", "Expires"),
+                    lang.pick("操作", "Actions"),
+                ];
+                let widths = [120.0, 110.0, 180.0, 130.0, 160.0, 70.0];
+                render_plan_table(
+                    ui,
+                    lang,
+                    "ids_suppressions_table",
+                    &labels,
+                    &widths,
+                    &mut suppressions,
+                    |suppression, column| match column {
+                        0 => suppression.id.clone(),
+                        1 => suppression.rule_id.clone(),
+                        2 => suppression.process_path.clone().unwrap_or_default(),
+                        3 => suppression.target.clone().unwrap_or_default(),
+                        4 => suppression
+                            .until_unix_ms
+                            .map(|ts| ts.to_string())
+                            .unwrap_or_default(),
+                        _ => String::new(),
+                    },
+                    |ui, suppression, column| match column {
+                        0 => {
+                            ui.monospace(&suppression.id).on_hover_text(&suppression.id);
                         }
-                    })
-                    .body(|body| {
-                        body.rows(22.0, suppressions.len(), |mut row| {
-                            let suppression = &suppressions[row.index()];
-                            row.col(|ui| {
-                                ui.monospace(&suppression.id).on_hover_text(&suppression.id);
-                            });
-                            row.col(|ui| {
-                                ui.label(&suppression.rule_id);
-                            });
-                            row.col(|ui| {
-                                let process = suppression
-                                    .process_path
-                                    .clone()
-                                    .or_else(|| suppression.process_name.clone())
-                                    .unwrap_or_default();
-                                let text = if process.is_empty() {
-                                    "-"
-                                } else {
-                                    process.as_str()
+                        1 => {
+                            ui.label(&suppression.rule_id);
+                        }
+                        2 => {
+                            let process = suppression
+                                .process_path
+                                .clone()
+                                .or_else(|| suppression.process_name.clone())
+                                .unwrap_or_default();
+                            let text = if process.is_empty() {
+                                "-"
+                            } else {
+                                process.as_str()
+                            };
+                            ui.label(text).on_hover_text(text);
+                        }
+                        3 => {
+                            let target = suppression.target.as_deref().unwrap_or("-");
+                            ui.label(target).on_hover_text(target);
+                        }
+                        4 => {
+                            let text = suppression
+                                .until_unix_ms
+                                .map(format_local_time)
+                                .unwrap_or_else(|| lang.pick("永久", "Permanent").to_string());
+                            ui.monospace(text);
+                        }
+                        _ => {
+                            if ui.small_button(lang.pick("删除", "Delete")).clicked() {
+                                let request = IdsCommandRequest {
+                                    ids_remove_suppression: true,
+                                    ids_remove_suppression_ids: Some(vec![suppression.id.clone()]),
+                                    ..Default::default()
                                 };
-                                ui.label(text).on_hover_text(text);
-                            });
-                            row.col(|ui| {
-                                let target = suppression.target.as_deref().unwrap_or("-");
-                                ui.label(target).on_hover_text(target);
-                            });
-                            row.col(|ui| {
-                                let text = suppression
-                                    .until_unix_ms
-                                    .map(format_local_time)
-                                    .unwrap_or_else(|| lang.pick("永久", "Permanent").to_string());
-                                ui.monospace(text);
-                            });
-                            row.col(|ui| {
-                                if ui.small_button(lang.pick("删除", "Delete")).clicked() {
-                                    let request = IdsCommandRequest {
-                                        ids_remove_suppression: true,
-                                        ids_remove_suppression_ids: Some(vec![suppression
-                                            .id
-                                            .clone()]),
-                                        ..Default::default()
-                                    };
-                                    pending.push(PendingAction {
-                                        command: ALERT_IDS_SUPPRESS,
-                                        params: serde_json::to_value(request)
-                                            .unwrap_or(Value::Null),
-                                        label: format!(
-                                            "{} {}",
-                                            lang.pick("删除抑制规则", "Remove suppression"),
-                                            suppression.id
-                                        ),
-                                    });
-                                }
-                            });
-                        });
-                    });
+                                pending.push(PendingAction {
+                                    command: ALERT_IDS_SUPPRESS,
+                                    params: serde_json::to_value(request).unwrap_or(Value::Null),
+                                    label: format!(
+                                        "{} {}",
+                                        lang.pick("删除抑制规则", "Remove suppression"),
+                                        suppression.id
+                                    ),
+                                });
+                            }
+                        }
+                    },
+                    |_, _| {},
+                );
             }
         }
         ui.add_space(4.0);
@@ -7638,22 +7315,6 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.network_view.clone();
         let local_error = self.network_error.clone();
-        let mut manual_refresh = false;
-
-        ui.horizontal_wrapped(|ui| {
-            if self.scheduler.is_in_flight(RefreshTask::NetworkDetection) {
-                ui.label(lang.pick("刷新中…", "Refreshing…"));
-            } else {
-                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
-            }
-            if ui.button(lang.text(Text::Refresh)).clicked() {
-                manual_refresh = true;
-            }
-        });
-        if manual_refresh {
-            let now = self.now_ms();
-            self.request_manual_refresh(now);
-        }
         if let Some(err) = &local_error {
             ui.colored_label(
                 TRAFFIC_WARN_COLOR,
@@ -7846,7 +7507,6 @@ impl WagApp {
 
         ui.strong(lang.pick("网络检测告警", "Network detection alerts"));
         ui.horizontal_wrapped(|ui| {
-            ui.label(lang.text(Text::Search));
             ui.add(
                 egui::TextEdit::singleline(&mut self.network_search)
                     .hint_text(lang.pick(
@@ -8033,7 +7693,7 @@ impl WagApp {
             if alerts.is_empty() {
                 ui.label(lang.pick("暂无网络检测告警。", "No network detection alerts yet."));
             } else {
-                let filtered: Vec<NetworkAlertDto> = filtered_network_alerts(
+                let mut filtered: Vec<NetworkAlertDto> = filtered_network_alerts(
                     &alerts,
                     &self.network_search,
                     self.network_confidence_filter,
@@ -8052,123 +7712,118 @@ impl WagApp {
                     let mut clicked_alert: Option<String> = None;
                     let ip_ownership_enabled = self.ip_ownership_enabled;
                     let ip_ownership = &self.ip_ownership;
-                    egui_extras::TableBuilder::new(ui)
-                        .striped(true)
-                        .resizable(true)
-                        .sense(egui::Sense::click())
-                        .auto_shrink([false, false])
-                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(egui_extras::Column::initial(112.0).clip(true))
-                        .column(egui_extras::Column::exact(46.0))
-                        .column(egui_extras::Column::initial(70.0).clip(true))
-                        .column(egui_extras::Column::exact(46.0))
-                        .column(egui_extras::Column::initial(100.0).clip(true))
-                        .column(egui_extras::Column::exact(44.0))
-                        .column(egui_extras::Column::initial(86.0).clip(true))
-                        .column(egui_extras::Column::initial(86.0).clip(true))
-                        .column(egui_extras::Column::initial(86.0).clip(true))
-                        .column(egui_extras::Column::remainder().clip(true).resizable(false))
-                        .column(egui_extras::Column::exact(48.0))
-                        .column(egui_extras::Column::exact(48.0))
-                        .header(24.0, |mut header| {
-                            for key in [
-                                lang.pick("时间", "Time"),
-                                lang.pick("级别", "Severity"),
-                                lang.pick("分类", "Category"),
-                                lang.pick("置信度", "Confidence"),
-                                lang.pick("规则", "Signature"),
-                                lang.pick("协议", "Protocol"),
-                                lang.pick("本机", "Local"),
-                                lang.pick("远端", "Remote"),
-                                lang.pick("进程", "Process"),
-                                lang.pick("证据", "Evidence"),
-                                lang.pick("状态", "Status"),
-                                lang.pick("拦截", "Block"),
-                            ] {
-                                header.col(|ui| {
-                                    ui.strong(key);
-                                });
+                    let labels = [
+                        lang.pick("时间", "Time"),
+                        lang.pick("级别", "Severity"),
+                        lang.pick("分类", "Category"),
+                        lang.pick("置信度", "Confidence"),
+                        lang.pick("规则", "Signature"),
+                        lang.pick("协议", "Protocol"),
+                        lang.pick("本机", "Local"),
+                        lang.pick("远端", "Remote"),
+                        lang.pick("进程", "Process"),
+                        lang.pick("证据", "Evidence"),
+                        lang.pick("状态", "Status"),
+                        lang.pick("拦截", "Block"),
+                    ];
+                    let widths = [
+                        112.0, 46.0, 70.0, 46.0, 100.0, 44.0, 86.0, 86.0, 86.0, 160.0, 48.0, 48.0,
+                    ];
+                    render_plan_table_selected(
+                        ui,
+                        lang,
+                        "network_alerts_table",
+                        &labels,
+                        &widths,
+                        &mut filtered,
+                        |alert, column| match column {
+                            0 => alert.time_unix_ms.to_string(),
+                            1 => alert.severity.clone(),
+                            2 => network_alert_category(alert).to_string(),
+                            3 => alert.confidence.to_string(),
+                            4 => alert.signature.clone(),
+                            5 => alert.protocol.clone(),
+                            6 => format_remote(Some(&alert.local_address), alert.local_port),
+                            7 => format_remote(Some(&alert.remote_address), alert.remote_port),
+                            8 => alert.process_name.clone(),
+                            9 => alert.evidence.clone(),
+                            10 => alert.status.clone(),
+                            _ => alert.block_state.clone(),
+                        },
+                        |ui, alert, column| match column {
+                            0 => {
+                                ui.monospace(format_local_time(alert.time_unix_ms));
                             }
-                        })
-                        .body(|body| {
-                            body.rows(22.0, filtered.len(), |mut row| {
-                                let alert = &filtered[row.index()];
-                                row.set_selected(selected.as_deref() == Some(alert.id.as_str()));
-                                row.col(|ui| {
-                                    ui.monospace(format_local_time(alert.time_unix_ms));
-                                });
-                                row.col(|ui| {
-                                    ui.colored_label(
-                                        severity_color(&alert.severity),
-                                        &alert.severity,
-                                    );
-                                });
-                                row.col(|ui| {
-                                    let category = network_alert_category(alert);
-                                    let text = if category.is_empty() {
-                                        lang.pick("未分类", "Uncategorized")
-                                    } else {
-                                        category
-                                    };
-                                    ui.label(text);
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(alert.confidence.to_string());
-                                });
-                                row.col(|ui| {
-                                    ui.label(&alert.signature).on_hover_text(format!(
-                                        "{} / {}",
-                                        alert.signature, alert.signature_id
-                                    ));
-                                });
-                                row.col(|ui| {
-                                    ui.label(&alert.protocol).on_hover_text(&alert.app_proto);
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(format_remote(
-                                        Some(&alert.local_address),
-                                        alert.local_port,
-                                    ));
-                                });
-                                row.col(|ui| {
-                                    let remote = format_remote(
-                                        Some(&alert.remote_address),
-                                        alert.remote_port,
-                                    );
-                                    let response = ui.monospace(&remote);
-                                    if let Some(tip) = ownership_tooltip(
-                                        lang,
-                                        ip_ownership_enabled,
-                                        ip_ownership,
-                                        &alert.remote_address,
-                                    ) {
-                                        response.on_hover_text(tip);
-                                    }
-                                });
-                                row.col(|ui| {
-                                    let name = if alert.process_name.trim().is_empty() {
-                                        format!("PID {}", alert.pid)
-                                    } else {
-                                        alert.process_name.clone()
-                                    };
-                                    let hover =
-                                        alert.process_path.clone().unwrap_or_else(|| name.clone());
-                                    ui.label(name).on_hover_text(hover);
-                                });
-                                row.col(|ui| {
-                                    ui.label(&alert.evidence).on_hover_text(&alert.evidence);
-                                });
-                                row.col(|ui| {
-                                    ui.label(&alert.status);
-                                });
-                                row.col(|ui| {
-                                    ui.label(&alert.block_state);
-                                });
-                                if row.response().clicked() {
-                                    clicked_alert = Some(alert.id.clone());
+                            1 => {
+                                ui.colored_label(severity_color(&alert.severity), &alert.severity);
+                            }
+                            2 => {
+                                let category = network_alert_category(alert);
+                                let text = if category.is_empty() {
+                                    lang.pick("未分类", "Uncategorized")
+                                } else {
+                                    category
+                                };
+                                ui.label(text);
+                            }
+                            3 => {
+                                ui.monospace(alert.confidence.to_string());
+                            }
+                            4 => {
+                                ui.label(&alert.signature).on_hover_text(format!(
+                                    "{} / {}",
+                                    alert.signature, alert.signature_id
+                                ));
+                            }
+                            5 => {
+                                ui.label(&alert.protocol).on_hover_text(&alert.app_proto);
+                            }
+                            6 => {
+                                ui.monospace(format_remote(
+                                    Some(&alert.local_address),
+                                    alert.local_port,
+                                ));
+                            }
+                            7 => {
+                                let remote =
+                                    format_remote(Some(&alert.remote_address), alert.remote_port);
+                                let response = ui.monospace(&remote);
+                                if let Some(tip) = ownership_tooltip(
+                                    lang,
+                                    ip_ownership_enabled,
+                                    ip_ownership,
+                                    &alert.remote_address,
+                                ) {
+                                    response.on_hover_text(tip);
                                 }
-                            });
-                        });
+                            }
+                            8 => {
+                                let name = if alert.process_name.trim().is_empty() {
+                                    format!("PID {}", alert.pid)
+                                } else {
+                                    alert.process_name.clone()
+                                };
+                                let hover =
+                                    alert.process_path.clone().unwrap_or_else(|| name.clone());
+                                ui.label(name).on_hover_text(hover);
+                            }
+                            9 => {
+                                ui.label(&alert.evidence).on_hover_text(&alert.evidence);
+                            }
+                            10 => {
+                                ui.label(&alert.status);
+                            }
+                            _ => {
+                                ui.label(&alert.block_state);
+                            }
+                        },
+                        |alert, response| {
+                            if response.clicked() {
+                                clicked_alert = Some(alert.id.clone());
+                            }
+                        },
+                        |alert| selected.as_deref() == Some(alert.id.as_str()),
+                    );
                     if let Some(id) = clicked_alert {
                         if let Some(alert) = alerts.iter().find(|alert| alert.id == id) {
                             self.network_selected_alert = Some(id);
@@ -8204,77 +7859,75 @@ impl WagApp {
             if view.blocks.is_empty() {
                 ui.label(lang.pick("当前没有网络封禁。", "No network blocks."));
             } else {
-                let blocks = view.blocks.clone();
-                egui_extras::TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .auto_shrink([false, false])
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(egui_extras::Column::initial(110.0).clip(true))
-                    .column(egui_extras::Column::exact(74.0))
-                    .column(egui_extras::Column::initial(150.0).clip(true))
-                    .column(egui_extras::Column::initial(130.0).clip(true))
-                    .column(egui_extras::Column::initial(110.0).clip(true))
-                    .column(egui_extras::Column::initial(140.0).clip(true))
-                    .column(egui_extras::Column::initial(140.0).clip(true))
-                    .column(egui_extras::Column::remainder().clip(true).resizable(false))
-                    .header(24.0, |mut header| {
-                        for key in [
-                            "ID",
-                            lang.pick("类型", "Kind"),
-                            lang.pick("目标", "Target"),
-                            lang.pick("规则", "Rule"),
-                            lang.pick("告警", "Alert"),
-                            lang.pick("创建", "Created"),
-                            lang.pick("到期", "Expires"),
-                            lang.pick("操作", "Actions"),
-                        ] {
-                            header.col(|ui| {
-                                ui.strong(key);
-                            });
+                let mut blocks = view.blocks.clone();
+                let labels = [
+                    "ID",
+                    lang.pick("类型", "Kind"),
+                    lang.pick("目标", "Target"),
+                    lang.pick("规则", "Rule"),
+                    lang.pick("告警", "Alert"),
+                    lang.pick("创建", "Created"),
+                    lang.pick("到期", "Expires"),
+                    lang.pick("操作", "Actions"),
+                ];
+                let widths = [110.0, 74.0, 150.0, 130.0, 110.0, 140.0, 140.0, 160.0];
+                render_plan_table(
+                    ui,
+                    lang,
+                    "network_blocks_table",
+                    &labels,
+                    &widths,
+                    &mut blocks,
+                    |block, column| match column {
+                        0 => block.id.clone(),
+                        1 => block.kind.clone(),
+                        2 => block.target.clone(),
+                        3 => block.rule_name.clone().unwrap_or_default(),
+                        4 => block.alert_id.clone().unwrap_or_default(),
+                        5 => block.created_unix_ms.to_string(),
+                        6 => block.expires_unix_ms.to_string(),
+                        _ => String::new(),
+                    },
+                    |ui, block, column| match column {
+                        0 => {
+                            ui.monospace(&block.id).on_hover_text(&block.id);
                         }
-                    })
-                    .body(|body| {
-                        body.rows(22.0, blocks.len(), |mut row| {
-                            let block = &blocks[row.index()];
-                            row.col(|ui| {
-                                ui.monospace(&block.id).on_hover_text(&block.id);
-                            });
-                            row.col(|ui| {
-                                ui.label(&block.kind).on_hover_text(&block.kind);
-                            });
-                            row.col(|ui| {
-                                ui.label(&block.target).on_hover_text(&block.target);
-                            });
-                            row.col(|ui| {
-                                let text = block.rule_name.as_deref().unwrap_or("-");
-                                ui.label(text).on_hover_text(text);
-                            });
-                            row.col(|ui| {
-                                let text = block.alert_id.as_deref().unwrap_or("-");
-                                ui.monospace(text).on_hover_text(text);
-                            });
-                            row.col(|ui| {
-                                ui.monospace(format_local_time(block.created_unix_ms));
-                            });
-                            row.col(|ui| {
-                                ui.monospace(format_local_time(block.expires_unix_ms));
-                            });
-                            row.col(|ui| {
-                                if ui.small_button(lang.pick("解除", "Release")).clicked() {
-                                    pending.push(PendingAction {
-                                        command: RELEASE_NETWORK_BLOCK,
-                                        params: json!({"networkBlockId": block.id}),
-                                        label: format!(
-                                            "{} {}",
-                                            lang.pick("解除网络封禁", "Release network block"),
-                                            block.id
-                                        ),
-                                    });
-                                }
-                            });
-                        });
-                    });
+                        1 => {
+                            ui.label(&block.kind).on_hover_text(&block.kind);
+                        }
+                        2 => {
+                            ui.label(&block.target).on_hover_text(&block.target);
+                        }
+                        3 => {
+                            let text = block.rule_name.as_deref().unwrap_or("-");
+                            ui.label(text).on_hover_text(text);
+                        }
+                        4 => {
+                            let text = block.alert_id.as_deref().unwrap_or("-");
+                            ui.monospace(text).on_hover_text(text);
+                        }
+                        5 => {
+                            ui.monospace(format_local_time(block.created_unix_ms));
+                        }
+                        6 => {
+                            ui.monospace(format_local_time(block.expires_unix_ms));
+                        }
+                        _ => {
+                            if ui.small_button(lang.pick("解除", "Release")).clicked() {
+                                pending.push(PendingAction {
+                                    command: RELEASE_NETWORK_BLOCK,
+                                    params: json!({"networkBlockId": block.id}),
+                                    label: format!(
+                                        "{} {}",
+                                        lang.pick("解除网络封禁", "Release network block"),
+                                        block.id
+                                    ),
+                                });
+                            }
+                        }
+                    },
+                    |_, _| {},
+                );
             }
         }
         self.flush_actions(pending);
@@ -8285,22 +7938,6 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.incidents_view.clone();
         let local_error = self.incidents_error.clone();
-        let mut manual_refresh = false;
-
-        ui.horizontal_wrapped(|ui| {
-            if self.scheduler.is_in_flight(RefreshTask::Incidents) {
-                ui.label(lang.pick("刷新中…", "Refreshing…"));
-            } else {
-                ui.label(lang.pick("自动刷新（5 秒）", "Auto refresh (5s)"));
-            }
-            if ui.button(lang.text(Text::Refresh)).clicked() {
-                manual_refresh = true;
-            }
-        });
-        if manual_refresh {
-            let now = self.now_ms();
-            self.request_manual_refresh(now);
-        }
         if let Some(err) = &local_error {
             ui.colored_label(
                 TRAFFIC_WARN_COLOR,
@@ -8461,7 +8098,6 @@ impl WagApp {
                         );
                     }
                 });
-            ui.label(lang.text(Text::Search));
             ui.add(
                 egui::TextEdit::singleline(&mut self.incidents_search)
                     .hint_text(lang.pick("按标题搜索", "Search title"))
@@ -8485,7 +8121,7 @@ impl WagApp {
             if incidents.is_empty() {
                 ui.label(lang.pick("暂无事件链。", "No incidents yet."));
             } else {
-                let filtered: Vec<IncidentDto> = filtered_incidents(
+                let mut filtered: Vec<IncidentDto> = filtered_incidents(
                     &incidents,
                     &self.incidents_search,
                     &self.incidents_status_filter,
@@ -8502,86 +8138,83 @@ impl WagApp {
                     ));
                 } else {
                     let selected = self.incidents_selected_id;
-                    egui_extras::TableBuilder::new(ui)
-                        .striped(true)
-                        .resizable(true)
-                        .sense(egui::Sense::click())
-                        .auto_shrink([false, false])
-                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(egui_extras::Column::exact(48.0))
-                        .column(egui_extras::Column::initial(100.0).clip(true))
-                        .column(egui_extras::Column::remainder().clip(true).resizable(false))
-                        .column(egui_extras::Column::exact(74.0))
-                        .column(egui_extras::Column::exact(58.0))
-                        .column(egui_extras::Column::exact(64.0))
-                        .column(egui_extras::Column::initial(140.0).clip(true))
-                        .column(egui_extras::Column::initial(140.0).clip(true))
-                        .column(egui_extras::Column::exact(50.0))
-                        .header(24.0, |mut header| {
-                            for key in [
-                                "ID",
-                                "Story",
-                                lang.pick("标题", "Title"),
-                                lang.pick("状态", "Status"),
-                                lang.pick("置信度", "Confidence"),
-                                lang.pick("根 PID", "Root PID"),
-                                lang.pick("首次", "First"),
-                                lang.pick("最近", "Last"),
-                                lang.pick("截断", "Trunc"),
-                            ] {
-                                header.col(|ui| {
-                                    ui.strong(key);
-                                });
+                    let labels = [
+                        "ID",
+                        "Story",
+                        lang.pick("标题", "Title"),
+                        lang.pick("状态", "Status"),
+                        lang.pick("置信度", "Confidence"),
+                        lang.pick("根 PID", "Root PID"),
+                        lang.pick("首次", "First"),
+                        lang.pick("最近", "Last"),
+                        lang.pick("截断", "Trunc"),
+                    ];
+                    let widths = [48.0, 100.0, 220.0, 74.0, 58.0, 64.0, 140.0, 140.0, 50.0];
+                    render_plan_table_selected(
+                        ui,
+                        lang,
+                        "incidents_table",
+                        &labels,
+                        &widths,
+                        &mut filtered,
+                        |incident, column| match column {
+                            0 => incident.id.to_string(),
+                            1 => incident.story.clone(),
+                            2 => incident.title.clone(),
+                            3 => incident.status.clone(),
+                            4 => incident.confidence.to_string(),
+                            5 => incident.root_pid.to_string(),
+                            6 => incident.first_unix_ms.to_string(),
+                            7 => incident.last_unix_ms.to_string(),
+                            _ => incident.truncated.to_string(),
+                        },
+                        |ui, incident, column| match column {
+                            0 => {
+                                ui.monospace(incident.id.to_string());
                             }
-                        })
-                        .body(|body| {
-                            body.rows(22.0, filtered.len(), |mut row| {
-                                let incident = &filtered[row.index()];
-                                row.set_selected(selected == Some(incident.id));
-                                row.col(|ui| {
-                                    ui.monospace(incident.id.to_string());
-                                });
-                                row.col(|ui| {
-                                    ui.label(incident_story_label(&incident.story, lang))
-                                        .on_hover_text(&incident.story);
-                                });
-                                row.col(|ui| {
-                                    let title = if incident.title.trim().is_empty() {
-                                        "-"
-                                    } else {
-                                        incident.title.as_str()
-                                    };
-                                    ui.label(title).on_hover_text(title);
-                                });
-                                row.col(|ui| {
-                                    ui.label(incident_status_label(&incident.status, lang));
-                                });
-                                row.col(|ui| {
-                                    let color = if incident.confidence >= INCIDENT_ALERT_CONFIDENCE
-                                    {
-                                        TRAFFIC_WARN_COLOR
-                                    } else {
-                                        ui.visuals().text_color()
-                                    };
-                                    ui.colored_label(color, incident.confidence.to_string());
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(incident.root_pid.to_string());
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(format_local_time(incident.first_unix_ms));
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(format_local_time(incident.last_unix_ms));
-                                });
-                                row.col(|ui| {
-                                    ui.label(if incident.truncated { "Y" } else { "-" });
-                                });
-                                if row.response().clicked() {
-                                    clicked_incident = Some(incident.id);
-                                }
-                            });
-                        });
+                            1 => {
+                                ui.label(incident_story_label(&incident.story, lang))
+                                    .on_hover_text(&incident.story);
+                            }
+                            2 => {
+                                let title = if incident.title.trim().is_empty() {
+                                    "-"
+                                } else {
+                                    incident.title.as_str()
+                                };
+                                ui.label(title).on_hover_text(title);
+                            }
+                            3 => {
+                                ui.label(incident_status_label(&incident.status, lang));
+                            }
+                            4 => {
+                                let color = if incident.confidence >= INCIDENT_ALERT_CONFIDENCE {
+                                    TRAFFIC_WARN_COLOR
+                                } else {
+                                    ui.visuals().text_color()
+                                };
+                                ui.colored_label(color, incident.confidence.to_string());
+                            }
+                            5 => {
+                                ui.monospace(incident.root_pid.to_string());
+                            }
+                            6 => {
+                                ui.monospace(format_local_time(incident.first_unix_ms));
+                            }
+                            7 => {
+                                ui.monospace(format_local_time(incident.last_unix_ms));
+                            }
+                            _ => {
+                                ui.label(if incident.truncated { "Y" } else { "-" });
+                            }
+                        },
+                        |incident, response| {
+                            if response.clicked() {
+                                clicked_incident = Some(incident.id);
+                            }
+                        },
+                        |incident| selected == Some(incident.id),
+                    );
                 }
             }
         }
@@ -8739,16 +8372,6 @@ impl WagApp {
                     "白名单防火墙与联网申请",
                     "Whitelist firewall & network requests",
                 ));
-                ui.separator();
-                if ui
-                    .add_enabled(!busy, egui::Button::new(lang.text(Text::Refresh)))
-                    .clicked()
-                {
-                    let now = self.now_ms();
-                    if self.scheduler.force_start(RefreshTask::FirstRequestPrompt, now) {
-                        self.spawn_first_request_query();
-                    }
-                }
             });
             self.firewall_controls(ui);
             ui.label(lang.pick(
@@ -8765,7 +8388,6 @@ impl WagApp {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(lang.pick("待处理请求", "Pending prompts"));
                 ui.separator();
-                ui.label(lang.text(Text::Search));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.first_request_search)
                         .hint_text(lang.pick(
@@ -8955,11 +8577,11 @@ impl WagApp {
             "WinAppGuard - 联网权限申请",
             "WinAppGuard - Network Permission Request",
         );
+        let metrics = first_request_dialog_metrics();
         let builder = egui::ViewportBuilder::default()
             .with_title(title)
-            .with_inner_size([460.0, 300.0])
-            .with_min_inner_size([380.0, 240.0])
-            .with_resizable(true)
+            .with_inner_size(metrics.inner_size)
+            .with_resizable(false)
             .with_always_on_top()
             .with_visible(true)
             .with_active(true);
@@ -8971,53 +8593,69 @@ impl WagApp {
             }
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.heading(lang.pick("联网权限申请", "Network permission request"));
-                ui.add_space(4.0);
-                ui.strong(prompt_display_name(&prompt));
-                ui.label(format!(
-                    "{}: {}",
-                    lang.pick("完整路径", "Full path"),
-                    prompt.process_path
-                ));
-                ui.label(format!("PID: {}", prompt.pid));
-                ui.label(format!(
-                    "{}: {}",
-                    lang.pick("远端地址", "Remote"),
-                    format_remote(Some(&prompt.remote_address), prompt.remote_port)
-                ));
-                ui.label(format!(
-                    "{}: {}",
-                    lang.pick("协议", "Protocol"),
-                    if prompt.protocol.trim().is_empty() {
-                        "-"
-                    } else {
-                        prompt.protocol.as_str()
-                    }
-                ));
-                ui.label(format!(
-                    "{}: {}",
-                    lang.pick("时间", "Time"),
-                    format_local_time(prompt.time_unix_ms)
-                ));
-                ui.add_space(6.0);
-                ui.add_enabled_ui(!busy, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button(lang.pick("允许联网", "Allow")).clicked() {
-                            action = Some("allow");
-                        }
-                        if ui.button(lang.pick("禁止联网", "Block")).clicked() {
-                            action = Some("block");
-                        }
-                        if ui
-                            .button(lang.pick("仅允许该目标 IP", "Allow target IP only"))
-                            .clicked()
+                ui.add_space(metrics.section_gap);
+
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::same(metrics.card_margin as i8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        for (index, row) in
+                            first_request_detail_rows(&prompt, lang).iter().enumerate()
                         {
-                            action = Some("allow_target");
-                        }
-                        if ui.button(lang.pick("稍后处理", "Decide later")).clicked() {
-                            dismiss = true;
+                            if index > 0 {
+                                ui.add_space(metrics.item_gap);
+                            }
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [metrics.label_width, 20.0],
+                                    egui::Label::new(egui::RichText::new(row.label).weak()),
+                                );
+                                let mut value = egui::RichText::new(&row.value);
+                                if row.monospace {
+                                    value = value.monospace();
+                                }
+                                if row.strong {
+                                    value = value.strong().size(16.0);
+                                }
+                                ui.add(egui::Label::new(value).wrap());
+                            });
                         }
                     });
-                });
+                ui.add_space(metrics.section_gap);
+
+                let actions = first_request_action_specs(lang);
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::same(metrics.card_margin as i8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.add_enabled_ui(!busy, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = metrics.button_gap;
+                                for spec in &actions {
+                                    let clicked = ui
+                                        .button(spec.label)
+                                        .on_hover_text(spec.hint)
+                                        .clicked();
+                                    if clicked {
+                                        action = Some(spec.action);
+                                    }
+                                }
+                                if ui
+                                    .button(first_request_dismiss_label(lang))
+                                    .on_hover_text(first_request_dialog_hint(lang))
+                                    .clicked()
+                                {
+                                    dismiss = true;
+                                }
+                            });
+                            ui.add_space(metrics.item_gap);
+                            ui.label(
+                                egui::RichText::new(first_request_dialog_hint(lang))
+                                    .small()
+                                    .weak(),
+                            );
+                        });
+                    });
             });
         });
         if let Some(action) = action {
@@ -9310,9 +8948,12 @@ impl eframe::App for WagApp {
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         }
         let now_ms = self.now_ms();
+        let refresh_shortcut =
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::R));
+        if refresh_shortcut {
+            self.request_manual_refresh(now_ms);
+        }
         self.poll_background();
-        self.pump_auto_blocks();
-        self.pump_toasts();
         self.maybe_update_system_theme(ui.ctx(), now_ms);
         self.maybe_start_refresh(now_ms);
         ui.ctx().request_repaint_after(Duration::from_millis(200));
@@ -9405,6 +9046,136 @@ fn prompt_display_name(prompt: &FirstRequestPromptDto) -> &str {
     } else {
         "(unknown)"
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FirstRequestDialogMetrics {
+    inner_size: [f32; 2],
+    card_margin: f32,
+    section_gap: f32,
+    item_gap: f32,
+    label_width: f32,
+    button_gap: f32,
+}
+
+fn first_request_dialog_metrics() -> FirstRequestDialogMetrics {
+    FirstRequestDialogMetrics {
+        inner_size: [500.0, 420.0],
+        card_margin: 10.0,
+        section_gap: 10.0,
+        item_gap: 5.0,
+        label_width: 80.0,
+        button_gap: 8.0,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FirstRequestDetailRow {
+    label: &'static str,
+    value: String,
+    monospace: bool,
+    strong: bool,
+}
+
+fn first_request_detail_rows(
+    prompt: &FirstRequestPromptDto,
+    lang: Lang,
+) -> Vec<FirstRequestDetailRow> {
+    let path = prompt.process_path.trim();
+    let protocol = prompt.protocol.trim();
+    vec![
+        FirstRequestDetailRow {
+            label: lang.pick("程序", "Program"),
+            value: prompt_display_name(prompt).to_string(),
+            monospace: false,
+            strong: true,
+        },
+        FirstRequestDetailRow {
+            label: lang.pick("完整路径", "Full path"),
+            value: if path.is_empty() {
+                "-".to_string()
+            } else {
+                path.to_string()
+            },
+            monospace: true,
+            strong: false,
+        },
+        FirstRequestDetailRow {
+            label: lang.pick("进程 PID", "Process PID"),
+            value: prompt.pid.to_string(),
+            monospace: false,
+            strong: false,
+        },
+        FirstRequestDetailRow {
+            label: lang.pick("远端地址", "Remote address"),
+            value: format_remote(Some(&prompt.remote_address), prompt.remote_port),
+            monospace: true,
+            strong: false,
+        },
+        FirstRequestDetailRow {
+            label: lang.pick("协议", "Protocol"),
+            value: if protocol.is_empty() {
+                "-".to_string()
+            } else {
+                protocol.to_string()
+            },
+            monospace: false,
+            strong: false,
+        },
+        FirstRequestDetailRow {
+            label: lang.pick("时间", "Time"),
+            value: format_local_time(prompt.time_unix_ms),
+            monospace: true,
+            strong: false,
+        },
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FirstRequestActionSpec {
+    action: &'static str,
+    label: &'static str,
+    hint: &'static str,
+}
+
+fn first_request_action_specs(lang: Lang) -> [FirstRequestActionSpec; 3] {
+    [
+        FirstRequestActionSpec {
+            action: "allow",
+            label: lang.pick("允许联网", "Allow"),
+            hint: lang.pick(
+                "放行该程序访问任意远端地址",
+                "Allow this program to reach any remote address",
+            ),
+        },
+        FirstRequestActionSpec {
+            action: "block",
+            label: lang.pick("禁止联网", "Block"),
+            hint: lang.pick(
+                "移除该程序已有放行规则并继续默认拦截",
+                "Remove existing allow rules and keep blocking",
+            ),
+        },
+        FirstRequestActionSpec {
+            action: "allow_target",
+            label: lang.pick("仅允许该目标 IP", "Allow target IP only"),
+            hint: lang.pick(
+                "仅放行本次远端地址，其余连接继续拦截",
+                "Allow only this remote endpoint and keep blocking other connections",
+            ),
+        },
+    ]
+}
+
+fn first_request_dismiss_label(lang: Lang) -> &'static str {
+    lang.pick("稍后处理", "Decide later")
+}
+
+fn first_request_dialog_hint(lang: Lang) -> &'static str {
+    lang.pick(
+        "仅允许该目标 IP：只放行本次远端地址；关闭窗口等同于稍后处理。",
+        "Allow target IP only: allow just this endpoint; closing the window means decide later.",
+    )
 }
 
 fn first_request_action_label(action: &str) -> (&'static str, &'static str) {
@@ -9995,137 +9766,141 @@ fn lan_events_table(
     pending: &mut Vec<PendingAction>,
 ) {
     let show_action = block.is_some();
-    let mut builder = egui_extras::TableBuilder::new(ui)
-        .striped(true)
-        .resizable(true)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(egui_extras::Column::initial(150.0).clip(true))
-        .column(egui_extras::Column::initial(64.0).clip(true))
-        .column(egui_extras::Column::initial(64.0).clip(true))
-        .column(egui_extras::Column::initial(150.0).clip(true))
-        .column(egui_extras::Column::remainder().clip(true));
+    let mut rows: Vec<LanEventDto> = events.to_vec();
+    let mut labels = vec![
+        lang.pick("时间", "Time"),
+        lang.pick("类别", "Category"),
+        lang.pick("级别", "Severity"),
+        lang.pick("来源", "Source"),
+        lang.pick("摘要", "Summary"),
+    ];
+    let mut widths = vec![150.0, 64.0, 64.0, 150.0, 240.0];
     if show_action {
-        builder = builder.column(egui_extras::Column::exact(80.0));
+        labels.push(lang.pick("操作", "Actions"));
+        widths.push(80.0);
     }
-    builder
-        .header(24.0, |mut header| {
-            for key in [
-                lang.pick("时间", "Time"),
-                lang.pick("类别", "Category"),
-                lang.pick("级别", "Severity"),
-                lang.pick("来源", "Source"),
-                lang.pick("摘要", "Summary"),
-            ] {
-                header.col(|ui| {
-                    ui.strong(key);
-                });
-            }
-            if show_action {
-                header.col(|ui| {
-                    ui.strong(lang.pick("操作", "Actions"));
-                });
-            }
-        })
-        .body(|body| {
-            body.rows(22.0, events.len(), |mut row| {
-                let event = &events[row.index()];
-                row.col(|ui| {
-                    ui.monospace(format_local_time(event.time_unix_ms));
-                });
-                row.col(|ui| {
-                    ui.label(&event.category).on_hover_text(&event.category);
-                });
-                row.col(|ui| {
-                    ui.label(&event.severity);
-                });
-                row.col(|ui| {
-                    let source = if event.source_ip.trim().is_empty() {
-                        if event.source_mac.trim().is_empty() {
-                            "-".to_string()
-                        } else {
-                            event.source_mac.clone()
-                        }
-                    } else if event.source_mac.trim().is_empty() {
-                        event.source_ip.clone()
-                    } else {
-                        format!("{} ({})", event.source_ip, event.source_mac)
-                    };
-                    ui.monospace(source.as_str()).on_hover_text(source.as_str());
-                });
-                row.col(|ui| {
-                    ui.label(&event.summary).on_hover_text(&event.summary);
-                });
-                if let Some((command, fallback_category, minutes)) = block {
-                    row.col(|ui| {
-                        let source_ip = event.source_ip.trim();
-                        if source_ip.is_empty() {
-                            ui.label("-");
-                        } else if ui.small_button(lang.pick("封禁", "Block")).clicked() {
-                            let category = if event.category.trim().is_empty() {
-                                fallback_category.to_string()
-                            } else {
-                                event.category.clone()
-                            };
-                            pending.push(PendingAction {
-                                command,
-                                params: json!({
-                                    "sourceIp": source_ip,
-                                    "category": category,
-                                    "minutes": minutes,
-                                }),
-                                label: format!("{} {source_ip}", lang.pick("临时封禁", "Block IP")),
-                            });
-                        }
-                    });
+    render_plan_table(
+        ui,
+        lang,
+        "lan_events_table",
+        &labels,
+        &widths,
+        &mut rows,
+        |event, column| match column {
+            0 => event.time_unix_ms.to_string(),
+            1 => event.category.clone(),
+            2 => event.severity.clone(),
+            3 => {
+                if event.source_ip.trim().is_empty() {
+                    event.source_mac.clone()
+                } else if event.source_mac.trim().is_empty() {
+                    event.source_ip.clone()
+                } else {
+                    format!("{} ({})", event.source_ip, event.source_mac)
                 }
-            });
-        });
+            }
+            4 => event.summary.clone(),
+            _ => String::new(),
+        },
+        |ui, event, column| match column {
+            0 => {
+                ui.monospace(format_local_time(event.time_unix_ms));
+            }
+            1 => {
+                ui.label(&event.category).on_hover_text(&event.category);
+            }
+            2 => {
+                ui.label(&event.severity);
+            }
+            3 => {
+                let source = if event.source_ip.trim().is_empty() {
+                    if event.source_mac.trim().is_empty() {
+                        "-".to_string()
+                    } else {
+                        event.source_mac.clone()
+                    }
+                } else if event.source_mac.trim().is_empty() {
+                    event.source_ip.clone()
+                } else {
+                    format!("{} ({})", event.source_ip, event.source_mac)
+                };
+                ui.monospace(source.as_str()).on_hover_text(source.as_str());
+            }
+            4 => {
+                ui.label(&event.summary).on_hover_text(&event.summary);
+            }
+            _ => {
+                if let Some((command, fallback_category, minutes)) = block {
+                    let source_ip = event.source_ip.trim();
+                    if source_ip.is_empty() {
+                        ui.label("-");
+                    } else if ui.small_button(lang.pick("封禁", "Block")).clicked() {
+                        let category = if event.category.trim().is_empty() {
+                            fallback_category.to_string()
+                        } else {
+                            event.category.clone()
+                        };
+                        pending.push(PendingAction {
+                            command,
+                            params: json!({
+                                "sourceIp": source_ip,
+                                "category": category,
+                                "minutes": minutes,
+                            }),
+                            label: format!("{} {source_ip}", lang.pick("临时封禁", "Block IP")),
+                        });
+                    }
+                }
+            }
+        },
+        |_, _| {},
+    );
 }
 
 fn lan_blocks_table(ui: &mut egui::Ui, lang: Lang, blocks: &[LanBlockDto]) {
-    egui_extras::TableBuilder::new(ui)
-        .striped(true)
-        .resizable(true)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(egui_extras::Column::initial(150.0).clip(true))
-        .column(egui_extras::Column::initial(70.0).clip(true))
-        .column(egui_extras::Column::initial(150.0).clip(true))
-        .column(egui_extras::Column::initial(150.0).clip(true))
-        .column(egui_extras::Column::remainder().clip(true))
-        .header(24.0, |mut header| {
-            for key in [
-                lang.pick("来源", "Source"),
-                lang.pick("类别", "Category"),
-                lang.pick("创建时间", "Created"),
-                lang.pick("到期时间", "Expires"),
-                lang.pick("摘要", "Summary"),
-            ] {
-                header.col(|ui| {
-                    ui.strong(key);
-                });
+    let mut rows: Vec<LanBlockDto> = blocks.to_vec();
+    let labels = [
+        lang.pick("来源", "Source"),
+        lang.pick("类别", "Category"),
+        lang.pick("创建时间", "Created"),
+        lang.pick("到期时间", "Expires"),
+        lang.pick("摘要", "Summary"),
+    ];
+    let widths = [150.0, 70.0, 150.0, 150.0, 240.0];
+    render_plan_table(
+        ui,
+        lang,
+        "lan_blocks_table",
+        &labels,
+        &widths,
+        &mut rows,
+        |block, column| match column {
+            0 => block.source_ip.clone(),
+            1 => block.category.clone(),
+            2 => block.created_unix_ms.to_string(),
+            3 => block.expires_unix_ms.to_string(),
+            _ => block.summary.clone(),
+        },
+        |ui, block, column| match column {
+            0 => {
+                ui.monospace(&block.source_ip)
+                    .on_hover_text(&block.source_ip);
             }
-        })
-        .body(|body| {
-            body.rows(22.0, blocks.len(), |mut row| {
-                let block = &blocks[row.index()];
-                row.col(|ui| {
-                    ui.monospace(&block.source_ip)
-                        .on_hover_text(&block.source_ip);
-                });
-                row.col(|ui| {
-                    ui.label(&block.category).on_hover_text(&block.category);
-                });
-                row.col(|ui| {
-                    ui.monospace(format_local_time(block.created_unix_ms));
-                });
-                row.col(|ui| {
-                    ui.monospace(format_local_time(block.expires_unix_ms));
-                });
-                row.col(|ui| {
-                    ui.label(&block.summary).on_hover_text(&block.summary);
-                });
-            });
-        });
+            1 => {
+                ui.label(&block.category).on_hover_text(&block.category);
+            }
+            2 => {
+                ui.monospace(format_local_time(block.created_unix_ms));
+            }
+            3 => {
+                ui.monospace(format_local_time(block.expires_unix_ms));
+            }
+            _ => {
+                ui.label(&block.summary).on_hover_text(&block.summary);
+            }
+        },
+        |_, _| {},
+    );
 }
 
 fn summary_rule_sort_key(
@@ -10283,6 +10058,59 @@ fn summary_context_target_ip(summary: &crate::p1::ProgramSummary) -> Option<Stri
     } else {
         None
     }
+}
+
+fn permission_filter_label(filter: &str, lang: Lang) -> &'static str {
+    match filter {
+        "allowed" => lang.pick("已允许", "Allowed"),
+        "all" => lang.pick("全部", "All"),
+        _ => lang.pick("被禁止", "Blocked"),
+    }
+}
+
+fn program_state_label(state: &str, lang: Lang) -> &'static str {
+    match state {
+        "pending" => lang.pick("等待审批", "Pending"),
+        "blocked" => lang.pick("已禁止", "Blocked"),
+        "allowed" => lang.pick("已允许", "Allowed"),
+        _ => lang.pick("仅观察", "Observed"),
+    }
+}
+
+fn permission_row_context_menu(
+    response: &egui::Response,
+    program: &NetworkPermissionDto,
+    lang: Lang,
+    pending: &mut Vec<PendingAction>,
+) {
+    let path = program.path.trim();
+    if path.is_empty() {
+        return;
+    }
+    response.container_context_menu(|ui| {
+        ui.set_min_width(190.0);
+        if program.allowed {
+            let label = lang.pick("移出白名单", "Remove from whitelist");
+            if ui.button(label).clicked() {
+                pending.push(PendingAction {
+                    command: RULES_DELETE_FOR_PROGRAM,
+                    params: json!({"value": path, "action": "allow"}),
+                    label: format!("{label} {path}"),
+                });
+                ui.close();
+            }
+        } else {
+            let label = lang.pick("添加到白名单并允许联网", "Add to whitelist");
+            if ui.button(label).clicked() {
+                pending.push(PendingAction {
+                    command: RULES_ADD_PROGRAM,
+                    params: json!({"value": path, "action": "allow"}),
+                    label: format!("{label} {path}"),
+                });
+                ui.close();
+            }
+        }
+    });
 }
 
 fn connection_row_context_menu(
@@ -10546,18 +10374,101 @@ fn normalize_series(values: &[u64], max: u64) -> Vec<f32> {
         .collect()
 }
 
+fn traffic_time_axis_labels(lang: Lang, duration_secs: u64) -> [String; 3] {
+    let minutes = ((duration_secs as f64) / 60.0).round() as u64;
+    let total = minutes.max(1);
+    let half = (total / 2).max(1);
+    [
+        format!("-{total}m"),
+        format!("-{half}m"),
+        lang.pick("现在", "now").to_string(),
+    ]
+}
+
+fn traffic_series_duration_secs(series: &TrafficSeriesDto) -> u64 {
+    let points = series.bytes_in.len().max(series.bytes_out.len()) as u64;
+    points.saturating_mul(u64::from(series.interval_ms.max(1))) / 1000
+}
+
+fn traffic_series_peak(values: &[u64]) -> u64 {
+    values.iter().copied().max().unwrap_or(0)
+}
+
 fn traffic_series_chart(ui: &mut egui::Ui, lang: Lang, series: &TrafficSeriesDto) {
-    let max = series_max(&series.bytes_in, &series.bytes_out);
+    let max_in = traffic_series_peak(&series.bytes_in);
+    let max_out = traffic_series_peak(&series.bytes_out);
+    let max = max_in.max(max_out);
     let (response, painter) = ui.allocate_painter(
-        egui::vec2(ui.available_width(), 110.0),
+        egui::vec2(ui.available_width(), 190.0),
         egui::Sense::hover(),
     );
     let rect = response.rect;
     let visuals = ui.visuals();
     painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    let plot = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 72.0, rect.top() + 10.0),
+        egui::pos2(rect.right() - 12.0, rect.bottom() - 24.0),
+    );
+    if plot.width() <= 0.0 || plot.height() <= 0.0 {
+        return;
+    }
+    let axis_color = visuals.weak_text_color();
+    let grid_stroke = egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color);
+    for tick in 0..=4 {
+        let fraction = tick as f32 / 4.0;
+        let y = plot.bottom() - plot.height() * fraction;
+        painter.line_segment(
+            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+            grid_stroke,
+        );
+        let value = ((max as f64) * f64::from(fraction)).round() as u64;
+        painter.text(
+            egui::pos2(plot.left() - 6.0, y),
+            egui::Align2::RIGHT_CENTER,
+            format_bytes(value),
+            egui::FontId::monospace(10.0),
+            axis_color,
+        );
+    }
+    painter.line_segment(
+        [
+            egui::pos2(plot.left(), plot.top()),
+            egui::pos2(plot.left(), plot.bottom()),
+        ],
+        egui::Stroke::new(1.0, axis_color),
+    );
+    painter.line_segment(
+        [
+            egui::pos2(plot.left(), plot.bottom()),
+            egui::pos2(plot.right(), plot.bottom()),
+        ],
+        egui::Stroke::new(1.0, axis_color),
+    );
+    let labels = traffic_time_axis_labels(lang, traffic_series_duration_secs(series));
+    painter.text(
+        egui::pos2(plot.left(), plot.bottom() + 4.0),
+        egui::Align2::LEFT_TOP,
+        &labels[0],
+        egui::FontId::monospace(10.0),
+        axis_color,
+    );
+    painter.text(
+        egui::pos2(plot.center().x, plot.bottom() + 4.0),
+        egui::Align2::CENTER_TOP,
+        &labels[1],
+        egui::FontId::monospace(10.0),
+        axis_color,
+    );
+    painter.text(
+        egui::pos2(plot.right(), plot.bottom() + 4.0),
+        egui::Align2::RIGHT_TOP,
+        &labels[2],
+        egui::FontId::monospace(10.0),
+        axis_color,
+    );
     if max == 0 {
         painter.text(
-            rect.center(),
+            plot.center(),
             egui::Align2::CENTER_CENTER,
             lang.pick("暂无可绘制的流量数据", "No traffic data to plot yet"),
             egui::FontId::proportional(13.0),
@@ -10565,10 +10476,9 @@ fn traffic_series_chart(ui: &mut egui::Ui, lang: Lang, series: &TrafficSeriesDto
         );
         return;
     }
-    let plot = rect.shrink2(egui::vec2(4.0, 6.0));
     let draw_series = |values: &[u64], color: egui::Color32| {
         let count = values.len();
-        if count == 0 || plot.width() <= 0.0 || plot.height() <= 0.0 {
+        if count == 0 {
             return;
         }
         let normalized = normalize_series(values, max);
@@ -10593,15 +10503,85 @@ fn traffic_series_chart(ui: &mut egui::Ui, lang: Lang, series: &TrafficSeriesDto
             }
         }
     };
-    painter.text(
-        rect.left_top() + egui::vec2(4.0, 2.0),
-        egui::Align2::LEFT_TOP,
-        format!("{}: {}", lang.pick("峰值", "Peak"), format_bytes(max)),
-        egui::FontId::monospace(11.0),
-        visuals.weak_text_color(),
-    );
     draw_series(&series.bytes_in, TRAFFIC_IN_COLOR);
     draw_series(&series.bytes_out, TRAFFIC_OUT_COLOR);
+}
+
+fn traffic_chart_summary(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    series: &TrafficSeriesDto,
+    status: &contracts::TrafficStatusDto,
+) {
+    let peak_in = traffic_series_peak(&series.bytes_in);
+    let peak_out = traffic_series_peak(&series.bytes_out);
+    let legend_font = egui::FontId::proportional(13.0);
+    let text_color = ui.visuals().text_color();
+    let download_label = lang.pick("下载", "Download");
+    let upload_label = lang.pick("上传", "Upload");
+    let download_width = ui
+        .painter()
+        .layout_no_wrap(download_label.to_string(), legend_font.clone(), text_color)
+        .size()
+        .x;
+    let upload_width = ui
+        .painter()
+        .layout_no_wrap(upload_label.to_string(), legend_font, text_color)
+        .size()
+        .x;
+    let line_width = 28.0;
+    let gap = 4.0;
+    let group_gap = 24.0;
+    let total_width =
+        line_width + gap + download_width + group_gap + line_width + gap + upload_width;
+    let pps_text = if status.sampled {
+        format!("PPS ~{}", status.pps)
+    } else {
+        format!("PPS {}", status.pps)
+    };
+    ui.vertical_centered(|ui| {
+        ui.label(format!(
+            "{} {}    {} {}",
+            lang.pick("下载峰值", "Download peak"),
+            format_bytes(peak_in),
+            lang.pick("上传峰值", "Upload peak"),
+            format_bytes(peak_out)
+        ));
+        ui.allocate_ui_with_layout(
+            egui::vec2(total_width, 18.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let (line_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(line_width, 18.0), egui::Sense::hover());
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(line_rect.left(), line_rect.center().y),
+                        egui::pos2(line_rect.right(), line_rect.center().y),
+                    ],
+                    egui::Stroke::new(2.0, TRAFFIC_IN_COLOR),
+                );
+                ui.label(egui::RichText::new(download_label).color(TRAFFIC_IN_COLOR));
+                ui.add_space(group_gap - gap * 2.0);
+                let (line_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(line_width, 18.0), egui::Sense::hover());
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(line_rect.left(), line_rect.center().y),
+                        egui::pos2(line_rect.right(), line_rect.center().y),
+                    ],
+                    egui::Stroke::new(2.0, TRAFFIC_OUT_COLOR),
+                );
+                ui.label(egui::RichText::new(upload_label).color(TRAFFIC_OUT_COLOR));
+            },
+        );
+        ui.label(format!(
+            "{} · {} {}",
+            pps_text,
+            lang.pick("丢包", "Dropped"),
+            status.dropped
+        ));
+    });
 }
 
 #[cfg(test)]
@@ -10748,15 +10728,15 @@ mod tests {
 
     #[test]
     fn pages_have_unique_non_empty_titles_in_both_languages() {
-        assert_eq!(UiPage::ALL.len(), 13);
+        assert_eq!(UiPage::ALL.len(), 11);
         for lang in Lang::ALL {
             let titles: Vec<&str> = UiPage::ALL.iter().map(|p| p.title(lang)).collect();
             assert!(titles.iter().all(|t| !t.is_empty()));
             let unique: HashSet<&str> = titles.iter().copied().collect();
             assert_eq!(unique.len(), titles.len(), "{lang:?} 页签标题应唯一");
         }
-        assert_eq!(UiPage::NewPrograms.title(Lang::Zh), "新程序联网提醒");
-        assert_eq!(UiPage::NewPrograms.title(Lang::En), "New Program Alerts");
+        assert_eq!(UiPage::Profiles.title(Lang::Zh), "联网权限");
+        assert_eq!(UiPage::Profiles.title(Lang::En), "Network Permissions");
         assert_eq!(UiPage::NetworkDetection.title(Lang::Zh), "网络检测");
         assert_eq!(
             UiPage::NetworkDetection.title(Lang::En),
@@ -11686,6 +11666,108 @@ mod tests {
         assert!(first_request_prompt_matches(&prompt, "203.0.113.4"));
         assert!(first_request_prompt_matches(&prompt, "7"));
         assert!(!first_request_prompt_matches(&prompt, "missing"));
+    }
+
+    #[test]
+    fn first_request_detail_rows_keep_order_and_labels() {
+        let prompt = FirstRequestPromptDto {
+            id: "p2".to_string(),
+            pid: 4242,
+            process_name: "qoder cn.exe".to_string(),
+            process_path: r"C:\Program Files\Qoder\qoder cn.exe".to_string(),
+            remote_address: "188.142.116.47".to_string(),
+            remote_port: 47873,
+            protocol: " TCP ".to_string(),
+            time_unix_ms: 1,
+            ..Default::default()
+        };
+
+        let zh = first_request_detail_rows(&prompt, Lang::Zh);
+        let zh_labels: Vec<&str> = zh.iter().map(|row| row.label).collect();
+        assert_eq!(
+            zh_labels,
+            vec!["程序", "完整路径", "进程 PID", "远端地址", "协议", "时间"]
+        );
+        assert_eq!(zh[0].value, "qoder cn.exe");
+        assert!(zh[0].strong);
+        assert_eq!(zh[1].value, r"C:\Program Files\Qoder\qoder cn.exe");
+        assert_eq!(zh[2].value, "4242");
+        assert_eq!(zh[3].value, "188.142.116.47:47873");
+        assert_eq!(zh[4].value, "TCP");
+        assert_eq!(zh[5].value, format_local_time(1));
+        let zh_monospace: Vec<bool> = zh.iter().map(|row| row.monospace).collect();
+        assert_eq!(
+            zh_monospace,
+            vec![false, true, false, true, false, true]
+        );
+
+        let en = first_request_detail_rows(&prompt, Lang::En);
+        let en_labels: Vec<&str> = en.iter().map(|row| row.label).collect();
+        assert_eq!(
+            en_labels,
+            vec![
+                "Program",
+                "Full path",
+                "Process PID",
+                "Remote address",
+                "Protocol",
+                "Time"
+            ]
+        );
+    }
+
+    #[test]
+    fn first_request_detail_rows_fall_back_for_missing_values() {
+        let empty = FirstRequestPromptDto::default();
+        let rows = first_request_detail_rows(&empty, Lang::Zh);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0].value, "(unknown)");
+        assert_eq!(rows[1].value, "-");
+        assert_eq!(rows[2].value, "0");
+        assert_eq!(rows[3].value, "-");
+        assert_eq!(rows[4].value, "-");
+
+        let ipv6 = FirstRequestPromptDto {
+            remote_address: "2001:db8::1".to_string(),
+            remote_port: 8443,
+            protocol: "  ".to_string(),
+            ..Default::default()
+        };
+        let rows = first_request_detail_rows(&ipv6, Lang::En);
+        assert_eq!(rows[3].value, "[2001:db8::1]:8443");
+        assert_eq!(rows[4].value, "-");
+    }
+
+    #[test]
+    fn first_request_action_specs_cover_decisions_in_order() {
+        let zh = first_request_action_specs(Lang::Zh);
+        let actions: Vec<&str> = zh.iter().map(|spec| spec.action).collect();
+        assert_eq!(actions, vec!["allow", "block", "allow_target"]);
+        let labels: Vec<&str> = zh.iter().map(|spec| spec.label).collect();
+        assert_eq!(labels, vec!["允许联网", "禁止联网", "仅允许该目标 IP"]);
+        assert!(zh.iter().all(|spec| !spec.hint.trim().is_empty()));
+        assert_eq!(first_request_dismiss_label(Lang::Zh), "稍后处理");
+        assert!(first_request_dialog_hint(Lang::Zh).contains("目标 IP"));
+
+        let en = first_request_action_specs(Lang::En);
+        let labels: Vec<&str> = en.iter().map(|spec| spec.label).collect();
+        assert_eq!(labels, vec!["Allow", "Block", "Allow target IP only"]);
+        let actions: Vec<&str> = en.iter().map(|spec| spec.action).collect();
+        assert_eq!(actions, vec!["allow", "block", "allow_target"]);
+        assert_eq!(first_request_dismiss_label(Lang::En), "Decide later");
+        assert!(!first_request_dialog_hint(Lang::En).trim().is_empty());
+    }
+
+    #[test]
+    fn first_request_dialog_metrics_keep_sections_separated() {
+        let metrics = first_request_dialog_metrics();
+        assert!(metrics.card_margin > 0.0);
+        assert!(metrics.item_gap > 0.0);
+        assert!(metrics.section_gap > metrics.item_gap);
+        assert!(metrics.button_gap > 0.0);
+        assert!(metrics.label_width > 0.0);
+        assert!(metrics.inner_size[0] >= 480.0 && metrics.inner_size[1] >= 380.0);
+        assert!(metrics.label_width < metrics.inner_size[0] / 3.0);
     }
 
     #[test]

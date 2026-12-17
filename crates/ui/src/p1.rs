@@ -10,6 +10,7 @@ pub enum SortColumn {
     Local,
     Remote,
     State,
+    Sign,
     Path,
 }
 
@@ -100,6 +101,11 @@ pub fn filtered_connections<'a>(
                 SortColumn::Local => a.local.cmp(&b.local),
                 SortColumn::Remote => a.remote.cmp(&b.remote),
                 SortColumn::State => a.state.as_str().cmp(b.state.as_str()),
+                SortColumn::Sign => a
+                    .process
+                    .path
+                    .to_ascii_lowercase()
+                    .cmp(&b.process.path.to_ascii_lowercase()),
                 SortColumn::Path => a
                     .process
                     .path

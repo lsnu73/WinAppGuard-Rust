@@ -11,7 +11,6 @@ pub enum Text {
     NavHealth,
     NavProfiles,
     NavProtection,
-    NavStrictWhitelist,
     NavLogs,
     NavDns,
     NavIds,
@@ -93,12 +92,10 @@ impl Lang {
             (Self::En, Text::NavTraffic) => "Traffic",
             (Self::Zh, Text::NavHealth) => "健康度",
             (Self::En, Text::NavHealth) => "Health",
-            (Self::Zh, Text::NavProfiles) => "程序画像",
-            (Self::En, Text::NavProfiles) => "Program Profiles",
+            (Self::Zh, Text::NavProfiles) => "联网权限",
+            (Self::En, Text::NavProfiles) => "Network Permissions",
             (Self::Zh, Text::NavProtection) => "防护",
             (Self::En, Text::NavProtection) => "Protection",
-            (Self::Zh, Text::NavStrictWhitelist) => "白名单",
-            (Self::En, Text::NavStrictWhitelist) => "Whitelist",
             (Self::Zh, Text::NavLogs) => "记录",
             (Self::En, Text::NavLogs) => "Logs",
             (Self::Zh, Text::NavDns) => "DNS",
@@ -172,10 +169,10 @@ impl Lang {
             (Self::Zh, Text::About) => "关于",
             (Self::En, Text::About) => "About",
             (Self::Zh, Text::AboutBody) => {
-                "P1 核心防火墙闭环：连接扫描与筛选汇总、规则管理、分组、限时到期、导入导出、严格模式与临时锁网；P2 记录审计与 DNS 采集、本机配置完整性对比；P3 流量统计：按程序累计上传/下载、实时速率与 5 分钟曲线（基于 Npcap 解析 TCP/UDP 头，不含载荷，累计值跨服务重启保留）；P4 新程序联网提醒：首次联网程序基线与新程序提醒、自动阻止通道；P5 反扫描：端口扫描检测、事件与临时封禁；P6 局域网安全：ARP/DHCP 设备发现、IPv6、DNS 与名称解析安全事件；P7 IDS 与网络检测：异常流量告警、IOC 匹配、Suricata 规则检测与临时封禁；P8 事件链：脚本投递、LOLBin C2 与阻断规避关联分析与裁决；P9 受保护模式：所有者密钥签名与提权通道。"
+                "P1 核心防火墙闭环：连接扫描与筛选汇总、规则管理、分组、限时到期、导入导出、严格模式与临时锁网；P2 记录审计与 DNS 采集、本机配置完整性对比；P3 流量统计：按程序累计上传/下载、实时速率与 5 分钟曲线（基于 Npcap 解析 TCP/UDP 头，不含载荷，累计值跨服务重启保留）；P4 联网权限：按应用展示被防火墙拦截的程序与审批状态，支持右键加入或移出白名单；P5 反扫描：端口扫描检测、事件与临时封禁；P6 局域网安全：ARP/DHCP 设备发现、IPv6、DNS 与名称解析安全事件；P7 IDS 与网络检测：异常流量告警、IOC 匹配、Suricata 规则检测与临时封禁；P8 事件链：脚本投递、LOLBin C2 与阻断规避关联分析与裁决；P9 受保护模式：所有者密钥签名与提权通道。"
             }
             (Self::En, Text::AboutBody) => {
-                "P1 core firewall loop: connection scan with filters and summary, rule management, groups, expiry, import/export, strict mode and timed lockdown; P2 audit and DNS logging plus local config integrity; P3 traffic stats: per-program upload/download totals, live rates and a 5-minute chart (Npcap TCP/UDP header parsing without payload; totals persist across service restarts); P4 new program alerts: baseline and first-seen network alerts with an auto-block path; P5 anti-scan: port scan detection, events and temporary blocks; P6 LAN security: ARP/DHCP device discovery plus IPv6, DNS and name resolution security events; P7 IDS and network detection: anomaly alerts, IOC matching, Suricata rule detection and temporary blocks; P8 incidents: script delivery, LOLBin C2 and block evasion correlation with verdicts; P9 protected mode: owner-key request signing and elevated command path."
+                "P1 core firewall loop: connection scan with filters and summary, rule management, groups, expiry, import/export, strict mode and timed lockdown; P2 audit and DNS logging plus local config integrity; P3 traffic stats: per-program upload/download totals, live rates and a 5-minute chart (Npcap TCP/UDP header parsing without payload; totals persist across service restarts); P4 network permissions: per-application blocked and approval status with right-click whitelist management; P5 anti-scan: port scan detection, events and temporary blocks; P6 LAN security: ARP/DHCP device discovery plus IPv6, DNS and name resolution security events; P7 IDS and network detection: anomaly alerts, IOC matching, Suricata rule detection and temporary blocks; P8 incidents: script delivery, LOLBin C2 and block evasion correlation with verdicts; P9 protected mode: owner-key request signing and elevated command path."
             }
             (Self::Zh, Text::UnknownProcess) => "(未知进程)",
             (Self::En, Text::UnknownProcess) => "(unknown process)",
@@ -215,7 +212,6 @@ mod tests {
             NavConnections,
             NavTraffic,
             NavProtection,
-            NavStrictWhitelist,
             NavLogs,
             NavDns,
             NavIds,

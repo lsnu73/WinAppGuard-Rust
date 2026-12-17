@@ -1,7 +1,8 @@
 //! 流量统计服务：Npcap 多网卡抓包、端口归属解析、内存聚合、周期持久化与 IPC 查询。
 
 use contracts::{
-    TrafficClearResult, TrafficConfigRequest, TrafficSeriesDto, TrafficStatusDto, TrafficView,
+    TrafficClearResult, TrafficConfigRequest, TrafficDeviceDto, TrafficSeriesDto, TrafficStatusDto,
+    TrafficView,
 };
 use corelib::{AppPaths, FileLog, JsonStateFile};
 use history::HistoryDb;
@@ -91,9 +92,27 @@ struct TrafficRuntime {
     owners: PortOwnerTable,
     settings: TrafficSettingsState,
     npcap: NpcapSnapshot,
+    devices: Vec<TrafficDeviceDto>,
     collecting: bool,
     activated: bool,
     last_error: Option<String>,
+}
+
+fn list_devices_info() -> Vec<TrafficDeviceDto> {
+    let Ok(library) = NpcapLibrary::load() else {
+        return Vec::new();
+    };
+    let Ok(devices) = library.list_devices() else {
+        return Vec::new();
+    };
+    devices
+        .into_iter()
+        .map(|device| TrafficDeviceDto {
+            active: device.is_active_non_loopback(),
+            device: device.name,
+            name: device.description,
+        })
+        .collect()
 }
 
 struct CaptureGroup {
@@ -266,6 +285,7 @@ impl TrafficService {
         }
 
         let npcap = NpcapSnapshot::from_info(&npcap_info());
+        let devices = list_devices_info();
         Self {
             inner: Arc::new(TrafficInner {
                 history,
@@ -276,6 +296,7 @@ impl TrafficService {
                     owners: PortOwnerTable::new(),
                     settings,
                     npcap,
+                    devices,
                     collecting: false,
                     activated: false,
                     last_error: None,
@@ -316,7 +337,7 @@ impl TrafficService {
             let mut runtime = self.inner.lock();
             runtime.collecting = false;
             runtime.last_error = None;
-            return Ok("流量统计已暂停（paused=true）".to_string());
+            return Ok("流量统计已暂停".to_string());
         }
 
         let info = npcap_info();
@@ -363,6 +384,15 @@ impl TrafficService {
             }
         };
 
+        let device_info: Vec<TrafficDeviceDto> = devices
+            .iter()
+            .map(|device| TrafficDeviceDto {
+                active: device.is_active_non_loopback(),
+                device: device.name.clone(),
+                name: device.description.clone(),
+            })
+            .collect();
+        self.inner.lock().devices = device_info;
         let selected = select_devices(&devices, device_name.as_str(), default_route_only);
         if selected.is_empty() {
             let message = if device_name.trim().is_empty() {
@@ -584,8 +614,23 @@ impl TrafficService {
         self.query_at(corelib::clock::now_unix_ms())
     }
 
+    pub fn module_status(&self) -> (bool, bool, Option<String>) {
+        let runtime = self.inner.lock();
+        (
+            runtime.settings.paused,
+            runtime.collecting,
+            runtime.last_error.clone(),
+        )
+    }
+
     /// 以指定时间构建视图（便于确定性单测）。
     pub fn query_at(&self, now_ms: i64) -> TrafficView {
+        if self.inner.lock().devices.is_empty() {
+            let devices = list_devices_info();
+            if !devices.is_empty() {
+                self.inner.lock().devices = devices;
+            }
+        }
         let runtime = self.inner.lock();
         let programs = runtime.aggregator.programs_sorted(now_ms);
         let adapters = runtime.aggregator.adapters();
@@ -627,6 +672,7 @@ impl TrafficService {
             status,
             series,
             adapters,
+            devices: runtime.devices.clone(),
         }
     }
 
@@ -1136,11 +1182,14 @@ mod tests {
         assert_eq!(view.status.rate_out_bps, 1300 / 3);
         assert_eq!(view.status.pps, 5);
         assert_eq!(view.status.dropped, 0);
-        assert_eq!(view.series.bytes_in.len(), 300);
-        assert_eq!(view.series.bytes_out.len(), 300);
+        assert_eq!(view.series.bytes_in.len(), traffic::SERIES_POINTS);
+        assert_eq!(view.series.bytes_out.len(), traffic::SERIES_POINTS);
         assert_eq!(*view.series.bytes_in.last().unwrap(), 3290);
         assert_eq!(*view.series.bytes_out.last().unwrap(), 1300);
-        assert_eq!(view.series.start_unix_ms, (BASE_SEC - 299) * 1000);
+        assert_eq!(
+            view.series.start_unix_ms,
+            (BASE_SEC - (traffic::SERIES_POINTS as i64 - 1)) * 1000
+        );
 
         cleanup(service, base);
     }

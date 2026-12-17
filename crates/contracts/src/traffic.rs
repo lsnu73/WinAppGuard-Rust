@@ -81,6 +81,15 @@ pub struct TrafficSeriesDto {
     pub bytes_out: Vec<u64>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficDeviceDto {
+    pub device: String,
+    pub name: String,
+    #[serde(default)]
+    pub active: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrafficView {
@@ -88,6 +97,8 @@ pub struct TrafficView {
     pub status: TrafficStatusDto,
     pub series: TrafficSeriesDto,
     pub adapters: Vec<TrafficAdapterDto>,
+    #[serde(default)]
+    pub devices: Vec<TrafficDeviceDto>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

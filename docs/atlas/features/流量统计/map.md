@@ -4,10 +4,10 @@
 
 ### traffic  `crates/traffic/`
 
-- 职责：维护本地 TCP/UDP 端口归属表、程序/网卡流量聚合、实时速率与 5 分钟曲线、累计加载/导出。
+- 职责：维护本地 TCP/UDP 端口归属表、程序/网卡流量聚合、实时速率与 10 分钟曲线、累计加载/导出。
 - 对外暴露：`PortOwnerTable`、`PortOwner`、`resolve_endpoint`、`TrafficAggregator`、`TrafficRates`。
 - 关键依赖：`svc` → `traffic` → `npcap` + `corelib` + `contracts`；不直接访问 SQLite 或启动线程。
-- 隐性牵连：修改 `PortOwnerTable` 端口匹配/端口冲突规则会影响程序归属与 `unattributed`；修改 `TrafficAggregator` 桶数量/键格式会影响 5 分钟曲线、排序与持久化恢复；修改 DTO 字段需同步 `crates/contracts/src/traffic.rs` 与 `crates/svc/src/traffic.rs`。
+- 隐性牵连：修改 `PortOwnerTable` 端口匹配/端口冲突规则会影响程序归属与 `unattributed`；修改 `TrafficAggregator` 桶数量/键格式会影响 10 分钟曲线、排序与持久化恢复；修改 DTO 字段需同步 `crates/contracts/src/traffic.rs`（含 `TrafficDeviceDto`）与 `crates/svc/src/traffic.rs`；修改网卡选择字段需同步 UI `traffic_adapter_select` 与 `TrafficConfigRequest`。
 - 相关约束：[INV-013](../../invariants.md)、[INV-014](../../invariants.md)
 - 代码索引：见 [README.md](README.md)
 - 易错点：见 [pitfalls/Npcap设备flags常量与实机相反.md](pitfalls/Npcap设备flags常量与实机相反.md)、[pitfalls/采样后的PPS不能反推采样因子.md](pitfalls/采样后的PPS不能反推采样因子.md)

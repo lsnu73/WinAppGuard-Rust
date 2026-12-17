@@ -1,11 +1,11 @@
-//! 流量内存聚合：程序维度、网卡维度、5 分钟曲线与速率。
+//! 流量内存聚合：程序维度、网卡维度、10 分钟曲线与速率。
 
 use crate::owner::PortOwner;
 use crate::TrafficDirection;
 use contracts::{TrafficAdapterDto, TrafficProgramDto, TrafficSeriesDto};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-pub const SERIES_POINTS: usize = 300;
+pub const SERIES_POINTS: usize = 600;
 pub const SERIES_INTERVAL_MS: u32 = 1000;
 pub const SERIES_WINDOW_SECS: i64 = SERIES_POINTS as i64;
 const RATE_WINDOW_SECS: i64 = 3;
@@ -413,7 +413,7 @@ impl TrafficAggregator {
         self.buckets.retain(|sec, _| *sec >= cutoff);
     }
 
-    /// 周期推进：裁剪 300 秒窗口外的桶并记录当前时间。
+    /// 周期推进：裁剪 600 秒窗口外的桶并记录当前时间。
     pub fn tick(&mut self, now_ms: i64) {
         let sec = Self::second_of(now_ms);
         self.prune_buckets(sec);
@@ -447,7 +447,7 @@ impl TrafficAggregator {
         }
     }
 
-    /// 最近 300 秒（旧 → 新，缺秒补 0）的上下行字节曲线。
+    /// 最近 600 秒（旧 → 新，缺秒补 0）的上下行字节曲线。
     pub fn series(&self, now_ms: i64) -> TrafficSeriesDto {
         let now_sec = Self::second_of(now_ms);
         let start_sec = now_sec - SERIES_WINDOW_SECS + 1;
@@ -740,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn series_aligns_300_seconds_and_pads_missing_seconds_with_zero() {
+    fn series_aligns_600_seconds_and_pads_missing_seconds_with_zero() {
         let mut agg = TrafficAggregator::new();
         agg.observe(
             "dev0",
@@ -782,7 +782,7 @@ mod tests {
         assert_eq!(series.bytes_out[SERIES_POINTS - 1], 0);
         assert_eq!(series.bytes_in[SERIES_POINTS - 3], 0);
 
-        // 推进 60 秒：旧数据仍在 300 秒窗口内但位置前移
+        // 推进 60 秒：旧数据仍在 600 秒窗口内但位置前移
         agg.tick(BASE_MS + 60_000);
         let later = agg.series(BASE_MS + 60_000);
         assert_eq!(later.bytes_in.len(), SERIES_POINTS);
@@ -790,20 +790,20 @@ mod tests {
             later.start_unix_ms,
             (BASE_SEC + 60 - SERIES_POINTS as i64 + 1) * 1000
         );
-        assert_eq!(later.bytes_in[239], 100);
-        assert_eq!(later.bytes_out[239], 200);
-        assert_eq!(later.bytes_in[240], 400);
-        assert_eq!(later.bytes_out[240], 0);
+        assert_eq!(later.bytes_in[539], 100);
+        assert_eq!(later.bytes_out[539], 200);
+        assert_eq!(later.bytes_in[540], 400);
+        assert_eq!(later.bytes_out[540], 0);
 
-        // 再推进到 301 秒后：旧桶被裁剪/补零
-        agg.tick(BASE_MS + 301_000);
-        let later = agg.series(BASE_MS + 301_000);
+        // 再推进到 601 秒后：旧桶被裁剪/补零
+        agg.tick(BASE_MS + 601_000);
+        let later = agg.series(BASE_MS + 601_000);
         assert_eq!(later.bytes_in.len(), SERIES_POINTS);
         assert!(later.bytes_in.iter().all(|v| *v == 0));
         assert!(later.bytes_out.iter().all(|v| *v == 0));
         assert_eq!(
             later.start_unix_ms,
-            (BASE_SEC + 301 - SERIES_POINTS as i64 + 1) * 1000
+            (BASE_SEC + 601 - SERIES_POINTS as i64 + 1) * 1000
         );
     }
 
