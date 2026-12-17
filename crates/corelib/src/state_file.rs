@@ -1,9 +1,15 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use thiserror::Error;
+
+static PATH_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Error)]
 pub enum StateError {
@@ -62,6 +68,17 @@ impl<T: Serialize + DeserializeOwned> JsonStateFile<T> {
         &self.path
     }
 
+    /// 同一状态文件（规范化后的绝对路径，大小写不敏感）共享的进程内锁。
+    fn lock_for_path(&self) -> Arc<Mutex<()>> {
+        let absolute = std::path::absolute(&self.path).unwrap_or_else(|_| self.path.clone());
+        let key = PathBuf::from(absolute.to_string_lossy().to_lowercase());
+        let registry = PATH_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut map = registry.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
     /// 读取状态文件。
     ///
     /// - 文件不存在：`Ok(None)`
@@ -69,6 +86,12 @@ impl<T: Serialize + DeserializeOwned> JsonStateFile<T> {
     /// - 内容损坏：把原文件重命名为 `<file>.corrupt-<timestamp>` 后返回 `Corrupt`，绝不静默覆盖
     /// - schema 高于当前版本：返回 `UnsupportedSchema`，不改动原文件
     pub fn load(&self) -> Result<Option<LoadOutcome<T>>, StateError> {
+        let lock = self.lock_for_path();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.load_locked()
+    }
+
+    fn load_locked(&self) -> Result<Option<LoadOutcome<T>>, StateError> {
         let raw = match fs::read_to_string(&self.path) {
             Ok(raw) => raw,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -125,7 +148,14 @@ impl<T: Serialize + DeserializeOwned> JsonStateFile<T> {
     }
 
     /// 原子写入：先写同目录临时文件并 `sync_all`，再重命名覆盖目标。
+    /// 同一路径的读写通过进程内锁串行化，临时文件使用 pid + 进程内唯一序号命名。
     pub fn save(&self, value: &T) -> Result<(), StateError> {
+        let lock = self.lock_for_path();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.save_locked(value)
+    }
+
+    fn save_locked(&self, value: &T) -> Result<(), StateError> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -137,10 +167,15 @@ impl<T: Serialize + DeserializeOwned> JsonStateFile<T> {
         let bytes = serde_json::to_vec_pretty(&envelope).map_err(StateError::Serialize)?;
 
         let tmp = self.tmp_path();
-        {
+        let write_result = (|| -> Result<(), StateError> {
             let mut file = fs::File::create(&tmp)?;
             file.write_all(&bytes)?;
             file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
         }
 
         if let Err(err) = fs::rename(&tmp, &self.path) {
@@ -152,7 +187,8 @@ impl<T: Serialize + DeserializeOwned> JsonStateFile<T> {
 
     fn tmp_path(&self) -> PathBuf {
         let mut name = self.path.as_os_str().to_os_string();
-        name.push(format!(".tmp-{}", std::process::id()));
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        name.push(format!(".tmp-{}-{}", std::process::id(), seq));
         PathBuf::from(name)
     }
 
@@ -333,6 +369,170 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
             .collect();
         assert!(leftovers.is_empty(), "保存后不应残留临时文件");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn temp_file_leftovers(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp-"))
+            .collect()
+    }
+
+    #[test]
+    fn concurrent_saves_are_complete_and_leave_no_temp_files() {
+        let dir = temp_dir("concurrent-save");
+        let path = dir.join("state.json");
+        let file = std::sync::Arc::new(JsonStateFile::<Sample>::new(&path, 2));
+        let mut handles = Vec::new();
+        for writer in 0..8u32 {
+            let file = file.clone();
+            handles.push(std::thread::spawn(move || {
+                for round in 0..50u32 {
+                    let value = Sample {
+                        enabled: writer.is_multiple_of(2),
+                        count: writer * 1000 + round,
+                    };
+                    file.save(&value).unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let loaded = file.load().unwrap().unwrap();
+        let writer = loaded.value.count / 1000;
+        assert!(writer < 8);
+        assert_eq!(loaded.value.enabled, writer.is_multiple_of(2));
+        assert_eq!(loaded.schema, 2);
+        let leftovers = temp_file_leftovers(&dir);
+        assert!(
+            leftovers.is_empty(),
+            "并发保存后不应残留临时文件: {leftovers:?}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn concurrent_load_and_save_never_observe_torn_values() {
+        let dir = temp_dir("concurrent-load-save");
+        let path = dir.join("state.json");
+        let file = std::sync::Arc::new(JsonStateFile::<Sample>::new(&path, 2));
+        file.save(&Sample {
+            enabled: true,
+            count: 0,
+        })
+        .unwrap();
+
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut writers = Vec::new();
+        for writer in 0..4u32 {
+            let file = file.clone();
+            writers.push(std::thread::spawn(move || {
+                for round in 0..80u32 {
+                    let value = Sample {
+                        enabled: writer.is_multiple_of(2),
+                        count: writer * 100 + round,
+                    };
+                    file.save(&value).unwrap();
+                }
+            }));
+        }
+        let reader_file = file.clone();
+        let reader_stop = stop.clone();
+        let reader = std::thread::spawn(move || {
+            let mut reads = 0usize;
+            while reads < 50 || !reader_stop.load(Ordering::Relaxed) {
+                let loaded = reader_file.load().unwrap().unwrap();
+                let writer = loaded.value.count / 100;
+                assert!(writer < 4, "读取到不完整的值: {:?}", loaded.value);
+                assert_eq!(loaded.value.enabled, writer.is_multiple_of(2));
+                reads += 1;
+            }
+            reads
+        });
+        for handle in writers {
+            handle.join().unwrap();
+        }
+        stop.store(true, Ordering::Relaxed);
+        let reads = reader.join().unwrap();
+        assert!(reads >= 50);
+
+        let leftovers = temp_file_leftovers(&dir);
+        assert!(
+            leftovers.is_empty(),
+            "并发读写后不应残留临时文件: {leftovers:?}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn different_paths_save_independently() {
+        let dir = temp_dir("independent-paths");
+        let path_a = dir.join("a.json");
+        let path_b = dir.join("b.json");
+        let file_a = JsonStateFile::<Sample>::new(&path_a, 2);
+        let file_b = JsonStateFile::<Sample>::new(&path_b, 2);
+        let handle_a = {
+            let value_fn = |round: u32| Sample {
+                enabled: true,
+                count: round,
+            };
+            std::thread::spawn(move || {
+                for round in 0..40u32 {
+                    file_a.save(&value_fn(round)).unwrap();
+                }
+                file_a
+            })
+        };
+        let handle_b = {
+            let value_fn = |round: u32| Sample {
+                enabled: false,
+                count: 100 + round,
+            };
+            std::thread::spawn(move || {
+                for round in 0..40u32 {
+                    file_b.save(&value_fn(round)).unwrap();
+                }
+                file_b
+            })
+        };
+        let file_a = handle_a.join().unwrap();
+        let file_b = handle_b.join().unwrap();
+        let loaded_a = file_a.load().unwrap().unwrap().value;
+        let loaded_b = file_b.load().unwrap().unwrap().value;
+        assert_eq!(
+            loaded_a,
+            Sample {
+                enabled: true,
+                count: 39
+            }
+        );
+        assert_eq!(
+            loaded_b,
+            Sample {
+                enabled: false,
+                count: 139
+            }
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_lock_is_shared_for_case_insensitive_paths() {
+        let dir = temp_dir("case-lock");
+        let mixed = dir.join("state.json");
+        let upper = PathBuf::from(mixed.to_string_lossy().to_uppercase());
+        let file_a = JsonStateFile::<Sample>::new(&mixed, 2);
+        let file_b = JsonStateFile::<Sample>::new(&upper, 2);
+        assert!(Arc::ptr_eq(
+            &file_a.lock_for_path(),
+            &file_b.lock_for_path()
+        ));
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -18,6 +18,28 @@ use crate::vendor::vendor_for_mac;
 const MAX_DEVICES: usize = 512;
 const COOLDOWN_MS: i64 = 60_000;
 const MAX_HOSTNAME_HINTS: usize = 1024;
+const RUNTIME_TTL_MS: i64 = 30 * 60 * 1000;
+const MAX_RUNTIME_ENTRIES: usize = 4096;
+const MAX_DNS_ANSWERS: usize = 32;
+const MAX_IPS_PER_NAME: usize = 8;
+const MAX_DNS_SERVERS: usize = 64;
+const MAX_LEARNED_EXTRAS: usize = 128;
+const MAX_TRUSTED: usize = 128;
+
+#[derive(Debug, Clone)]
+struct Timed<T> {
+    value: T,
+    last_seen_ms: i64,
+}
+
+impl<T> Timed<T> {
+    fn new(value: T, now_ms: i64) -> Self {
+        Self {
+            value,
+            last_seen_ms: now_ms,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanDevice {
@@ -42,23 +64,23 @@ pub struct LanAnalyzer {
     trusted: Vec<String>,
     local_addresses: Vec<String>,
     devices: Vec<LanDevice>,
-    hostname_hints: HashMap<String, String>,
+    hostname_hints: HashMap<String, Timed<String>>,
 
-    arp_bindings: HashMap<String, String>,
+    arp_bindings: HashMap<String, Timed<String>>,
     dhcp_server: Option<String>,
     dhcp_gateway: Option<String>,
     dhcpv6_server: Option<String>,
 
     ra_router: Option<String>,
     ra_prefix: Option<String>,
-    na_bindings: HashMap<String, String>,
+    na_bindings: HashMap<String, Timed<String>>,
 
     dns_servers: Vec<String>,
-    dns_name_answers: HashMap<String, BTreeSet<String>>,
+    dns_name_answers: HashMap<String, Timed<BTreeSet<String>>>,
     learned_extras: Vec<String>,
 
-    name_to_ips: HashMap<String, BTreeSet<String>>,
-    ip_to_name: HashMap<String, String>,
+    name_to_ips: HashMap<String, Timed<BTreeSet<String>>>,
+    ip_to_name: HashMap<String, Timed<String>>,
 
     cooldowns: HashMap<String, i64>,
 }
@@ -105,7 +127,7 @@ impl LanAnalyzer {
         self.trusted.clear();
         for item in trusted {
             if let Some(token) = canonical_address_token(item) {
-                push_unique_vec(&mut self.trusted, &token);
+                push_unique_bounded(&mut self.trusted, &token, MAX_TRUSTED);
             }
         }
     }
@@ -260,6 +282,21 @@ impl LanAnalyzer {
         self.cooldowns.clear();
     }
 
+    /// 清理只在运行时使用的观察状态（冷却、DNS/名称缓存、ARP/NA 绑定、主机名提示），
+    /// 避免长期运行或被伪造流量撑爆内存。不清理设备表、信任列表与关键基线。
+    ///
+    /// 返回删除的条目总数。
+    pub fn prune_runtime_state(&mut self, now_ms: i64) -> usize {
+        let mut removed = prune_cooldowns(&mut self.cooldowns, now_ms);
+        removed += prune_timed_map(&mut self.dns_name_answers, now_ms);
+        removed += prune_timed_map(&mut self.name_to_ips, now_ms);
+        removed += prune_timed_map(&mut self.ip_to_name, now_ms);
+        removed += prune_timed_map(&mut self.arp_bindings, now_ms);
+        removed += prune_timed_map(&mut self.na_bindings, now_ms);
+        removed += prune_timed_map(&mut self.hostname_hints, now_ms);
+        removed
+    }
+
     fn cooldown_allow(&mut self, category: &str, key: &str, now_ms: i64) -> bool {
         let full_key = format!("{category}|{key}");
         if let Some(last) = self.cooldowns.get(&full_key) {
@@ -268,6 +305,9 @@ impl LanAnalyzer {
             }
         }
         self.cooldowns.insert(full_key, now_ms);
+        if self.cooldowns.len() > MAX_RUNTIME_ENTRIES {
+            trim_cooldowns(&mut self.cooldowns);
+        }
         true
     }
 
@@ -282,6 +322,27 @@ impl LanAnalyzer {
                 break;
             };
             self.devices.remove(idx);
+        }
+    }
+
+    fn hostname_hint(&self, mac: &str, now_ms: i64) -> Option<String> {
+        self.hostname_hints
+            .get(mac)
+            .filter(|entry| now_ms.saturating_sub(entry.last_seen_ms) < RUNTIME_TTL_MS)
+            .map(|entry| entry.value.clone())
+    }
+
+    fn insert_hostname_hint(&mut self, mac: String, hostname: String, now_ms: i64) {
+        match self.hostname_hints.get_mut(&mac) {
+            Some(entry) => {
+                entry.value = hostname;
+                entry.last_seen_ms = entry.last_seen_ms.max(now_ms);
+            }
+            None => {
+                self.hostname_hints
+                    .insert(mac, Timed::new(hostname, now_ms));
+                trim_timed_map_to(&mut self.hostname_hints, MAX_HOSTNAME_HINTS);
+            }
         }
     }
 
@@ -303,7 +364,7 @@ impl LanAnalyzer {
         }
         let ip_norm = ip_addr.to_string();
         let host_from_arg = hostname.map(clean_hostname).filter(|h| !h.is_empty());
-        let host = host_from_arg.or_else(|| self.hostname_hints.get(&mac_norm).cloned());
+        let host = host_from_arg.or_else(|| self.hostname_hint(&mac_norm, now_ms));
         let idx = self
             .devices
             .iter()
@@ -365,22 +426,17 @@ impl LanAnalyzer {
         let eth_mac = format_mac(&eth.src_mac);
         self.upsert_device(&sip, &smac, None, now_ms);
         let trusted = self.is_trusted(&sip) || self.is_trusted(&smac) || self.is_trusted(&eth_mac);
-        match self.arp_bindings.get(&sip).cloned() {
-            None => {
-                self.arp_bindings.insert(sip, smac);
+        match record_binding(&mut self.arp_bindings, sip.clone(), smac.clone(), now_ms) {
+            Some(old) if !trusted && self.cooldown_allow("arp", &sip, now_ms) => {
+                events.push(draft(
+                    "arp",
+                    "high",
+                    &sip,
+                    &smac,
+                    format!("ARP 映射变化/疑似欺骗: {sip} 原 {old} 现 {smac}"),
+                ));
             }
-            Some(old) if old == smac => {}
-            Some(old) => {
-                if !trusted && self.cooldown_allow("arp", &sip, now_ms) {
-                    events.push(draft(
-                        "arp",
-                        "high",
-                        &sip,
-                        &smac,
-                        format!("ARP 映射变化/疑似欺骗: {sip} 原 {old} 现 {smac}"),
-                    ));
-                }
-            }
+            _ => {}
         }
     }
 
@@ -473,12 +529,7 @@ impl LanAnalyzer {
             let client_mac = format_mac(&msg.chaddr);
             if let Some(h) = &msg.hostname {
                 if !h.is_empty() {
-                    if self.hostname_hints.len() >= MAX_HOSTNAME_HINTS
-                        && !self.hostname_hints.contains_key(&client_mac)
-                    {
-                        self.hostname_hints.clear();
-                    }
-                    self.hostname_hints.insert(client_mac.clone(), h.clone());
+                    self.insert_hostname_hint(client_mac.clone(), h.clone(), now_ms);
                 }
             }
             let assigned = if is_usable_ipv4(msg.ciaddr) {
@@ -497,7 +548,7 @@ impl LanAnalyzer {
                 let hint = msg
                     .hostname
                     .clone()
-                    .or_else(|| self.hostname_hints.get(&client_mac).cloned());
+                    .or_else(|| self.hostname_hint(&client_mac, now_ms));
                 self.upsert_device(&ip_str, &client_mac, hint.as_deref(), now_ms);
             }
             self.upsert_device(src_ip, src_mac, None, now_ms);
@@ -527,7 +578,11 @@ impl LanAnalyzer {
                     if is_allowed {
                         for dns in &msg.dns_servers {
                             if is_usable_ipv4(*dns) {
-                                push_unique_vec(&mut self.learned_extras, &dns.to_string());
+                                push_unique_bounded(
+                                    &mut self.learned_extras,
+                                    &dns.to_string(),
+                                    MAX_LEARNED_EXTRAS,
+                                );
                             }
                         }
                     }
@@ -744,23 +799,24 @@ impl LanAnalyzer {
         self.upsert_device(&target_str, &mac_str, None, now_ms);
         let trusted =
             self.is_trusted(src_ip) || self.is_trusted(eth_mac) || self.is_trusted(&mac_str);
-        let existing = self.na_bindings.get(&target_str).cloned();
-        match existing {
-            None => {
-                self.na_bindings.insert(target_str, mac_str);
+        match record_binding(
+            &mut self.na_bindings,
+            target_str.clone(),
+            mac_str.clone(),
+            now_ms,
+        ) {
+            Some(old)
+                if !trusted && self.cooldown_allow("ipv6", &format!("na|{target_str}"), now_ms) =>
+            {
+                events.push(draft(
+                    "ipv6",
+                    "high",
+                    src_ip,
+                    eth_mac,
+                    format!("IPv6 邻居映射变化/疑似欺骗: {target_str} 原 {old} 现 {mac_str}"),
+                ));
             }
-            Some(old) if old == mac_str => {}
-            Some(old) => {
-                if !trusted && self.cooldown_allow("ipv6", &format!("na|{target_str}"), now_ms) {
-                    events.push(draft(
-                        "ipv6",
-                        "high",
-                        src_ip,
-                        eth_mac,
-                        format!("IPv6 邻居映射变化/疑似欺骗: {target_str} 原 {old} 现 {mac_str}"),
-                    ));
-                }
-            }
+            _ => {}
         }
     }
 
@@ -848,7 +904,11 @@ impl LanAnalyzer {
             if is_allowed {
                 for dns in &msg.dns_servers {
                     if is_usable_ipv6(*dns) {
-                        push_unique_vec(&mut self.learned_extras, &dns.to_string());
+                        push_unique_bounded(
+                            &mut self.learned_extras,
+                            &dns.to_string(),
+                            MAX_LEARNED_EXTRAS,
+                        );
                     }
                 }
             }
@@ -876,14 +936,14 @@ impl LanAnalyzer {
         let allowed = if trusted_active {
             if src_trusted {
                 if !in_baseline {
-                    self.dns_servers.push(src_ip.to_string());
+                    push_unique_bounded(&mut self.dns_servers, src_ip, MAX_DNS_SERVERS);
                 }
                 true
             } else {
                 false
             }
         } else if self.dns_servers.is_empty() {
-            self.dns_servers.push(src_ip.to_string());
+            push_unique_bounded(&mut self.dns_servers, src_ip, MAX_DNS_SERVERS);
             true
         } else {
             in_baseline
@@ -910,16 +970,18 @@ impl LanAnalyzer {
             .iter()
             .filter(|a| is_usable_source_ip(&a.ip))
             .map(|a| a.ip.to_string())
+            .take(MAX_DNS_ANSWERS)
             .collect();
         if answers.is_empty() {
             return;
         }
-        match self.dns_name_answers.get(&qname).cloned() {
+        let existing = self.dns_name_answers.get(&qname).map(|e| e.value.clone());
+        match existing {
             None => {
-                self.dns_name_answers.insert(qname, answers);
+                self.insert_dns_answers(qname, answers, now_ms);
             }
             Some(base) if base.is_empty() => {
-                self.dns_name_answers.insert(qname, answers);
+                self.insert_dns_answers(qname, answers, now_ms);
             }
             Some(base) => {
                 if !answers.is_subset(&base)
@@ -934,9 +996,20 @@ impl LanAnalyzer {
                         src_mac,
                         format!("DNS 解析结果变化/疑似 DNS 劫持: {qname} 原 {old} 现 {new}"),
                     ));
-                    self.dns_name_answers.insert(qname, answers);
+                    self.insert_dns_answers(qname, answers, now_ms);
+                } else if let Some(entry) = self.dns_name_answers.get_mut(&qname) {
+                    entry.last_seen_ms = entry.last_seen_ms.max(now_ms);
                 }
             }
+        }
+    }
+
+    fn insert_dns_answers(&mut self, qname: String, answers: BTreeSet<String>, now_ms: i64) {
+        let answers: BTreeSet<String> = answers.into_iter().take(MAX_DNS_ANSWERS).collect();
+        self.dns_name_answers
+            .insert(qname, Timed::new(answers, now_ms));
+        if self.dns_name_answers.len() > MAX_RUNTIME_ENTRIES {
+            trim_timed_map(&mut self.dns_name_answers);
         }
     }
 
@@ -1004,7 +1077,10 @@ impl LanAnalyzer {
             if !grouped.contains_key(&name) {
                 order.push(name.clone());
             }
-            grouped.entry(name).or_default().insert(ip);
+            let ips = grouped.entry(name).or_default();
+            if ips.len() < MAX_IPS_PER_NAME || ips.contains(&ip) {
+                ips.insert(ip);
+            }
         }
         for name in order {
             let Some(ips) = grouped.get(&name) else {
@@ -1016,12 +1092,12 @@ impl LanAnalyzer {
             let name_conflict = self
                 .name_to_ips
                 .get(&name)
-                .map(|existing| !existing.is_empty() && !existing.is_superset(ips))
+                .map(|existing| !existing.value.is_empty() && !existing.value.is_superset(ips))
                 .unwrap_or(false);
             let ip_conflict = ips.iter().any(|ip| {
                 self.ip_to_name
                     .get(ip)
-                    .map(|existing_name| existing_name != &name)
+                    .map(|existing| existing.value != name)
                     .unwrap_or(false)
             });
             if name_conflict || ip_conflict {
@@ -1029,7 +1105,9 @@ impl LanAnalyzer {
                     let old_desc = self
                         .name_to_ips
                         .get(&name)
-                        .map(|existing| existing.iter().cloned().collect::<Vec<_>>().join(","))
+                        .map(|existing| {
+                            existing.value.iter().cloned().collect::<Vec<_>>().join(",")
+                        })
                         .unwrap_or_default();
                     let new_desc = ips.iter().cloned().collect::<Vec<_>>().join(",");
                     let summary = if name_conflict {
@@ -1041,12 +1119,30 @@ impl LanAnalyzer {
                 }
                 continue;
             }
-            let entry = self.name_to_ips.entry(name.clone()).or_default();
+            let entry = self
+                .name_to_ips
+                .entry(name.clone())
+                .or_insert_with(|| Timed::new(BTreeSet::new(), now_ms));
+            entry.last_seen_ms = entry.last_seen_ms.max(now_ms);
             for ip in ips {
-                entry.insert(ip.clone());
-                self.ip_to_name
-                    .entry(ip.clone())
-                    .or_insert_with(|| name.clone());
+                if entry.value.len() < MAX_IPS_PER_NAME || entry.value.contains(ip) {
+                    entry.value.insert(ip.clone());
+                }
+                match self.ip_to_name.get_mut(ip) {
+                    Some(existing) => {
+                        existing.last_seen_ms = existing.last_seen_ms.max(now_ms);
+                    }
+                    None => {
+                        self.ip_to_name
+                            .insert(ip.clone(), Timed::new(name.clone(), now_ms));
+                    }
+                }
+            }
+            if self.name_to_ips.len() > MAX_RUNTIME_ENTRIES {
+                trim_timed_map(&mut self.name_to_ips);
+            }
+            if self.ip_to_name.len() > MAX_RUNTIME_ENTRIES {
+                trim_timed_map(&mut self.ip_to_name);
             }
             if ips.iter().any(|ip| ip.as_str() == src_ip) {
                 if let Some(mac_bytes) = parse_mac(src_mac) {
@@ -1078,5 +1174,318 @@ fn draft(
 fn push_unique_vec(list: &mut Vec<String>, value: &str) {
     if !value.is_empty() && !list.iter().any(|item| item == value) {
         list.push(value.to_string());
+    }
+}
+
+fn push_unique_bounded(list: &mut Vec<String>, value: &str, max: usize) {
+    if value.is_empty() || list.iter().any(|item| item == value) {
+        return;
+    }
+    list.push(value.to_string());
+    if list.len() > max {
+        let overflow = list.len() - max;
+        list.drain(..overflow);
+    }
+}
+
+fn record_binding(
+    map: &mut HashMap<String, Timed<String>>,
+    key: String,
+    mac: String,
+    now_ms: i64,
+) -> Option<String> {
+    match map.get_mut(&key) {
+        Some(entry) => {
+            entry.last_seen_ms = entry.last_seen_ms.max(now_ms);
+            if entry.value == mac {
+                None
+            } else {
+                Some(entry.value.clone())
+            }
+        }
+        None => {
+            map.insert(key, Timed::new(mac, now_ms));
+            trim_timed_map(map);
+            None
+        }
+    }
+}
+
+fn prune_timed_map<T>(map: &mut HashMap<String, Timed<T>>, now_ms: i64) -> usize {
+    let before = map.len();
+    map.retain(|_, entry| now_ms.saturating_sub(entry.last_seen_ms) < RUNTIME_TTL_MS);
+    let mut removed = before - map.len();
+    removed += trim_timed_map(map);
+    removed
+}
+
+fn trim_timed_map<T>(map: &mut HashMap<String, Timed<T>>) -> usize {
+    trim_timed_map_to(map, MAX_RUNTIME_ENTRIES)
+}
+
+fn trim_timed_map_to<T>(map: &mut HashMap<String, Timed<T>>, max: usize) -> usize {
+    if map.len() <= max {
+        return 0;
+    }
+    let target = max.saturating_mul(9) / 10;
+    let overflow = map.len() - target;
+    let mut entries: Vec<(String, i64)> = map
+        .iter()
+        .map(|(key, entry)| (key.clone(), entry.last_seen_ms))
+        .collect();
+    entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let before = map.len();
+    for (key, _) in entries.into_iter().take(overflow) {
+        map.remove(&key);
+    }
+    before - map.len()
+}
+
+fn prune_cooldowns(map: &mut HashMap<String, i64>, now_ms: i64) -> usize {
+    let before = map.len();
+    map.retain(|_, last| now_ms.saturating_sub(*last) < RUNTIME_TTL_MS);
+    let mut removed = before - map.len();
+    removed += trim_cooldowns(map);
+    removed
+}
+
+fn trim_cooldowns(map: &mut HashMap<String, i64>) -> usize {
+    if map.len() <= MAX_RUNTIME_ENTRIES {
+        return 0;
+    }
+    let target = MAX_RUNTIME_ENTRIES * 9 / 10;
+    let overflow = map.len() - target;
+    let mut entries: Vec<(String, i64)> =
+        map.iter().map(|(key, last)| (key.clone(), *last)).collect();
+    entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let before = map.len();
+    for (key, _) in entries.into_iter().take(overflow) {
+        map.remove(&key);
+    }
+    before - map.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seeded_analyzer() -> LanAnalyzer {
+        let mut analyzer = LanAnalyzer::new();
+        analyzer.set_trusted(&["192.168.1.1".to_string(), "192.168.1.2".to_string()]);
+        analyzer.add_device("192.168.1.50", "02:00:00:00:00:50", "host", 1_000);
+        analyzer.dhcp_server = Some("192.168.1.1".to_string());
+        analyzer.dhcp_gateway = Some("192.168.1.1".to_string());
+        analyzer.dhcpv6_server = Some("2001:db8::1".to_string());
+        analyzer.ra_router = Some("2001:db8::1".to_string());
+        analyzer.ra_prefix = Some("2001:db8::/64".to_string());
+        analyzer.dns_servers.push("192.168.1.1".to_string());
+        analyzer.learned_extras.push("192.168.1.2".to_string());
+        analyzer
+    }
+
+    #[test]
+    fn prune_runtime_state_drops_expired_entries_but_keeps_baselines() {
+        let mut analyzer = seeded_analyzer();
+        let t0 = 1_000_000i64;
+        for i in 0..10i64 {
+            analyzer.arp_bindings.insert(
+                format!("10.0.0.{i}"),
+                Timed::new(format!("02:00:00:00:00:{i:02x}"), t0 + i),
+            );
+            analyzer.na_bindings.insert(
+                format!("2001:db8::{i}"),
+                Timed::new("02:00:00:00:00:aa".to_string(), t0 + i),
+            );
+            analyzer.hostname_hints.insert(
+                format!("02:00:00:00:01:{i:02x}"),
+                Timed::new(format!("host{i}"), t0 + i),
+            );
+            analyzer.dns_name_answers.insert(
+                format!("n{i}.example"),
+                Timed::new(BTreeSet::from([format!("10.1.0.{i}")]), t0 + i),
+            );
+            analyzer.name_to_ips.insert(
+                format!("n{i}.example"),
+                Timed::new(BTreeSet::from([format!("10.1.0.{i}")]), t0 + i),
+            );
+            analyzer.ip_to_name.insert(
+                format!("10.1.0.{i}"),
+                Timed::new(format!("n{i}.example"), t0 + i),
+            );
+            analyzer.cooldowns.insert(format!("arp|10.0.0.{i}"), t0 + i);
+        }
+
+        // 30 分钟内不应被清理。
+        assert_eq!(analyzer.prune_runtime_state(t0 + RUNTIME_TTL_MS - 1), 0);
+        assert_eq!(analyzer.arp_bindings.len(), 10);
+
+        // 超过 30 分钟全部运行时观察状态被清理，关键基线/设备/信任保留。
+        let removed = analyzer.prune_runtime_state(t0 + RUNTIME_TTL_MS + 10);
+        assert_eq!(removed, 70);
+        assert!(analyzer.arp_bindings.is_empty());
+        assert!(analyzer.na_bindings.is_empty());
+        assert!(analyzer.hostname_hints.is_empty());
+        assert!(analyzer.dns_name_answers.is_empty());
+        assert!(analyzer.name_to_ips.is_empty());
+        assert!(analyzer.ip_to_name.is_empty());
+        assert!(analyzer.cooldowns.is_empty());
+
+        assert_eq!(analyzer.trusted.len(), 2);
+        assert!(analyzer.is_trusted("192.168.1.1"));
+        assert!(analyzer.devices().iter().any(|d| d.ip == "192.168.1.50"));
+        assert_eq!(analyzer.dhcp_server.as_deref(), Some("192.168.1.1"));
+        assert_eq!(analyzer.dhcp_gateway.as_deref(), Some("192.168.1.1"));
+        assert_eq!(analyzer.dhcpv6_server.as_deref(), Some("2001:db8::1"));
+        assert_eq!(analyzer.ra_router.as_deref(), Some("2001:db8::1"));
+        assert_eq!(analyzer.ra_prefix.as_deref(), Some("2001:db8::/64"));
+        assert_eq!(analyzer.dns_servers, vec!["192.168.1.1".to_string()]);
+        assert_eq!(analyzer.learned_extras, vec!["192.168.1.2".to_string()]);
+    }
+
+    #[test]
+    fn prune_runtime_state_enforces_caps_by_evicting_oldest() {
+        let mut analyzer = LanAnalyzer::new();
+        let t0 = 5_000_000i64;
+        for i in 0..5000i64 {
+            analyzer.cooldowns.insert(format!("key{i}"), t0 + i);
+            analyzer.arp_bindings.insert(
+                format!("ip{i}"),
+                Timed::new("02:00:00:00:00:01".to_string(), t0 + i),
+            );
+            analyzer.dns_name_answers.insert(
+                format!("name{i}.example"),
+                Timed::new(BTreeSet::from(["10.0.0.1".to_string()]), t0 + i),
+            );
+        }
+        let removed = analyzer.prune_runtime_state(t0 + 5000);
+        assert_eq!(removed, 3 * (5000 - MAX_RUNTIME_ENTRIES * 9 / 10));
+        assert!(analyzer.cooldowns.len() <= MAX_RUNTIME_ENTRIES);
+        assert!(analyzer.arp_bindings.len() <= MAX_RUNTIME_ENTRIES);
+        assert!(analyzer.dns_name_answers.len() <= MAX_RUNTIME_ENTRIES);
+        assert!(!analyzer.cooldowns.contains_key("key0"));
+        assert!(analyzer.cooldowns.contains_key("key4999"));
+        assert!(!analyzer.arp_bindings.contains_key("ip0"));
+        assert!(analyzer.arp_bindings.contains_key("ip4999"));
+    }
+
+    #[test]
+    fn cooldown_allow_still_honors_cooldown_ms_and_prune_clears_it() {
+        let mut analyzer = LanAnalyzer::new();
+        let t0 = 10_000i64;
+        assert!(analyzer.cooldown_allow("arp", "x", t0));
+        assert!(!analyzer.cooldown_allow("arp", "x", t0 + COOLDOWN_MS - 1));
+        assert!(analyzer.cooldown_allow("arp", "x", t0 + COOLDOWN_MS));
+        assert_eq!(
+            analyzer.prune_runtime_state(t0 + COOLDOWN_MS + RUNTIME_TTL_MS - 1),
+            0
+        );
+        assert_eq!(
+            analyzer.prune_runtime_state(t0 + COOLDOWN_MS + RUNTIME_TTL_MS),
+            1
+        );
+        assert!(analyzer.cooldowns.is_empty());
+    }
+
+    #[test]
+    fn runtime_collections_are_bounded_on_insert() {
+        // trusted 去重并截断到上限。
+        let mut analyzer = LanAnalyzer::new();
+        let list: Vec<String> = (1..=200u8).map(|i| format!("10.0.1.{i}")).collect();
+        analyzer.set_trusted(&list);
+        assert_eq!(analyzer.trusted.len(), MAX_TRUSTED);
+        assert!(!analyzer.is_trusted("10.0.1.1"));
+        assert!(analyzer.is_trusted("10.0.1.200"));
+
+        // hostname_hints 超限淘汰最旧而非整表清空。
+        let t0 = 20_000i64;
+        for i in 0..1100i64 {
+            analyzer.insert_hostname_hint(
+                format!("02:00:00:00:02:{:02x}", i % 256),
+                format!("host{i}"),
+                t0 + i,
+            );
+            if i >= 256 {
+                // 使用唯一 MAC 前缀避免 key 冲突。
+                analyzer.insert_hostname_hint(
+                    format!(
+                        "02:00:00:01:{:02x}:{:02x}",
+                        (i >> 8) as u8,
+                        (i & 0xff) as u8
+                    ),
+                    format!("unique{i}"),
+                    t0 + i,
+                );
+            }
+        }
+        assert!(analyzer.hostname_hints.len() <= MAX_HOSTNAME_HINTS);
+        assert!(analyzer
+            .hostname_hints
+            .values()
+            .any(|h| h.value == "unique1099"));
+
+        // dns answers 每组最多 MAX_DNS_ANSWERS；name→IP 最多 MAX_IPS_PER_NAME。
+        let mut analyzer = LanAnalyzer::new();
+        let many_answers: BTreeSet<String> = (1..=60u8).map(|i| format!("10.2.0.{i}")).collect();
+        analyzer.insert_dns_answers("big.example".to_string(), many_answers, t0);
+        assert_eq!(
+            analyzer
+                .dns_name_answers
+                .get("big.example")
+                .unwrap()
+                .value
+                .len(),
+            MAX_DNS_ANSWERS
+        );
+
+        let pairs: Vec<(String, String)> = (1..=20u8)
+            .map(|i| ("many.local".to_string(), format!("10.3.0.{i}")))
+            .collect();
+        let mac = "02:00:00:00:03:01";
+        analyzer.process_name_pairs("10.3.0.1", mac, pairs, t0, &mut Vec::new());
+        let entry = analyzer.name_to_ips.get("many.local").unwrap();
+        assert_eq!(entry.value.len(), MAX_IPS_PER_NAME);
+        assert_eq!(analyzer.ip_to_name.len(), MAX_IPS_PER_NAME);
+        assert_eq!(
+            analyzer.ip_to_name.get("10.3.0.1").unwrap().value,
+            "many.local"
+        );
+    }
+
+    #[test]
+    fn arp_binding_conflict_still_detected_and_prune_expires_old_binding() {
+        let mut analyzer = LanAnalyzer::new();
+        let t0 = 30_000i64;
+        assert!(record_binding(
+            &mut analyzer.arp_bindings,
+            "10.4.0.1".to_string(),
+            "02:00:00:00:04:01".to_string(),
+            t0
+        )
+        .is_none());
+        assert!(record_binding(
+            &mut analyzer.arp_bindings,
+            "10.4.0.1".to_string(),
+            "02:00:00:00:04:01".to_string(),
+            t0 + 5_000
+        )
+        .is_none());
+        let conflict = record_binding(
+            &mut analyzer.arp_bindings,
+            "10.4.0.1".to_string(),
+            "02:00:00:00:04:02".to_string(),
+            t0 + 10_000,
+        );
+        assert_eq!(conflict.as_deref(), Some("02:00:00:00:04:01"));
+        // 冲突不覆盖原绑定，但刷新最近时间。
+        assert_eq!(
+            analyzer.arp_bindings.get("10.4.0.1").unwrap().value,
+            "02:00:00:00:04:01"
+        );
+        assert_eq!(analyzer.prune_runtime_state(t0 + RUNTIME_TTL_MS - 1), 0);
+        assert_eq!(
+            analyzer.prune_runtime_state(t0 + RUNTIME_TTL_MS + 10_000),
+            1
+        );
+        assert!(analyzer.arp_bindings.is_empty());
     }
 }

@@ -50,3 +50,8 @@
 | 主题模式 | 「跟随系统」「浅色/深色主题」 | `crates/ui/src/theme.rs:ThemeMode` | 界面主题三档（Auto/Light/Dark），Auto 读取系统 AppsUseLightTheme | 仅深色切换 |
 | 事件链裁决 | 「误报/已解决/允许/阻断」 | `crates/incidents/src/export.rs:verdict_incident` | 对事件链追加 verdict 节点/边并更新状态的显式裁决 | 告警已读/抑制 |
 | 诊断包 | 「diagnostic bundle」「doctor」 | `crates/ui/src/cli.rs:run` | CLI 输出的状态/健康检查/环境/日志副本目录，不含私钥与受保护配置 | 服务数据备份 |
+| 严格模式范围放行 | 「按范围白名单」「StrictAllowEntry」 | `crates/rules/src/strict.rs:plan_strict_entries` | 将允许规则整理为(程序, RuleScope)条目，Any 覆盖窄范围、extras 强制 Any、跳过 remote_ip | 整程序放行 |
+| 规则篡改巡检 | 「篡改防护」「CheckTamper」 | `crates/svc/src/rules.rs:RuleManager::check_tamper` | 周期对比内存规则与 WFP 实际过滤器/子层，缺失时重建并刷新严格模式 | 正常规则写入 |
+| 高PPS采样估算 | 「流量采样」「sampled」 | `crates/svc/src/traffic.rs:sample_factor_for_pps` | 采样前 PPS 超过 20 万时按 2/4/8/16 因子仅解析部分包并放大字节，界面标注估算 | 精确流量统计 |
+| 审计迁移状态 | 「audit_jsonl_migrated」「审计迁移」 | `crates/history/src/lib.rs:HistoryDb::audit_migration_state` | SQLite meta 中记录旧 JSONL 审计迁移完成/坏行/备份挂起状态的幂等标记 | 审计业务记录 |
+| 运行时修剪 | 「PruneRuntimeState」「局域网TTL」 | `crates/lan/src/analyzer.rs:LanAnalyzer::prune_runtime_state` | 按 30 分钟 TTL 与上限清理局域网运行时观察字典与冷却 | 显式重置基线 |

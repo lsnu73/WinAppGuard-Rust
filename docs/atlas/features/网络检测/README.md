@@ -53,15 +53,17 @@
 
 ## 7. 已知限制与注意事项
 
-- 默认关闭；不随仓库打包 Suricata、ET Open 规则与 ThreatFox dataset；规则分类在标准档外依赖启发式推断而非 C# 的完整 SID→分类索引；默认精选档分类来自契约 `default_enabled_categories`（含 `other`，与 C# 6.0 排除 `other` 有差异）。
+- 默认关闭；不随仓库打包 Suricata、ET Open 规则与 ThreatFox dataset（若用户/安装器放置 `threatfox-ips.txt` 与 `threatfox-domains.b64`，规则拼接会自动追加 3 条 dataset 规则）；规则分类在标准档外依赖启发式推断而非 C# 的完整 SID→分类索引；默认精选档分类来自契约 `default_enabled_categories`（含 `other`，与 C# 6.0 排除 `other` 有差异）。
 - 被动检测可能看到连接已建立后的流量，手工封禁只影响后续连接；无协议时封禁同时写 TCP/UDP 两条过滤器；`connection` 范围当前按远端目标 `ip-port` 实现，不包含本地端口条件。
 - `NetworkBlockService` 不持久化封禁，服务重启即清空（告警保留）；Suricata 子进程缺失/崩溃只降级为 `last_error`，不会自动重试外部引擎（重新保存配置可触发重启）。
 - 事件链可收到阻断 telemetry，但网络告警当前不自动注入 IDS（IDS 的 IOC 匹配基于 flow/DNS）。
 
+- ThreatFox dataset 集成：`netdetect::build_threatfox_dataset_rules` 生成 sid 9300001/9300002/9300003 三条规则，`RulesPlan::with_threatfox_datasets` 在 `%ProgramData%\WinAppGuard\threatfox\threatfox-ips.txt` 与 `threatfox-domains.b64` 同时存在时追加并 rule_count+3，缺失时输出注释不报错；`NetworkDetectionService` 构建 active.rules 时自动接入。
 ## 8. 业务规则
 
 - [INV-021](../../invariants.md) —— 网络检测默认关闭、缺外部组件降级、只解析协议元数据不保存载荷。
 - [INV-016](../../invariants.md) —— 手动封禁只使用动态 WFP 会话与非持久过滤器，服务停止自动撤销。
+- [INV-025](../../invariants.md) —— ThreatFox dataset 规则仅在 IP/域名文件都存在时追加，缺失不影响基础规则。
 - [INV-008](../../invariants.md) —— 网络检测写命令与告警元数据命令按权限失败关闭。
 
 ## 9. 设计理由

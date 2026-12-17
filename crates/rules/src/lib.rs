@@ -22,4 +22,4 @@ pub use naming::{
     build_ip_rule_name, build_program_rule_name, build_program_rule_name_target, RULE_PREFIX,
 };
 pub use scope::{RuleProtocol, RuleScope};
-pub use strict::plan_strict_permitted;
+pub use strict::{plan_strict_entries, plan_strict_permitted, StrictAllowEntry};

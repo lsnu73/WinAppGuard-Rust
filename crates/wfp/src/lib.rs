@@ -25,4 +25,4 @@ pub use naming::{
     description_prefix, display_name, feature_of, filter_description, is_our_description,
 };
 pub use protection::validate_program_path;
-pub use strict::StrictSession;
+pub use strict::{strict_any, StrictAllowItem, StrictAllowSource, StrictSession};

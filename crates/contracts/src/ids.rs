@@ -201,6 +201,18 @@ pub struct IdsStatusDto {
     pub ioc_matches: u64,
     #[serde(default)]
     pub ioc_last_error: Option<String>,
+    #[serde(default)]
+    pub ioc_bad_lines: usize,
+    #[serde(default)]
+    pub ioc_last_attempt_unix_ms: Option<i64>,
+    #[serde(default)]
+    pub ioc_dataset_generated_unix_ms: Option<i64>,
+    #[serde(default)]
+    pub ioc_dataset_ip_count: usize,
+    #[serde(default)]
+    pub ioc_dataset_domain_count: usize,
+    #[serde(default)]
+    pub ioc_dataset_min_confidence: i32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -261,5 +273,40 @@ mod tests {
         assert_eq!(req.ids_block_minutes, 30);
         assert!(req.ids_remove_suppression);
         assert_eq!(req.ids_suppress_hours, Some(24));
+    }
+
+    #[test]
+    fn ids_status_ioc_ops_fields_are_camel_case_and_backward_compatible() {
+        let minimal: IdsStatusDto =
+            serde_json::from_str(r#"{"enabled":true,"iocCount":3}"#).unwrap();
+        assert!(minimal.enabled);
+        assert_eq!(minimal.ioc_count, 3);
+        assert_eq!(minimal.ioc_bad_lines, 0);
+        assert_eq!(minimal.ioc_last_attempt_unix_ms, None);
+        assert_eq!(minimal.ioc_dataset_generated_unix_ms, None);
+        assert_eq!(minimal.ioc_dataset_ip_count, 0);
+        assert_eq!(minimal.ioc_dataset_domain_count, 0);
+        assert_eq!(minimal.ioc_dataset_min_confidence, 0);
+
+        let status = IdsStatusDto {
+            ioc_loaded: true,
+            ioc_count: 5,
+            ioc_bad_lines: 2,
+            ioc_last_attempt_unix_ms: Some(1_795_871_107_000),
+            ioc_dataset_generated_unix_ms: Some(1_795_871_106_000),
+            ioc_dataset_ip_count: 10,
+            ioc_dataset_domain_count: 20,
+            ioc_dataset_min_confidence: 75,
+            ..IdsStatusDto::default()
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        assert!(json.contains("\"iocBadLines\":2"));
+        assert!(json.contains("\"iocLastAttemptUnixMs\":1795871107000"));
+        assert!(json.contains("\"iocDatasetGeneratedUnixMs\":1795871106000"));
+        assert!(json.contains("\"iocDatasetIpCount\":10"));
+        assert!(json.contains("\"iocDatasetDomainCount\":20"));
+        assert!(json.contains("\"iocDatasetMinConfidence\":75"));
+        let round: IdsStatusDto = serde_json::from_str(&json).unwrap();
+        assert_eq!(round, status);
     }
 }

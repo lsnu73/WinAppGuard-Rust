@@ -17,17 +17,49 @@ use windows_sys::Win32::System::Services::{
     CreateServiceW, DeleteService, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
     RegisterServiceCtrlHandlerExW, SetServiceObjectSecurity, SetServiceStatus,
     StartServiceCtrlDispatcherW, StartServiceW, SC_ACTION, SC_ACTION_RESTART, SC_HANDLE,
-    SC_MANAGER_ALL_ACCESS, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS,
-    SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG, SERVICE_CONFIG_DESCRIPTION,
+    SC_MANAGER_ALL_ACCESS, SC_MANAGER_CONNECT, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
+    SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG, SERVICE_CONFIG_DESCRIPTION,
     SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN,
     SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW,
-    SERVICE_NO_CHANGE, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STOPPED,
-    SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+    SERVICE_NO_CHANGE, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_PENDING,
+    SERVICE_STATUS, SERVICE_STOPPED, SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW,
+    SERVICE_WIN32_OWN_PROCESS,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 
 const INFINITE: u32 = u32::MAX;
 const ERROR_SERVICE_SPECIFIC_ERROR: u32 = 1066;
+
+// windows-sys 0.61 未导出通用访问权限常量，这里按 Win32 定义手写。
+const READ_CONTROL: u32 = 0x0002_0000;
+const WRITE_DAC: u32 = 0x0004_0000;
+
+// SYSTEM 完全控制 + 所有者完全控制 + Administrators 仅 SERVICE_QUERY_STATUS | SERVICE_START | READ_CONTROL。
+const SERVICE_DACL_SYSTEM_FULL: &str = "GA";
+const SERVICE_DACL_ADMIN_MASK: &str = "0x20014";
+const SERVICE_NOT_INSTALLED_MARKER: &str = "ERROR_SERVICE_DOES_NOT_EXIST";
+
+/// 生成服务对象 DACL 的 SDDL（对齐 C# `ServiceSecurity.TrySetOwnerOnlyDacl`）：
+/// `D:(A;;GA;;;SY)(A;;GA;;;{owner})(A;;0x20014;;;BA)`。
+///
+/// 注意：与 C# 一致，不带 `D:P` 保护位（DACL 继承自服务对象默认安全描述符）。
+pub fn service_dacl_sddl(owner_sid: &str) -> Result<String, String> {
+    let owner = owner_sid.trim();
+    if owner.is_empty() {
+        return Err("所有者 SID 不能为空。".to_string());
+    }
+    if owner.contains(['(', ')', ';']) {
+        return Err(format!("无效的所有者 SID：{owner}"));
+    }
+    Ok(format!(
+        "D:(A;;{SERVICE_DACL_SYSTEM_FULL};;;SY)(A;;GA;;;{owner})(A;;{SERVICE_DACL_ADMIN_MASK};;;BA)"
+    ))
+}
+
+/// 判断错误文本是否表示“服务未安装”（`ERROR_SERVICE_DOES_NOT_EXIST`）。
+pub fn is_service_not_installed_error(error: &str) -> bool {
+    error.contains("未安装") || error.contains(SERVICE_NOT_INSTALLED_MARKER)
+}
 
 static SERVICE_STOP_EVENT: AtomicIsize = AtomicIsize::new(0);
 
@@ -222,6 +254,13 @@ fn open_scm() -> Result<ScHandle, String> {
     })
 }
 
+/// 仅申请 `SC_MANAGER_CONNECT` 的只读探测 SCM 句柄；失败返回 `None`（不报错）。
+fn open_scm_query() -> Option<ScHandle> {
+    // SAFETY: 本机 SCM，空机器名/数据库名。
+    let handle = unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT) };
+    ScHandle::new(handle)
+}
+
 fn open_service(scm: &ScHandle, access: u32) -> Result<ScHandle, String> {
     let name_wide = to_wide(SERVICE_NAME);
     // SAFETY: scm 有效，name_wide 以 NUL 结尾。
@@ -230,7 +269,9 @@ fn open_service(scm: &ScHandle, access: u32) -> Result<ScHandle, String> {
         // SAFETY: 无前置条件。
         let code = unsafe { GetLastError() };
         if code == ERROR_SERVICE_DOES_NOT_EXIST {
-            format!("服务 {SERVICE_NAME} 未安装，请先执行 --install-service。")
+            format!(
+                "服务 {SERVICE_NAME} 未安装（Win32 错误 {code}: {SERVICE_NOT_INSTALLED_MARKER}），请先执行 --install-service。"
+            )
         } else {
             format!(
                 "打开服务 {SERVICE_NAME} 失败: {}。{}",
@@ -239,6 +280,32 @@ fn open_service(scm: &ScHandle, access: u32) -> Result<ScHandle, String> {
             )
         }
     })
+}
+
+/// 服务是否已安装（以 `SERVICE_QUERY_STATUS` 打开成功为准）。
+///
+/// 失败（未安装、无权限、无法打开 SCM）统一返回 `false`，不输出错误。
+pub fn is_service_installed() -> bool {
+    let Some(scm) = open_scm_query() else {
+        return false;
+    };
+    open_service(&scm, SERVICE_QUERY_STATUS).is_ok()
+}
+
+/// 服务当前是否处于 `SERVICE_RUNNING` 状态。
+///
+/// 未安装/未运行/查询失败统一返回 `false`，不输出错误。
+pub fn service_is_running() -> bool {
+    let Some(scm) = open_scm_query() else {
+        return false;
+    };
+    let Ok(svc) = open_service(&scm, SERVICE_QUERY_STATUS) else {
+        return false;
+    };
+    let mut status = SERVICE_STATUS::default();
+    // SAFETY: svc 有效，status 为有效可写指针。
+    let ok = unsafe { QueryServiceStatus(svc.0, &mut status) };
+    ok != 0 && status.dwCurrentState == SERVICE_RUNNING
 }
 
 fn wait_for_state(svc: &ScHandle, desired: u32, timeout: Duration) -> Result<bool, String> {
@@ -417,17 +484,17 @@ pub fn update_service_image_path() -> Result<String, String> {
     Ok(format!("服务 {SERVICE_NAME} 二进制路径已更新为: {bin}"))
 }
 
-/// 将服务对象 DACL 设置为仅 SYSTEM 与所有者完全控制（受保护模式安装/修复用）。
+/// 将服务对象 DACL 设置为仅 SYSTEM 与所有者完全控制、Administrators 仅查询状态/启动
+/// 与 READ_CONTROL（受保护模式安装/修复用，对齐 C# `ServiceSecurity`）。
 pub fn set_service_owner_only_dacl(owner_sid: &str) -> Result<String, String> {
     let owner = owner_sid.trim();
-    if owner.is_empty() {
-        return Err("所有者 SID 不能为空。".to_string());
-    }
+    let sddl = service_dacl_sddl(owner)?;
+    // 先构造并解析安全描述符，非法 SID/SDDL 无需打开 SCM 即可报错。
+    let sd = wfp::dacl::parse_sddl(&sddl)
+        .ok_or_else(|| format!("无法构造服务安全描述符（SDDL: {sddl}）"))?;
     let scm = open_scm()?;
-    // SERVICE_CHANGE_CONFIG + WRITE_DAC
-    let svc = open_service(&scm, SERVICE_CHANGE_CONFIG | 0x0004_0000)?;
-    let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;{owner})");
-    let sd = wfp::dacl::parse_sddl(&sddl).ok_or_else(|| "无法构造服务安全描述符".to_string())?;
+    // 对齐 C#：WRITE_DAC | READ_CONTROL。
+    let svc = open_service(&scm, WRITE_DAC | READ_CONTROL)?;
     // SAFETY: svc 有效，sd 在调用期间存活。
     let ok = unsafe { SetServiceObjectSecurity(svc.0, DACL_SECURITY_INFORMATION, sd.as_ptr()) };
     if ok == 0 {
@@ -440,7 +507,7 @@ pub fn set_service_owner_only_dacl(owner_sid: &str) -> Result<String, String> {
         ));
     }
     Ok(format!(
-        "服务 {SERVICE_NAME} DACL 已限制为 SYSTEM 与所有者 {owner}"
+        "服务 {SERVICE_NAME} DACL 已限制为 SYSTEM、所有者 {owner}（Administrators 仅查询状态/启动/READ_CONTROL）"
     ))
 }
 
@@ -510,4 +577,51 @@ pub fn stop_service() -> Result<String, String> {
         return Err("等待服务进入 STOPPED 超时，请检查服务日志。".to_string());
     }
     Ok(format!("服务 {SERVICE_NAME} 已停止。"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_dacl_sddl_matches_csharp_reference() {
+        let owner = "S-1-5-21-1000-2000-3000-1001";
+        let sddl = service_dacl_sddl(owner).expect("sddl");
+        assert_eq!(
+            sddl,
+            format!("D:(A;;GA;;;SY)(A;;GA;;;{owner})(A;;0x20014;;;BA)")
+        );
+        assert!(!sddl.contains("D:P"));
+        assert!(
+            wfp::dacl::parse_sddl(&sddl).is_some(),
+            "SDDL 应能被 Windows 安全描述符解析器接受"
+        );
+    }
+
+    #[test]
+    fn service_dacl_sddl_rejects_empty_or_injected_owner() {
+        assert!(service_dacl_sddl("").is_err());
+        assert!(service_dacl_sddl("   ").is_err());
+        assert!(service_dacl_sddl("S-1-5-21-1)(A;;GA;;;WD").is_err());
+        let invalid = service_dacl_sddl("not-a-sid").expect("format only");
+        assert!(wfp::dacl::parse_sddl(&invalid).is_none());
+    }
+
+    #[test]
+    fn service_not_installed_error_detection() {
+        let not_installed =
+            "服务 WinAppGuard 未安装（Win32 错误 1060: ERROR_SERVICE_DOES_NOT_EXIST），请先执行 --install-service。";
+        assert!(is_service_not_installed_error(not_installed));
+        assert!(is_service_not_installed_error("服务未安装"));
+        assert!(!is_service_not_installed_error(
+            "删除服务失败: Win32 错误 5: 拒绝访问。"
+        ));
+        assert!(!is_service_not_installed_error("设置服务 DACL 失败"));
+    }
+
+    #[test]
+    fn scm_probe_functions_do_not_panic_without_admin() {
+        let _ = is_service_installed();
+        let _ = service_is_running();
+    }
 }

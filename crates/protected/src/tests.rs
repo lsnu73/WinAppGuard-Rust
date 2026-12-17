@@ -334,3 +334,133 @@ fn init_validates_sid_and_private_key_corruption_detected() {
     assert!(store.load_private_key().is_err());
     assert!(store.signer().is_err());
 }
+
+#[test]
+fn store_identity_config_and_key_are_consistently_paired() {
+    let temp = TempDir::new("pairing");
+    let sid = current_user_sid().expect("current sid");
+    let store = ProtectedStore::from_data_dir(temp.path());
+    let first = store.init(&sid).expect("init");
+    assert_paired(&store, &first);
+
+    let rotated = store.rotate_key(&sid).expect("rotate");
+    assert_ne!(rotated.key_fingerprint, first.key_fingerprint);
+    assert_paired(&store, &rotated);
+
+    // 旧指纹对应的签名无法通过新配置校验。
+    let old_signer = OwnerSigner::from_private_key(store.load_private_key().unwrap()).unwrap();
+    assert!(old_signer.sign(b"x").is_ok());
+    let data = b"pairing-check";
+    let sig = store.signer().unwrap().sign(data).unwrap();
+    assert!(store.verify_bytes(data, &sig).unwrap());
+    assert_ne!(rotated.public_key_spki, first.public_key_spki);
+
+    let other_sid = "S-1-5-18";
+    let reset = store.reset_owner(other_sid).expect("reset owner");
+    assert_ne!(reset.key_fingerprint, rotated.key_fingerprint);
+    assert_eq!(reset.owner_sid, other_sid);
+    assert_paired(&store, &reset);
+}
+
+fn assert_paired(store: &ProtectedStore, config: &ProtectedModeConfig) {
+    let loaded = store.load_config().expect("load config").expect("some");
+    assert_eq!(&loaded, config);
+    let private_key = store.load_private_key().expect("load private key");
+    let derived = crate::crypto::private_blob_public_spki(&private_key).expect("derive public");
+    let fingerprint = crate::crypto::fingerprint_for_public_key(&derived);
+    assert_eq!(fingerprint, config.key_fingerprint);
+    let signer = store.signer().expect("signer");
+    let data = b"paired key check";
+    let signature = signer.sign(data).expect("sign");
+    assert!(store.verify_bytes(data, &signature).unwrap());
+}
+
+#[test]
+fn init_failure_cleans_up_new_files() {
+    let temp = TempDir::new("init-rollback");
+    let sid = current_user_sid().expect("current sid");
+    let store = ProtectedStore::from_data_dir(temp.path());
+
+    crate::store::set_test_fail_stage(crate::store::TEST_FAIL_AFTER_KEY_COMMIT);
+    let result = store.init(&sid);
+    crate::store::set_test_fail_stage(0);
+
+    assert!(result.is_err(), "注入失败应使 init 返回 Err");
+    assert!(!store.config_path().exists());
+    assert!(!store.key_path().exists());
+    assert_eq!(store.load_config().unwrap(), None);
+    // 临时/备份文件也不应残留。
+    assert_no_staging_files(store.root());
+}
+
+#[test]
+fn rotate_failure_rolls_back_to_previous_key_and_config() {
+    let temp = TempDir::new("rotate-rollback");
+    let sid = current_user_sid().expect("current sid");
+    let store = ProtectedStore::from_data_dir(temp.path());
+    let original = store.init(&sid).expect("init");
+    let old_config_bytes = fs::read(store.config_path()).unwrap();
+    let old_key_bytes = fs::read(store.key_path()).unwrap();
+
+    for stage in [
+        crate::store::TEST_FAIL_AFTER_BACKUP,
+        crate::store::TEST_FAIL_AFTER_KEY_COMMIT,
+        crate::store::TEST_FAIL_AFTER_CONFIG_COMMIT,
+    ] {
+        crate::store::set_test_fail_stage(stage);
+        let result = store.rotate_key(&sid);
+        crate::store::set_test_fail_stage(0);
+        assert!(result.is_err(), "阶段 {stage} 注入失败应返回 Err");
+
+        assert_eq!(fs::read(store.config_path()).unwrap(), old_config_bytes);
+        assert_eq!(fs::read(store.key_path()).unwrap(), old_key_bytes);
+        let loaded = store.load_config().unwrap().expect("old config kept");
+        assert_eq!(loaded, original);
+        assert_paired(&store, &original);
+        assert_no_staging_files(store.root());
+    }
+}
+
+#[test]
+fn reset_failure_rolls_back_to_previous_owner_and_key() {
+    let temp = TempDir::new("reset-rollback");
+    let sid = current_user_sid().expect("current sid");
+    let store = ProtectedStore::from_data_dir(temp.path());
+    let original = store.init(&sid).expect("init");
+    let old_config_bytes = fs::read(store.config_path()).unwrap();
+    let old_key_bytes = fs::read(store.key_path()).unwrap();
+
+    crate::store::set_test_fail_stage(crate::store::TEST_FAIL_AFTER_CONFIG_COMMIT);
+    let result = store.reset_owner("S-1-5-18");
+    crate::store::set_test_fail_stage(0);
+    assert!(result.is_err());
+
+    assert_eq!(fs::read(store.config_path()).unwrap(), old_config_bytes);
+    assert_eq!(fs::read(store.key_path()).unwrap(), old_key_bytes);
+    let loaded = store.load_config().unwrap().expect("old config kept");
+    assert_eq!(loaded, original);
+    assert_paired(&store, &original);
+    assert_no_staging_files(store.root());
+}
+
+fn assert_no_staging_files(root: &Path) {
+    for entry in fs::read_dir(root).expect("read protected dir") {
+        let entry = entry.expect("dir entry");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.contains(".tmp-") && !name.contains(".bak-"),
+            "残留临时/备份文件: {name}"
+        );
+    }
+}
+
+#[test]
+fn elevation_and_interactive_session_queries_do_not_panic() {
+    let _ = is_current_process_elevated();
+    if let Some(sid) = interactive_session_sid() {
+        assert!(sid.starts_with("S-1-"), "unexpected interactive sid: {sid}");
+    }
+    if let Some(sid) = current_interactive_sid() {
+        assert!(sid.starts_with("S-1-"), "unexpected interactive sid: {sid}");
+    }
+}

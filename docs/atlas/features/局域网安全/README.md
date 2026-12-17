@@ -64,10 +64,12 @@
 - 分类安全视图的 trusted 列表包含用户信任项与分析器学习到的服务器地址；`write.lan.clear` 只清事件，`clear_category` 同时清理该类事件与封禁；重置基线保留设备表与信任列表。
 
 - P7–P9 变化：`LanService::is_trusted` 供网络检测过滤受信任来源；`LanModule` order 90，后续模块（network-block 95 / first-request-guard 97 / ids 100 / network 110 / incidents 115）不改变局域网状态与动态过滤器清理语义。
+- 运行时字典有界/TTL：`LanAnalyzer` 对 arp/na 绑定、DNS/名称解析映射、hostname hints、cooldowns 记录最近时间，`prune_runtime_state(now)` 清理 30 分钟过期项并按 4096 上限淘汰最旧，集合有单条上限；`LanService` 维护线程每 60 秒调用一次，保留 devices/trusted/关键基线，`reset_baseline` 才清基线。
 ## 8. 业务规则
 
 - [INV-016](../../invariants.md) —— 局域网临时封禁只用动态 WFP 会话与非持久过滤器，服务停止撤销，重启仅恢复未到期记录。
 - [INV-017](../../invariants.md) —— 局域网检测默认关闭、只解析头不读载荷，Npcap 缺失/权限失败降级；只告警/临时阻断，不修改系统网络配置，基线与信任仅显式命令修改。
+- [INV-025](../../invariants.md) —— 运行时观察字典 30 分钟 TTL + 上限清理仅作用于运行状态，不清设备/信任/关键基线。
 - [INV-008](../../invariants.md) —— 局域网与分类安全写命令需提权客户端，服务端按令牌判定。
 
 ## 9. 设计理由

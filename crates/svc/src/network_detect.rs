@@ -9,7 +9,7 @@ use contracts::{
 use corelib::{clock, scan_tcp_connections, AppPaths, FileLog, JsonStateFile};
 use netdetect::{
     build_rules_plan, normalize_enabled_categories, parse_eve_line, read_eve_new,
-    render_suricata_yaml, write_active_rules, EveAlertRecord,
+    render_suricata_yaml, write_active_rules, EveAlertRecord, RulesPlan,
 };
 use npcap::{npcap_info, NpcapLibrary};
 use std::collections::HashMap;
@@ -212,7 +212,6 @@ impl NetworkDetectionService {
         };
 
         let base = self.suricata_dir();
-        let rules_dir = base.join("rules");
         let active_rules = base.join("active.rules");
         let yaml_path = base.join("suricata.yaml");
         let eve_path = base.join("eve.json");
@@ -225,11 +224,7 @@ impl NetworkDetectionService {
             return Err(message);
         }
 
-        let plan = match build_rules_plan(
-            &rules_dir,
-            &settings.rule_profile,
-            &settings.enabled_rule_categories,
-        ) {
+        let plan = match build_service_rules_plan(&self.paths, &settings) {
             Ok(plan) => plan,
             Err(err) => {
                 let message = format!("准备 Suricata 规则失败: {err}");
@@ -718,6 +713,26 @@ impl Drop for NetworkDetectionService {
     }
 }
 
+fn build_service_rules_plan(
+    paths: &AppPaths,
+    settings: &NetworkDetectionSettingsDto,
+) -> Result<RulesPlan, netdetect::NetDetectError> {
+    let rules_dir = paths
+        .service_data_dir()
+        .join("network-detection")
+        .join("suricata")
+        .join("rules");
+    let plan = build_rules_plan(
+        &rules_dir,
+        &settings.rule_profile,
+        &settings.enabled_rule_categories,
+    )?;
+    let threatfox_dir = paths.service_data_dir().join("threatfox");
+    let ips = threatfox_dir.join("threatfox-ips.txt");
+    let domains = threatfox_dir.join("threatfox-domains.b64");
+    Ok(plan.with_threatfox_datasets(Some(&ips), Some(&domains)))
+}
+
 fn suricata_exe_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(value) = std::env::var("WAG_SURICATA_EXE") {
@@ -1182,6 +1197,84 @@ mod tests {
         assert!(!detail.is_empty());
         module.stop();
         module.stop();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn rules_plan_appends_threatfox_dataset_rules_and_writes_active_rules() {
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "wag-netdet-tfds-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let paths = AppPaths::with_roots(base.join("svc"), base.join("local"));
+        let rules_dir = paths
+            .service_data_dir()
+            .join("network-detection")
+            .join("suricata")
+            .join("rules")
+            .join("standard");
+        std::fs::create_dir_all(&rules_dir).unwrap();
+        std::fs::write(
+            rules_dir.join("malware.rules"),
+            "alert tcp any any -> any any (msg:\"m\"; sid:1;)\n",
+        )
+        .unwrap();
+        let threatfox = paths.service_data_dir().join("threatfox");
+        std::fs::create_dir_all(&threatfox).unwrap();
+        let ips = threatfox.join("threatfox-ips.txt");
+        let domains = threatfox.join("threatfox-domains.b64");
+        std::fs::write(&ips, "203.0.113.10\n").unwrap();
+        let settings = NetworkDetectionSettingsDto {
+            enabled: true,
+            rule_profile: "standard".to_string(),
+            retention_days: 30,
+            enabled_rule_categories: vec!["malware".to_string()],
+            ..NetworkDetectionSettingsDto::default()
+        };
+
+        // 缺少域名数据集：只追加缺失注释，不增加规则数。
+        let plan = build_service_rules_plan(&paths, &settings).unwrap();
+        assert_eq!(plan.rule_count, 1);
+        assert!(plan
+            .content
+            .contains("# ThreatFox datasets not installed; IOC matching still runs in-process."));
+        assert!(!plan.content.contains("sid:9300001"));
+
+        // 两个数据集都存在：追加 3 条规则，rule_count 自动 +3。
+        std::fs::write(&domains, "ZXZpbA==\n").unwrap();
+        let plan = build_service_rules_plan(&paths, &settings).unwrap();
+        assert_eq!(plan.rule_count, 4);
+        assert!(plan
+            .content
+            .contains("# ThreatFox IOC datasets (ipv4 + domains)"));
+        let load_line = plan
+            .content
+            .lines()
+            .find(|line| line.contains("sid:9300001"))
+            .expect("应生成 IP dataset 规则");
+        let normalized_ips = ips.display().to_string().replace('\\', "/");
+        assert!(
+            load_line.contains(&format!("load {normalized_ips};")),
+            "{load_line}"
+        );
+        for sid in ["sid:9300001", "sid:9300002", "sid:9300003"] {
+            assert!(plan.content.contains(sid), "缺少 {sid}: {}", plan.content);
+        }
+        assert!(!plan.content.contains("# ThreatFox datasets not installed"));
+
+        let active = paths
+            .service_data_dir()
+            .join("network-detection")
+            .join("suricata")
+            .join("active.rules");
+        write_active_rules(&active, &plan).unwrap();
+        let written = std::fs::read_to_string(&active).unwrap();
+        assert!(written.contains("sid:9300001"));
+        assert!(written.contains("sid:9300002"));
+        assert!(written.contains("sid:9300003"));
         let _ = std::fs::remove_dir_all(base);
     }
 }

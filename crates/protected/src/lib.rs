@@ -35,7 +35,10 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub use acl::{apply_owner_only_acl, current_user_name, current_user_sid, owner_pipe_sddl};
+pub use acl::{
+    apply_owner_only_acl, current_interactive_sid, current_user_name, current_user_sid,
+    interactive_session_sid, is_current_process_elevated, owner_pipe_sddl,
+};
 pub use crypto::{generate_key_material, sign_with_private_key, verify_with_public_key};
 pub use dpapi::{dpapi_protect, dpapi_unprotect};
 pub use store::{OwnerSigner, ProtectedStore};

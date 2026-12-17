@@ -3,11 +3,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_PROFILES: usize = 512;
 const MAX_LIST_ITEMS: usize = 64;
 const FILE_SCHEMA: u32 = 1;
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 程序画像：只保存进程路径、时间、运行次数及子进程/端口/域名元数据。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -169,13 +172,19 @@ impl ProgramProfileStore {
         let json = serde_json::to_string_pretty(&payload).map_err(|err| err.to_string())?;
 
         let mut tmp_name = path.as_os_str().to_os_string();
-        tmp_name.push(format!(".tmp-{}", std::process::id()));
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        tmp_name.push(format!(".tmp-{}-{}", std::process::id(), seq));
         let tmp_path = PathBuf::from(tmp_name);
-        {
+        let write_result = (|| -> Result<(), String> {
             let mut file = fs::File::create(&tmp_path).map_err(|err| err.to_string())?;
             file.write_all(json.as_bytes())
                 .map_err(|err| err.to_string())?;
             file.sync_all().map_err(|err| err.to_string())?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
         }
         if let Err(err) = fs::rename(&tmp_path, path) {
             let _ = fs::remove_file(&tmp_path);
@@ -415,5 +424,43 @@ mod tests {
         assert_eq!(store.len(), 512);
         assert!(store.get(r"C:\Apps\p0.exe").is_none());
         assert!(store.get(r"C:\Apps\p599.exe").is_some());
+    }
+
+    #[test]
+    fn concurrent_saves_use_unique_temp_names_and_leave_no_leftovers() {
+        let dir = temp_dir("concurrent-save");
+        let path = dir.join("profiles.json");
+        let stores: Vec<std::sync::Arc<ProgramProfileStore>> = (0..4)
+            .map(|writer| {
+                let mut store = ProgramProfileStore::load(&path);
+                store.observe_process(&format!(r"C:\Apps\w{writer}.exe"), "w.exe", writer);
+                std::sync::Arc::new(store)
+            })
+            .collect();
+        let mut handles = Vec::new();
+        for store in stores {
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..25 {
+                    store.save().unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let reloaded = ProgramProfileStore::load(&path);
+        assert_eq!(reloaded.len(), 1);
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp-"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "并发保存后不应残留临时文件: {leftovers:?}"
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 }

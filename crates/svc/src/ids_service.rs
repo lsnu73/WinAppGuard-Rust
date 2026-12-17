@@ -58,8 +58,10 @@ pub struct IdsService {
     state: Mutex<IdsState>,
     analyzer: Mutex<IdsAnalyzer>,
     ioc: Mutex<ThreatFoxIocStore>,
+    threatfox_dir: std::path::PathBuf,
     ioc_path: std::path::PathBuf,
     ioc_error: Mutex<Option<String>>,
+    ioc_last_attempt: Mutex<Option<i64>>,
     network_block: Arc<NetworkBlockService>,
     started: AtomicBool,
     stop: AtomicBool,
@@ -94,14 +96,18 @@ impl IdsService {
             .retain(|sup| sup.until_unix_ms.map(|t| t > now).unwrap_or(true));
         let mut analyzer = IdsAnalyzer::new();
         analyzer.configure(&state.settings);
+        let threatfox_dir = paths.service_data_dir().join("threatfox");
+        let ioc_path = threatfox_dir.join("full.csv");
         Self {
             log,
             state_file,
             state: Mutex::new(state),
             analyzer: Mutex::new(analyzer),
             ioc: Mutex::new(ThreatFoxIocStore::new()),
-            ioc_path: paths.service_data_dir().join("threatfox").join("full.csv"),
+            threatfox_dir,
+            ioc_path,
             ioc_error: Mutex::new(None),
+            ioc_last_attempt: Mutex::new(None),
             network_block,
             started: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -135,7 +141,15 @@ impl IdsService {
         *self.ioc_error.lock().unwrap_or_else(|e| e.into_inner()) = message;
     }
 
+    fn record_ioc_attempt(&self) {
+        *self
+            .ioc_last_attempt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(clock::now_unix_ms());
+    }
+
     fn load_ioc(&self, min_confidence: i32) {
+        self.record_ioc_attempt();
         if !self.ioc_path.is_file() {
             let message = format!("未找到 ThreatFox IOC 文件: {}", self.ioc_path.display());
             self.set_ioc_error(Some(message));
@@ -151,6 +165,26 @@ impl IdsService {
             Err(err) => {
                 // 加载失败保留旧库。
                 let message = format!("加载 ThreatFox IOC 失败（保留旧库）: {err}");
+                self.set_ioc_error(Some(message.clone()));
+                self.log.warn("WAG-IDS-011", message);
+            }
+        }
+    }
+
+    /// 按已加载的 CSV 文本和新的置信度阈值重新过滤；失败保留旧库与旧阈值。
+    fn reload_ioc(&self, min_confidence: i32) {
+        self.record_ioc_attempt();
+        let mut store = self.ioc.lock().unwrap_or_else(|e| e.into_inner());
+        match store.reload(min_confidence) {
+            Ok(count) => {
+                self.set_ioc_error(None);
+                self.log.info(
+                    "WAG-IDS-010",
+                    format!("已按置信度 {min_confidence} 重新过滤 ThreatFox IOC {count} 条"),
+                );
+            }
+            Err(err) => {
+                let message = format!("重新过滤 ThreatFox IOC 失败（保留旧库）: {err}");
                 self.set_ioc_error(Some(message.clone()));
                 self.log.warn("WAG-IDS-011", message);
             }
@@ -327,10 +361,25 @@ impl IdsService {
                 analyzer.events_lost(),
             )
         };
-        let (ioc_count, ioc_source) = {
+        let (ioc_count, ioc_source, ioc_min_confidence, ioc_bad_lines) = {
             let store = self.ioc.lock().unwrap_or_else(|e| e.into_inner());
-            (store.len(), store.source_unix_ms())
+            let min_conf = if store.is_empty() {
+                state.settings.ioc_min_confidence
+            } else {
+                store.min_confidence()
+            };
+            (
+                store.len(),
+                store.source_unix_ms(),
+                min_conf,
+                store.bad_lines(),
+            )
         };
+        let ioc_last_attempt = *self
+            .ioc_last_attempt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let manifest = read_dataset_manifest(&self.threatfox_dir.join("datasets.json"));
         let suppressions: Vec<IdsSuppressionDto> = state
             .suppressions
             .iter()
@@ -369,10 +418,16 @@ impl IdsService {
                 ioc_enabled: settings.ioc_rule,
                 ioc_loaded: ioc_count > 0,
                 ioc_count,
-                ioc_min_confidence: settings.ioc_min_confidence,
+                ioc_min_confidence,
                 ioc_source_unix_ms: ioc_source,
                 ioc_matches,
                 ioc_last_error: ioc_error,
+                ioc_bad_lines,
+                ioc_last_attempt_unix_ms: ioc_last_attempt,
+                ioc_dataset_generated_unix_ms: manifest.generated_unix_ms,
+                ioc_dataset_ip_count: manifest.ip_count,
+                ioc_dataset_domain_count: manifest.domain_count,
+                ioc_dataset_min_confidence: manifest.min_confidence,
             },
             settings,
             alerts: state.alerts.clone(),
@@ -382,6 +437,7 @@ impl IdsService {
 
     pub fn configure(&self, settings: &IdsSettingsDto) -> IdsView {
         let normalized = normalize_settings(settings);
+        let previous_min_confidence = self.lock_state().settings.ioc_min_confidence;
         {
             let mut state = self.lock_state();
             state.settings = normalized.clone();
@@ -397,7 +453,17 @@ impl IdsService {
         }
         self.persist();
         if normalized.enabled && normalized.ioc_rule {
-            self.load_ioc(normalized.ioc_min_confidence);
+            let min_changed = normalized.ioc_min_confidence != previous_min_confidence;
+            let has_library = !self
+                .ioc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty();
+            if min_changed && has_library {
+                self.reload_ioc(normalized.ioc_min_confidence);
+            } else {
+                self.load_ioc(normalized.ioc_min_confidence);
+            }
         }
         self.query()
     }
@@ -657,6 +723,64 @@ fn normalize_settings(settings: &IdsSettingsDto) -> IdsSettingsDto {
         ioc_rule: settings.ioc_rule,
         ioc_min_confidence,
     }
+}
+
+#[derive(Debug, Clone, Default)]
+struct DatasetManifest {
+    generated_unix_ms: Option<i64>,
+    ip_count: usize,
+    domain_count: usize,
+    min_confidence: i32,
+}
+
+fn read_dataset_manifest(path: &std::path::Path) -> DatasetManifest {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return DatasetManifest::default();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return DatasetManifest::default();
+    };
+    let read_i64 = |name: &str| {
+        value
+            .get(name)
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0)
+    };
+    let ip_count = usize::try_from(read_i64("ips")).unwrap_or(0);
+    let domain_count = usize::try_from(read_i64("domains")).unwrap_or(0);
+    let min_confidence = i32::try_from(read_i64("minConfidence")).unwrap_or(0);
+    let generated_unix_ms = value
+        .get("generatedUtc")
+        .and_then(serde_json::Value::as_str)
+        .and_then(parse_dataset_time_ms);
+    DatasetManifest {
+        generated_unix_ms,
+        ip_count,
+        domain_count,
+        min_confidence,
+    }
+}
+
+fn parse_dataset_time_ms(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.timestamp_millis());
+    }
+    const FORMATS: &[&str] = &[
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S%.f",
+    ];
+    for fmt in FORMATS {
+        if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(trimmed, fmt) {
+            return Some(ndt.and_utc().timestamp_millis());
+        }
+    }
+    None
 }
 
 fn alert_from_finding(state: &mut IdsState, finding: IdsFinding, now_ms: i64) -> IdsAlertDto {
@@ -1096,6 +1220,214 @@ mod tests {
             .alerts
             .iter()
             .any(|a| a.id == "ids-persist"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    const CSV_HEADER: &str =
+        "first_seen_utc,ioc_id,ioc_value,ioc_type,threat_type,malware,confidence_level";
+
+    fn ioc_csv(lines: &[&str]) -> String {
+        let mut all = vec![CSV_HEADER];
+        all.extend_from_slice(lines);
+        all.join("\n")
+    }
+
+    #[test]
+    fn ioc_status_reports_ops_fields_and_keeps_old_library_on_failure() {
+        let (base, paths, log, block) = setup("iocops");
+        let tf = paths.service_data_dir().join("threatfox");
+        std::fs::create_dir_all(&tf).unwrap();
+        let csv_path = tf.join("full.csv");
+        std::fs::write(
+            &csv_path,
+            ioc_csv(&[
+                "# Last updated: 2026-11-28 13:05:07 UTC",
+                "2026-11-28 13:05:07 UTC,1,203.0.113.77,ip:port,botnet,cc,90",
+                "broken,row",
+            ]),
+        )
+        .unwrap();
+        std::fs::write(
+            tf.join("datasets.json"),
+            r#"{"source":"threatfox/full.csv","minConfidence":75,"ips":12,"domains":34,"generatedUtc":"2026-11-28T13:05:07Z"}"#,
+        )
+        .unwrap();
+
+        let service = IdsService::new(&paths, log, block);
+        let settings = IdsSettingsDto {
+            enabled: true,
+            ioc_min_confidence: 75,
+            ..IdsSettingsDto::default()
+        };
+        let view = service.configure(&settings);
+        assert!(view.status.ioc_loaded, "{:?}", view.status);
+        assert_eq!(view.status.ioc_count, 1);
+        assert_eq!(view.status.ioc_bad_lines, 1);
+        assert_eq!(view.status.ioc_source_unix_ms, Some(1_795_871_107_000));
+        assert!(view.status.ioc_last_attempt_unix_ms.is_some());
+        assert!(view.status.ioc_last_error.is_none());
+        assert_eq!(
+            view.status.ioc_dataset_generated_unix_ms,
+            Some(1_795_871_107_000)
+        );
+        assert_eq!(view.status.ioc_dataset_ip_count, 12);
+        assert_eq!(view.status.ioc_dataset_domain_count, 34);
+        assert_eq!(view.status.ioc_dataset_min_confidence, 75);
+        let first_attempt = view.status.ioc_last_attempt_unix_ms;
+
+        // 改阈值走 reload（基于已加载文本重新过滤），无错误且保留坏行计数。
+        let relaxed = IdsSettingsDto {
+            enabled: true,
+            ioc_min_confidence: 50,
+            ..IdsSettingsDto::default()
+        };
+        let view = service.configure(&relaxed);
+        assert_eq!(view.status.ioc_count, 1);
+        assert_eq!(view.status.ioc_min_confidence, 50);
+        assert_eq!(view.status.ioc_bad_lines, 1);
+        assert!(view.status.ioc_last_error.is_none());
+        assert!(view.status.ioc_last_attempt_unix_ms >= first_attempt);
+
+        // 磁盘 CSV 变化后再次加载：新库生效，旧匹配消失，坏行数更新。
+        std::fs::write(
+            &csv_path,
+            ioc_csv(&[
+                "# Last updated: 2026-11-29 00:00:00 UTC",
+                "2026-11-29 00:00:00 UTC,2,evil.example.com,domain,botnet,rat,80",
+                "2026-11-29 00:00:00 UTC,3,not-an-ip,ip:port,botnet,rat,90",
+                "too,few",
+            ]),
+        )
+        .unwrap();
+        let view = service.configure(&relaxed);
+        assert_eq!(view.status.ioc_count, 1);
+        assert_eq!(view.status.ioc_bad_lines, 2);
+        assert_eq!(
+            view.status.ioc_source_unix_ms,
+            Some(1_795_910_400_000),
+            "source 应更新为新文件头"
+        );
+        assert!(view.status.ioc_last_error.is_none());
+        {
+            let store = service.ioc.lock().unwrap();
+            assert!(store.match_ip("203.0.113.77").is_none());
+            assert!(store.match_domain("evil.example.com").is_some());
+        }
+
+        // 文件损坏：加载失败保留旧库、旧坏行与旧 source，并记录错误。
+        std::fs::write(&csv_path, "this,is,not,valid,threatfox\n").unwrap();
+        let view = service.configure(&relaxed);
+        assert!(view.status.ioc_loaded);
+        assert_eq!(view.status.ioc_count, 1);
+        assert_eq!(view.status.ioc_bad_lines, 2);
+        assert_eq!(view.status.ioc_source_unix_ms, Some(1_795_910_400_000));
+        let err = view.status.ioc_last_error.expect("应记录加载错误");
+        assert!(err.contains("ThreatFox"), "{err}");
+        assert!(err.contains("保留旧库"), "{err}");
+        assert!(view.status.ioc_last_attempt_unix_ms >= first_attempt);
+        {
+            let store = service.ioc.lock().unwrap();
+            assert!(store.match_domain("evil.example.com").is_some());
+        }
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn configure_reload_failure_keeps_old_library_and_threshold() {
+        let (base, paths, log, block) = setup("reloadfail");
+        let tf = paths.service_data_dir().join("threatfox");
+        std::fs::create_dir_all(&tf).unwrap();
+        std::fs::write(
+            tf.join("full.csv"),
+            ioc_csv(&["2026-11-28 13:05:07 UTC,1,203.0.113.88,ip:port,botnet,cc,80"]),
+        )
+        .unwrap();
+        let service = IdsService::new(&paths, log, block);
+        let settings = IdsSettingsDto {
+            enabled: true,
+            ioc_min_confidence: 75,
+            ..IdsSettingsDto::default()
+        };
+        let view = service.configure(&settings);
+        assert_eq!(view.status.ioc_count, 1);
+        assert_eq!(view.status.ioc_min_confidence, 75);
+
+        // reload 过滤后 0 条 -> 失败，保留旧库与旧阈值并记录错误。
+        let strict = IdsSettingsDto {
+            enabled: true,
+            ioc_min_confidence: 100,
+            ..IdsSettingsDto::default()
+        };
+        let view = service.configure(&strict);
+        assert_eq!(view.settings.ioc_min_confidence, 100);
+        assert_eq!(view.status.ioc_count, 1);
+        assert_eq!(view.status.ioc_min_confidence, 75);
+        assert!(view.status.ioc_bad_lines == 0);
+        let err = view.status.ioc_last_error.expect("应记录 reload 错误");
+        assert!(err.contains("重新过滤"), "{err}");
+        assert!(view.status.ioc_last_attempt_unix_ms.is_some());
+        {
+            let store = service.ioc.lock().unwrap();
+            assert!(store.match_ip("203.0.113.88").is_some());
+            assert_eq!(store.min_confidence(), 75);
+        }
+
+        // 放宽阈值后 reload 成功，清除错误。
+        let loose = IdsSettingsDto {
+            enabled: true,
+            ioc_min_confidence: 50,
+            ..IdsSettingsDto::default()
+        };
+        let view = service.configure(&loose);
+        assert_eq!(view.status.ioc_count, 1);
+        assert_eq!(view.status.ioc_min_confidence, 50);
+        assert!(view.status.ioc_last_error.is_none());
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn dataset_manifest_missing_or_corrupt_defaults_and_supports_script_format() {
+        let (base, paths, log, block) = setup("dataset");
+        let service = IdsService::new(&paths, log, block);
+        let view = service.query();
+        assert_eq!(view.status.ioc_dataset_generated_unix_ms, None);
+        assert_eq!(view.status.ioc_dataset_ip_count, 0);
+        assert_eq!(view.status.ioc_dataset_domain_count, 0);
+        assert_eq!(view.status.ioc_dataset_min_confidence, 0);
+        assert_eq!(view.status.ioc_bad_lines, 0);
+        assert_eq!(view.status.ioc_last_attempt_unix_ms, None);
+
+        let tf = paths.service_data_dir().join("threatfox");
+        std::fs::create_dir_all(&tf).unwrap();
+        let manifest = tf.join("datasets.json");
+        std::fs::write(&manifest, "{not json").unwrap();
+        let view = service.query();
+        assert_eq!(view.status.ioc_dataset_generated_unix_ms, None);
+        assert_eq!(view.status.ioc_dataset_ip_count, 0);
+
+        // generate-datasets.ps1 输出 "yyyy-MM-dd HH:mm:ss"（无时区，按 UTC）。
+        std::fs::write(
+            &manifest,
+            r#"{"minConfidence":80,"ips":7,"domains":9,"generatedUtc":"2026-11-28 13:05:07"}"#,
+        )
+        .unwrap();
+        let view = service.query();
+        assert_eq!(
+            view.status.ioc_dataset_generated_unix_ms,
+            Some(1_795_871_107_000)
+        );
+        assert_eq!(view.status.ioc_dataset_ip_count, 7);
+        assert_eq!(view.status.ioc_dataset_domain_count, 9);
+        assert_eq!(view.status.ioc_dataset_min_confidence, 80);
+
+        std::fs::write(&manifest, r#"{"generatedUtc":"not-a-time"}"#).unwrap();
+        let view = service.query();
+        assert_eq!(view.status.ioc_dataset_generated_unix_ms, None);
+        assert_eq!(view.status.ioc_dataset_ip_count, 0);
+        assert_eq!(view.status.ioc_dataset_min_confidence, 0);
+
         let _ = std::fs::remove_dir_all(base);
     }
 }

@@ -24,7 +24,7 @@
 
 ## 修订缘由
 
-P7–P9 复核：`DnsService::add_query_observer` 允许 IDS/事件链只读订阅 DNS ETW 观察，审计域名推测仍使用系统 DNS 缓存快照，两路数据源继续分开。
+P7–P9 复核：`DnsService::add_query_observer` 允许 IDS/事件链只读订阅 DNS ETW 观察，审计域名推测仍使用系统 DNS 缓存快照，两路数据源继续分开。 本轮旧版修复复核：已同步严格模式范围放行/篡改巡检、局域网运行时 TTL/上限、高 PPS 采样标注、审计 SQLite 迁移、ThreatFox IOC 运维/dataset、受保护安装回滚与服务 DACL、状态文件路径锁/唯一临时文件及对应 DTO/测试，当前描述仍有效。
 
 ## 相关功能代码
 

@@ -7,8 +7,8 @@ mod rules;
 pub use block::validate_network_block;
 pub use eve::{parse_eve_line, read_eve_new, rule_category_for, EveAlertRecord, EveReadResult};
 pub use rules::{
-    build_rules_plan, count_rules, normalize_enabled_categories, render_suricata_yaml,
-    write_active_rules, RulesPlan,
+    append_dataset_rules, build_rules_plan, build_threatfox_dataset_rules, count_rules,
+    normalize_enabled_categories, render_suricata_yaml, write_active_rules, RulesPlan,
 };
 
 #[derive(Debug, thiserror::Error)]

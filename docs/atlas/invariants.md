@@ -128,3 +128,40 @@
   - 强制点：`crates/svc/src/ids_service.rs:IdsService` 默认 `IdsSettingsDto.enabled=false` 且无启用时不评估；`crates/svc/src/network_detect.rs:NetworkDetectionService` 默认 `NetworkDetectionSettingsDto.enabled=false`，Suricata exe/规则缺失仅设置 `last_error`；`crates/svc/src/network_block.rs:NetworkBlockService` 仅在显式 `write.network-detection.block`/`write.ids.block` 时写动态 WFP 过滤器；`crates/svc/src/process.rs:ProcessService` 仅观察 TCP 元数据；`crates/netdetect/src/eve.rs:parse_eve_line` 只解析告警元数据字段。
   - 代码索引：见 [features/IDS检测/README.md](features/IDS检测/README.md)、[features/网络检测/README.md](features/网络检测/README.md)
   - 修订缘由：空 —— 未修订
+
+- **INV-022** 严格模式放行必须按白名单范围匹配：同一程序存在任意范围允许规则或属于 extras 时才可整程序放行，否则仅放行规则声明的协议/远端端口范围；`remote_ip` 目标允许规则不得扩大为整程序放行。规则篡改巡检不得在读取 WFP 失败或规则版本变化时重建，重建 Allow 后必须刷新严格模式会话且失败保留旧会话。
+  - 违反代价：范围白名单被放大为整程序放行会造成安全回归；篡改巡检误判或删除新规则会破坏正在生效的规则；严格模式会话不同步会让旧白名单继续生效。
+  - 强制点：`crates/rules/src/strict.rs:plan_strict_entries` 实现 Any 覆盖/范围去重/跳过 `remote_ip`；`crates/wfp/src/strict.rs:StrictSession::build_specs` 对非 Any 项写 `with_scope(protocol, port_range)`；`crates/svc/src/rules.rs:RuleManager::check_tamper` 在锁外检查、锁内校验 revision 后补建并刷新严格模式。
+  - 代码索引：见 [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-023** 流量统计仅在采样前的真实捕获 PPS 超过 20 万时启用 1/2/4/8/16 采样，采样期间命中包字节按 factor 放大且 `TrafficStatusDto.sampled=true`，界面必须明确标注估算；PPS 回落到阈值以下、清空或停止后恢复精确并复位采样状态。
+  - 违反代价：用采样后的 PPS 决策会周期性振荡或长期错误估算；不标注估算/不放大字节会误导用户与后续流量分析。
+  - 强制点：`crates/svc/src/traffic.rs:sample_factor_for_pps` 阈值规则；`crates/svc/src/traffic.rs:TrafficService::query_at` 优先用 `wire_pps` 并输出 `sampled`；`crates/ui/src/app.rs:traffic_page` 在 sampled 时显示采样估算提示与 `PPS ~`。
+  - 代码索引：见 [features/流量统计/README.md](features/流量统计/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-024** 旧审计 JSONL 导入 SQLite 必须一次性事务提交并写 `audit_jsonl_migrated` 标记，坏行计数不中断其他行；事务失败整体回滚且不写标记/不移动文件；提交后源文件移到 backup，失败保留源文件并登记 backup_pending；迁移幂等且不受审计开关影响。
+  - 违反代价：重复导入产生重复记录；失败时丢源文件或写半截数据会永久丢失历史；迁移依赖审计开启会导致关闭审计的用户无法升级。
+  - 强制点：`crates/history/src/lib.rs:HistoryDb::migrate_audit_jsonl` 事务/meta/备份实现；`crates/svc/src/records.rs:AuditService::new_with_audit_dirs` 在构造时调用迁移；`crates/svc/src/migration.rs:run_legacy_migration` 复用并记录导入结果。
+  - 代码索引：见 [features/审计与DNS记录/README.md](features/审计与DNS记录/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-025** ThreatFox IOC 加载失败必须保留旧库、旧阈值与旧坏行统计；域名/URL 主机名匹配必须过滤硬白名单；坏行计数不得把注释/空行/表头/低置信度过滤/白名单跳过算作坏行；网络检测在 `threatfox-ips.txt` 与 `threatfox-domains.b64` 都存在时追加 3 条 dataset 规则，缺失时只输出注释不影响基础规则。
+  - 违反代价：重载损坏清空旧库会让 IDS 静默失效；未过滤白名单会造成系统更新/证书/CDN 误报；dataset 规则在不完整数据下加载会报错或漏报。
+  - 强制点：`crates/ids/src/ioc.rs:ThreatFoxIocStore::install_text` 成功后整体替换、失败不修改旧字段并维护 `bad_lines`；`is_allowlisted` 应用于域名与 URL host；`crates/netdetect/src/rules.rs:RulesPlan::with_threatfox_datasets` 仅在两个文件都存在时追加 `sid:9300001..9300003`；`crates/svc/src/ids_service.rs:IdsService::query` 输出 bad_lines/last_attempt/dataset 状态。
+  - 代码索引：见 [features/IDS检测/README.md](features/IDS检测/README.md)、[features/网络检测/README.md](features/网络检测/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-026** 进程内同一规范化路径的 JSON 状态文件读写必须串行化，保存必须使用每进程唯一临时文件（`.tmp-<pid>-<序号>`）并原子重命名；不同路径可并行，损坏文件仍改名 `.corrupt-*` 保留。
+  - 违反代价：同进程多线程写同一路径会撞同名临时文件/丢更新或损坏；全局共享临时名会互相覆盖。
+  - 强制点：`crates/corelib/src/state_file.rs:JsonStateFile::save` 与 `load` 通过全局路径锁表串行化并用唯一临时文件；`crates/processmon/src/profile.rs:ProgramProfileStore::save` 同样使用唯一临时文件；并发测试验证无损坏/无临时残留。
+  - 代码索引：见 [features/状态与日志存储/README.md](features/状态与日志存储/README.md)
+  - 修订缘由：空 —— 未修订
+
+- **INV-027** 受保护模式安装、修复、密钥轮换/重置必须检查提权账户与交互登录账户是否一致（不一致需显式 `--allow-owner-mismatch`），密钥/配置成对原子提交且失败回滚，服务 DACL 为 SYSTEM+所有者完全控制、Administrators 仅查询/启动/读控制；受保护安装任一步失败必须回滚已安装服务与新建密钥；卸载服务删除失败不得删除密钥/数据，卸载（含 `--keep-data`）必须删除密钥并移除启动项。
+  - 违反代价：跨账户安装会把所有者悄悄变成另一个管理员；半安装/失配密钥导致服务无法启动且残留；卸载失败仍删数据会留下不可用服务；残留密钥破坏“卸载即清除”承诺。
+  - 强制点：`crates/svc/src/main.rs:install_with_options` 与 `decide_owner_mismatch` 做账户检查与失败回滚；`crates/protected/src/store.rs:ProtectedStore::install_new_identity` 成对临时文件/备份回滚；`crates/svc/src/scm.rs:service_dacl_sddl` 与 `set_service_owner_only_dacl`；`crates/svc/src/main.rs:uninstall_with_options` 仅在服务移除成功后清理并在 keep-data 下移除 Run 项。
+  - 代码索引：见 [features/受保护模式与交付/README.md](features/受保护模式与交付/README.md)
+  - 修订缘由：空 —— 未修订
+

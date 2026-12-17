@@ -61,15 +61,18 @@
 - 本功能尚未实现旧 C# JSONL 审计记录迁移；SQLite schema v2 留给 P8 事件链阶段；P4–P6 新程序记录与反扫描/局域网事件保存于各自 JSON 状态文件，不写入 winappguard.db，也不改变日志/DNS 查询链路。
 
 - P7–P9 变化：`DnsService::add_query_observer` 允许 IDS/事件链共享 DNS ETW 观察；`HistoryDb` 升 schema v2 并幂等新增 `incidents`/`incident_nodes`/`incident_edges`，审计/DNS/流量表保持兼容；事件链只在服务端写库。
+- 旧审计迁移入 SQLite：`HistoryDb::migrate_audit_jsonl` 解析旧 C# 短字段 JSONL/Rust camelCase JSONL，事务导入并写 meta `audit_jsonl_migrated/audit_bad_rows/audit_migrated_unix_ms/audit_backup_pending`，坏行计数不中断；提交后移到 `audit/backup`，失败保留源文件置 backup_pending；`AuditService::new_with_audit_dirs` 构造/启动时幂等执行（不受审计开关影响），`svc --migrate` 复用；`audit_migration_state()` 可查询状态。
 ## 8. 业务规则
 
 - [INV-008](../../invariants.md) —— 审计/DNS 写命令必须提权。
 - [INV-011](../../invariants.md) —— 历史数据库只允许服务写入，界面统一走 IPC；数据库损坏改名保留后重建。
+- [INV-024](../../invariants.md) —— 旧审计 JSONL 迁移入 SQLite 必须幂等、事务提交并备份/保留源文件。
 
 ## 9. 设计理由
 
 - [历史数据库统一服务端写入](../../decisions/历史数据库统一服务端写入.md) —— 服务单写入者 + 界面 IPC，避免多进程竞争与越层。
 - [审计域名推测与DNS ETW分开](../../decisions/审计域名推测与DNS ETW分开.md) —— 审计用 DNS 缓存推测，DNS 页用 ETW 完成事件，两个数据源不混淆。
+- [旧审计迁移入SQLite幂等备份](../../decisions/旧审计迁移入SQLite幂等备份.md) —— 一次性迁移并保留源文件备份，失败可重试。
 
 ## 10. 已知坑点
 

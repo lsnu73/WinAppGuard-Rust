@@ -10,7 +10,7 @@ use crate::router::CommandRouter;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wfp::{format_guid_braced, WfpEngine};
 
 /// 基础目录准备（order 1，不可重启）。
@@ -144,10 +144,15 @@ impl ServiceModule for RulesModule {
         let handle = thread::Builder::new()
             .name("wag-rules-timer".to_string())
             .spawn(move || {
+                let mut next_tamper = Instant::now() + Duration::from_secs(10);
                 while !stop.load(Ordering::SeqCst) {
                     let now = corelib::clock::now_unix_ms();
                     let boot = corelib::clock::boot_time_unix_ms();
                     rules.tick_at(now, boot);
+                    if Instant::now() >= next_tamper {
+                        rules.check_tamper();
+                        next_tamper = Instant::now() + Duration::from_secs(10);
+                    }
                     // 分片睡眠以便 stop 及时响应
                     for _ in 0..10 {
                         if stop.load(Ordering::SeqCst) {

@@ -28,6 +28,7 @@ const CAPTURE_TIMEOUT_MS: i32 = 100;
 const CAPTURE_FILTER: &str = "arp or icmp6 or (udp and (port 53 or port 67 or port 68 or port 137 or port 138 or port 546 or port 547 or port 5353 or port 5355))";
 const AUTO_BLOCK_MINUTES: u32 = 10;
 const SLEEP_CHUNK: Duration = Duration::from_millis(100);
+const RUNTIME_PRUNE_INTERVAL: Duration = Duration::from_secs(60);
 const NPCAP_MISSING_MESSAGE: &str = "未找到 Npcap（wpcap.dll），无法进行局域网安全检测";
 
 /// `lan/state.json`（schema 1）持久化内容。
@@ -472,6 +473,20 @@ impl LanInner {
         trim_events(&mut runtime.events, retention_days, now_ms);
     }
 
+    fn prune_runtime_at(&self, now_ms: i64) -> usize {
+        let removed = {
+            let mut runtime = self.lock();
+            runtime.analyzer.prune_runtime_state(now_ms)
+        };
+        if removed > 0 {
+            self.log.info(
+                "WAG-LAN-207",
+                format!("已清理局域网运行时观察状态条目: {removed}"),
+            );
+        }
+        removed
+    }
+
     fn stop_capture(&self) {
         let group = self
             .capture
@@ -711,10 +726,15 @@ fn capture_loop(inner: Arc<LanInner>, mut session: NpcapSession, stop: Arc<Atomi
 
 fn maintenance_loop(inner: Arc<LanInner>, stop: Arc<AtomicBool>) {
     let mut last_persist = Instant::now();
+    let mut last_prune = Instant::now();
     while sleep_interruptible(&stop, inner.maintenance_interval) {
         let now_ms = corelib::clock::now_unix_ms();
         inner.release_expired_at(now_ms);
         inner.trim_events_at(now_ms);
+        if last_prune.elapsed() >= RUNTIME_PRUNE_INTERVAL {
+            inner.prune_runtime_at(now_ms);
+            last_prune = Instant::now();
+        }
         {
             let mut runtime = inner.lock();
             if runtime.collecting && inner.workers_alive.load(Ordering::SeqCst) == 0 {
@@ -1246,6 +1266,10 @@ impl LanService {
 
     pub fn persist_now(&self) {
         self.inner.persist();
+    }
+
+    pub fn prune_runtime_for_test(&self, now_ms: i64) -> usize {
+        self.inner.prune_runtime_at(now_ms)
     }
 }
 
@@ -1907,6 +1931,40 @@ mod tests {
         let view = service.query();
         assert_eq!(view.events.len(), 1000);
         assert_eq!(view.status.event_count, 1000);
+
+        drop(service);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn runtime_prune_clears_observation_state_but_keeps_devices_and_events() {
+        let (paths, base) = temp_paths("prune");
+        let service = new_service(&paths);
+        service.configure(&LanConfigureRequest {
+            enabled: Some(false),
+            auto_block_dhcp: Some(false),
+            retention_days: Some(7),
+        });
+        service.ingest_frame_for_test(
+            &arp_reply_frame("02:00:00:00:00:11", [203, 0, 113, 5], [203, 0, 113, 1]),
+            BASE_MS,
+        );
+        service.ingest_frame_for_test(
+            &arp_reply_frame("02:00:00:00:00:12", [203, 0, 113, 5], [203, 0, 113, 1]),
+            BASE_MS + 1000,
+        );
+        let before = service.query();
+        assert_eq!(before.events.len(), 1);
+        assert!(before.devices.iter().any(|d| d.ip == "203.0.113.5"));
+
+        let later = BASE_MS + 31 * 60_000;
+        let removed = service.prune_runtime_for_test(later);
+        assert!(removed >= 2, "应清理 ARP 绑定与冷却等运行状态: {removed}");
+        assert_eq!(service.prune_runtime_for_test(later), 0);
+
+        let after = service.query();
+        assert_eq!(after.events.len(), 1);
+        assert!(after.devices.iter().any(|d| d.ip == "203.0.113.5"));
 
         drop(service);
         let _ = fs::remove_dir_all(base);

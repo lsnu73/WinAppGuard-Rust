@@ -111,7 +111,14 @@ fn migrate_command_moves_legacy_audit_files_in_temp_dirs() {
         "migrate failed\nstdout:\n{out}\nstderr:\n{err}"
     );
     assert!(out.contains("migrated=1"), "stdout:\n{out}");
-    assert!(service_dir.join("audit").join("audit-001.jsonl").is_file());
+    let service_audit = service_dir.join("audit");
+    let backup = service_audit.join("backup").join("audit-001.jsonl");
+    assert!(
+        backup.is_file(),
+        "迁移入 SQLite 后旧审计文件应备份到 backup: {out}"
+    );
+    assert!(!service_audit.join("audit-001.jsonl").exists());
     assert!(!audit_dir.join("audit-001.jsonl").exists());
+    assert!(service_dir.join("winappguard.db").is_file());
     let _ = std::fs::remove_dir_all(base);
 }

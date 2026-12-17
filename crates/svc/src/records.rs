@@ -5,9 +5,10 @@ use contracts::{
     ClearResult, DnsQueryRequest, DnsQueryResult, DnsRecordDto,
 };
 use corelib::{AppPaths, FileLog, JsonStateFile};
-use history::HistoryDb;
+use history::{AuditMigrationResult, HistoryDb};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -202,6 +203,8 @@ struct AuditInner {
     settings: Arc<SettingsStore>,
     log: FileLog,
     poll_interval: Duration,
+    /// 旧版审计 JSONL 目录与迁移备份目录；为 None 时不执行迁移。
+    migration_dirs: Option<(PathBuf, PathBuf)>,
     state: Mutex<AuditState>,
     stop: AtomicBool,
 }
@@ -456,12 +459,44 @@ impl AuditService {
         log: FileLog,
         poll_interval: Duration,
     ) -> Self {
+        Self::build(db, settings, log, poll_interval, None)
+    }
+
+    /// 构造审计服务并绑定旧版审计目录/备份目录；构造后立即尝试一次性导入旧 JSONL。
+    /// 迁移是幂等的，且不受审计采集开关影响。
+    pub fn new_with_audit_dirs(
+        db: Arc<HistoryDb>,
+        settings: Arc<SettingsStore>,
+        log: FileLog,
+        poll_interval: Duration,
+        audit_dir: PathBuf,
+        backup_dir: PathBuf,
+    ) -> Self {
+        let service = Self::build(
+            db,
+            settings,
+            log,
+            poll_interval,
+            Some((audit_dir, backup_dir)),
+        );
+        let _ = service.migrate_legacy_audit();
+        service
+    }
+
+    fn build(
+        db: Arc<HistoryDb>,
+        settings: Arc<SettingsStore>,
+        log: FileLog,
+        poll_interval: Duration,
+        migration_dirs: Option<(PathBuf, PathBuf)>,
+    ) -> Self {
         Self {
             inner: Arc::new(AuditInner {
                 db,
                 settings,
                 log,
                 poll_interval,
+                migration_dirs,
                 state: Mutex::new(AuditState {
                     running: false,
                     last_error: None,
@@ -476,7 +511,54 @@ impl AuditService {
         }
     }
 
+    /// 旧版 JSONL 审计记录一次性导入 SQLite（幂等；失败只记日志，不阻止启动）。
+    /// 成功导入/跳过标记后按当前保留期裁剪一次（审计关闭时也必须执行）。
+    pub fn migrate_legacy_audit(&self) -> AuditMigrationResult {
+        let Some((audit_dir, backup_dir)) = self.inner.migration_dirs.as_ref() else {
+            return AuditMigrationResult::default();
+        };
+        let now = corelib::clock::now_unix_ms();
+        match self
+            .inner
+            .db
+            .migrate_audit_jsonl(audit_dir, backup_dir, now)
+        {
+            Ok(result) => {
+                if !result.skipped_already_done && (result.imported > 0 || result.bad_rows > 0) {
+                    self.inner.log.info(
+                        "WAG-AUDIT-012",
+                        format!(
+                            "已迁移旧审计记录 {} 条到 SQLite（坏行 {}，文件 {}，备份失败 {}）",
+                            result.imported, result.bad_rows, result.files, result.backup_failures
+                        ),
+                    );
+                }
+                if result.backup_failures > 0 {
+                    self.inner.log.warn(
+                        "WAG-AUDIT-014",
+                        format!(
+                            "{} 个旧审计文件移动备份失败，源文件保留原处；数据库记录已安全导入",
+                            result.backup_failures
+                        ),
+                    );
+                }
+                // 审计采集关闭时仍按当前保留期裁剪一次（与旧版 C# 行为一致）。
+                self.inner.apply_retention();
+                result
+            }
+            Err(err) => {
+                self.inner.log.warn(
+                    "WAG-AUDIT-013",
+                    format!("迁移旧版 JSONL 审计记录失败（已保留源文件，下次启动重试）: {err}"),
+                );
+                AuditMigrationResult::default()
+            }
+        }
+    }
+
     pub fn start(&self) -> Result<String, String> {
+        // 兜底：即使构造路径未触发迁移（例如旧调用方），启动前再幂等尝试一次。
+        let _ = self.migrate_legacy_audit();
         {
             let mut state = self.inner.lock_state();
             if state.running {
@@ -1151,6 +1233,72 @@ mod tests {
         assert_eq!(audit.query(&AuditQueryRequest::default()).total, 1);
         assert_eq!(audit.events_written(), 1);
 
+        cleanup_audit(audit, settings, db, base);
+    }
+
+    #[test]
+    fn legacy_audit_jsonl_migrates_on_construction_even_when_disabled_and_is_idempotent() {
+        let (paths, base) = temp_paths("legacy-migrate");
+        let log = FileLog::new("test", paths.service_logs_dir(), 1);
+        let db = Arc::new(HistoryDb::open(paths.service_state_file("winappguard.db")).unwrap());
+        let bootstrap = SettingsStore::new(&paths, log.clone());
+        let updated = bootstrap.update(AuditConfigureRequest {
+            audit_enabled: Some(false),
+            ..Default::default()
+        });
+        assert!(!updated.enabled);
+        drop(bootstrap);
+
+        let audit_dir = paths.service_data_dir().join("audit");
+        let backup_dir = audit_dir.join("backup");
+        fs::create_dir_all(&audit_dir).unwrap();
+        let now = corelib::clock::now_unix_ms();
+        let event_time = now - 60_000;
+        let iso = chrono::DateTime::from_timestamp_millis(event_time)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let content = format!(
+            "{{\"t\":\"{iso}\",\"k\":0,\"p\":\"C:\\\\Apps\\\\Legacy.exe\",\"pid\":11,\"a\":\"8.8.8.8\",\"pt\":443,\"pr\":6,\"fid\":0,\"d\":\"dns.google\",\"dg\":true}}\n{{\"a\":1}}\n\n"
+        );
+        fs::write(audit_dir.join("audit-001.jsonl"), content.as_bytes()).unwrap();
+
+        let settings = Arc::new(SettingsStore::new(&paths, log.clone()));
+        let audit = AuditService::new_with_audit_dirs(
+            db.clone(),
+            settings.clone(),
+            log,
+            Duration::from_secs(3),
+            audit_dir.clone(),
+            backup_dir.clone(),
+        );
+
+        assert!(!settings.current().enabled, "迁移不应改变审计开关");
+        let result = audit.query(&AuditQueryRequest::default());
+        assert_eq!(result.total, 1, "审计关闭时也必须迁移旧记录");
+        let event = &result.events[0];
+        assert_eq!(event.time_unix_ms, event_time);
+        assert_eq!(event.kind, "connect");
+        assert_eq!(event.process_path, r"C:\Apps\Legacy.exe");
+        assert_eq!(event.process_id, 11);
+        assert_eq!(event.remote_address, "8.8.8.8");
+        assert_eq!(event.remote_port, 443);
+        assert_eq!(event.protocol, 6);
+        assert_eq!(event.domain.as_deref(), Some("dns.google"));
+        assert!(event.domain_is_guess);
+
+        let state = db.audit_migration_state().unwrap();
+        assert!(state.migrated);
+        assert_eq!(state.bad_rows, 1);
+        assert!(!state.backup_pending);
+        assert!(state.migrated_unix_ms.is_some());
+        assert!(!audit_dir.join("audit-001.jsonl").exists());
+        assert!(backup_dir.join("audit-001.jsonl").is_file());
+
+        // 重复调用幂等：不重复导入
+        let again = audit.migrate_legacy_audit();
+        assert!(again.skipped_already_done);
+        assert_eq!(again.imported, 0);
+        assert_eq!(audit.query(&AuditQueryRequest::default()).total, 1);
         cleanup_audit(audit, settings, db, base);
     }
 

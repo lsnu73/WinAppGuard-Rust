@@ -1,6 +1,7 @@
 //! P9 旧版数据迁移：审计 JSONL 与旧规则导出文件迁移到服务数据目录。
 
 use corelib::{AppPaths, FileLog};
+use history::HistoryDb;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,10 @@ pub struct MigrationReport {
     pub skipped: usize,
     pub failed: usize,
     pub details: Vec<String>,
+    /// 旧版 JSONL 审计记录成功导入 SQLite 的条数。
+    pub audit_imported: usize,
+    /// 旧版 JSONL 审计记录中无法解析/关键字段缺失的坏行数。
+    pub audit_bad_rows: usize,
 }
 
 impl MigrationReport {
@@ -21,6 +26,8 @@ impl MigrationReport {
             "skipped": self.skipped,
             "failed": self.failed,
             "details": self.details,
+            "auditImported": self.audit_imported,
+            "auditBadRows": self.audit_bad_rows,
         })
         .to_string()
     }
@@ -41,16 +48,78 @@ fn same_content(a: &Path, b: &Path) -> Result<bool, String> {
 pub fn run_legacy_migration(paths: &AppPaths, log: &FileLog) -> MigrationReport {
     let mut report = MigrationReport::default();
     migrate_audit(paths, &mut report);
+    migrate_audit_sqlite(paths, log, &mut report);
     migrate_rules(paths, log, &mut report);
     migrate_misc(paths, &mut report);
     log.info(
         "WAG-MIGRATE-001",
         format!(
-            "旧数据迁移完成：migrated={} skipped={} failed={}",
-            report.migrated, report.skipped, report.failed
+            "旧数据迁移完成：migrated={} skipped={} failed={} auditImported={} auditBadRows={}",
+            report.migrated,
+            report.skipped,
+            report.failed,
+            report.audit_imported,
+            report.audit_bad_rows
         ),
     );
     report
+}
+
+/// 把服务数据目录 `audit/audit-*.jsonl` 导入 SQLite，并把旧文件备份到 `audit/backup`。
+/// 幂等：数据库 meta 标记已迁移时跳过重复导入；失败只记入报告与日志，不删除源文件。
+fn migrate_audit_sqlite(paths: &AppPaths, log: &FileLog, report: &mut MigrationReport) {
+    let audit_dir = paths.service_data_dir().join("audit");
+    let backup_dir = audit_dir.join("backup");
+    let db_path = paths.service_state_file("winappguard.db");
+    let db = match HistoryDb::open(&db_path) {
+        Ok(db) => db,
+        Err(err) => {
+            report.failed += 1;
+            report.details.push(format!(
+                "打开历史数据库失败，未导入旧审计记录（已保留源文件）{}: {err}",
+                db_path.display()
+            ));
+            return;
+        }
+    };
+    let now = corelib::clock::now_unix_ms();
+    match db.migrate_audit_jsonl(&audit_dir, &backup_dir, now) {
+        Ok(result) => {
+            if result.skipped_already_done {
+                report
+                    .details
+                    .push("旧审计记录已完成 SQLite 导入，跳过重复导入".to_string());
+                return;
+            }
+            report.audit_imported = result.imported;
+            report.audit_bad_rows = result.bad_rows;
+            if result.files > 0
+                || result.imported > 0
+                || result.bad_rows > 0
+                || result.backup_failures > 0
+            {
+                report.details.push(format!(
+                    "旧审计 JSONL 导入 SQLite：files={} imported={} badRows={} backupFailures={}",
+                    result.files, result.imported, result.bad_rows, result.backup_failures
+                ));
+            }
+            if result.backup_failures > 0 {
+                log.warn(
+                    "WAG-MIGRATE-003",
+                    format!(
+                        "{} 个旧审计文件移动备份失败，源文件保留原处；数据库记录已安全导入",
+                        result.backup_failures
+                    ),
+                );
+            }
+        }
+        Err(err) => {
+            report.failed += 1;
+            report.details.push(format!(
+                "导入旧审计 JSONL 到 SQLite 失败（已保留源文件）: {err}"
+            ));
+        }
+    }
 }
 
 fn migrate_audit(paths: &AppPaths, report: &mut MigrationReport) {
@@ -301,6 +370,7 @@ impl RulesStatePath for AppPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use contracts::AuditQueryRequest;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     fn temp_paths(tag: &str) -> (PathBuf, AppPaths, FileLog) {
@@ -315,6 +385,12 @@ mod tests {
         (base, paths, log)
     }
 
+    fn legacy_audit_line(remote: &str) -> String {
+        format!(
+            "{{\"t\":\"2026-01-02T03:04:05.678Z\",\"k\":0,\"p\":\"C:\\\\Apps\\\\Old.exe\",\"pid\":7,\"a\":\"{remote}\",\"pt\":443,\"pr\":6,\"fid\":0,\"d\":\"example.com\",\"dg\":true}}"
+        )
+    }
+
     #[test]
     fn audit_migration_same_conflict_bad_and_idempotent() {
         let (base, paths, log) = temp_paths("audit");
@@ -327,6 +403,7 @@ mod tests {
         )
         .unwrap();
         let target_dir = paths.service_data_dir().join("audit");
+        let backup_dir = target_dir.join("backup");
         fs::create_dir_all(&target_dir).unwrap();
         fs::write(
             target_dir.join("audit-002.jsonl"),
@@ -341,17 +418,90 @@ mod tests {
         assert_eq!(report.migrated, 1, "{:?}", report.details);
         assert_eq!(report.skipped, 1, "{:?}", report.details);
         assert_eq!(report.failed, 1, "{:?}", report.details);
-        assert!(target_dir.join("audit-001.jsonl").is_file());
+        // SQLite 导入：三个旧文件都解析失败/为空（坏行 2），随后移到备份目录
+        assert_eq!(report.audit_imported, 0, "{:?}", report.details);
+        assert_eq!(report.audit_bad_rows, 2, "{:?}", report.details);
+        assert!(!target_dir.join("audit-001.jsonl").exists());
+        assert!(!target_dir.join("audit-002.jsonl").exists());
+        assert!(!target_dir.join("audit-003.jsonl").exists());
+        assert!(backup_dir.join("audit-001.jsonl").is_file());
+        assert!(backup_dir.join("audit-002.jsonl").is_file());
+        assert!(backup_dir.join("audit-003.jsonl").is_file());
+        assert_eq!(
+            fs::read(backup_dir.join("audit-002.jsonl")).unwrap(),
+            b"{\"different\":true}\n"
+        );
         assert!(!local_audit.join("audit-001.jsonl").exists());
         assert!(local_audit.join("audit-002.jsonl").is_file());
-        assert!(target_dir.join("audit-002.jsonl").is_file());
         assert!(!local_audit.join("audit-003.jsonl").exists());
+        let db = HistoryDb::open(paths.service_state_file("winappguard.db")).unwrap();
+        let state = db.audit_migration_state().unwrap();
+        assert!(state.migrated);
+        assert_eq!(state.bad_rows, 2);
+        assert!(!state.backup_pending);
+        assert_eq!(db.query_audit(&AuditQueryRequest::default()).unwrap().1, 0);
+        drop(db);
 
-        // 幂等：再次运行无新增迁移
+        // 再次运行：冲突文件现在可搬到已清空的目标目录，SQLite 已标记迁移而跳过重复导入
         let report2 = run_legacy_migration(&paths, &log);
-        assert_eq!(report2.migrated, 0);
+        assert_eq!(report2.migrated, 1, "{:?}", report2.details);
         assert_eq!(report2.skipped, 0);
-        assert_eq!(report2.failed, 1, "冲突文件仍保留双方");
+        assert_eq!(report2.failed, 0);
+        assert_eq!(report2.audit_imported, 0);
+        assert_eq!(report2.audit_bad_rows, 0);
+        assert!(!local_audit.join("audit-002.jsonl").exists());
+        assert!(target_dir.join("audit-002.jsonl").is_file());
+
+        // 第三次运行无新增文件搬运
+        let report3 = run_legacy_migration(&paths, &log);
+        assert_eq!(report3.migrated, 0);
+        assert_eq!(report3.skipped, 0);
+        assert_eq!(report3.failed, 0);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn migrate_imports_service_audit_jsonl_into_sqlite_and_backs_up() {
+        let (base, paths, log) = temp_paths("audit-sqlite");
+        let audit_dir = paths.service_data_dir().join("audit");
+        fs::create_dir_all(&audit_dir).unwrap();
+        let content = format!("{}\n{{\"a\":1}}\n", legacy_audit_line("93.184.216.34"));
+        fs::write(audit_dir.join("audit-100.jsonl"), content.as_bytes()).unwrap();
+
+        // 没有 LocalAppData 旧文件，仅服务目录已有 JSONL 也应导入
+        let report = run_legacy_migration(&paths, &log);
+        assert_eq!(report.failed, 0, "{:?}", report.details);
+        assert_eq!(report.audit_imported, 1, "{:?}", report.details);
+        assert_eq!(report.audit_bad_rows, 1, "{:?}", report.details);
+        assert!(!audit_dir.join("audit-100.jsonl").exists());
+        assert!(audit_dir.join("backup").join("audit-100.jsonl").is_file());
+
+        let db = HistoryDb::open(paths.service_state_file("winappguard.db")).unwrap();
+        let (events, total) = db.query_audit(&AuditQueryRequest::default()).unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(events.len(), 1);
+        let event = &events[0];
+        assert_eq!(event.time_unix_ms, 1_767_323_045_678);
+        assert_eq!(event.kind, "connect");
+        assert_eq!(event.process_path, r"C:\Apps\Old.exe");
+        assert_eq!(event.process_id, 7);
+        assert_eq!(event.remote_address, "93.184.216.34");
+        assert_eq!(event.remote_port, 443);
+        assert_eq!(event.protocol, 6);
+        assert_eq!(event.domain.as_deref(), Some("example.com"));
+        assert!(event.domain_is_guess);
+        let state = db.audit_migration_state().unwrap();
+        assert!(state.migrated);
+        assert_eq!(state.bad_rows, 1);
+        assert!(!state.backup_pending);
+        drop(db);
+
+        // 幂等：再次运行不重复导入
+        let report2 = run_legacy_migration(&paths, &log);
+        assert_eq!(report2.failed, 0);
+        assert_eq!(report2.audit_imported, 0);
+        let db = HistoryDb::open(paths.service_state_file("winappguard.db")).unwrap();
+        assert_eq!(db.query_audit(&AuditQueryRequest::default()).unwrap().1, 1);
         let _ = fs::remove_dir_all(base);
     }
 

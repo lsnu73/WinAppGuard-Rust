@@ -64,6 +64,9 @@ pub struct TrafficStatusDto {
     pub rate_in_bps: u64,
     pub rate_out_bps: u64,
     pub pps: u64,
+    /// 高流量采样估算中（`pps` 超过阈值时仅解析 1/N 包并按 N 放大字节数）。
+    #[serde(default)]
+    pub sampled: bool,
     pub dropped: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,

@@ -49,7 +49,8 @@
 | %ProgramData%\WinAppGuard\protected-mode\config.json 与 client-key.dpapi | 受保护模式公开配置（所有者 SID/公钥/entropy/指纹）与 DPAPI 用户级加密私钥 | `svc --install-service --protected-mode` 或 init/rotate/reset | 密钥为运行必需，但卸载始终删除（含 --keep-data） | 是，卸载/恢复命令删除；诊断包永不收集 |
 | %LOCALAPPDATA%\WinAppGuard\diagnostics\bundle-<timestamp>\ | CLI 诊断包：status/doctor/environment/日志副本 | `ui --diagnostic-bundle` | 否 | 手动清理；不含私钥或 protected-mode |
 | %LOCALAPPDATA%\WinAppGuard\exports\ | 事件链 JSON/Markdown 导出文件 | 事件链页导出按钮 | 否 | 手动清理 |
-| %ProgramData%\WinAppGuard\audit\ | P9 迁移后的旧审计 JSONL 文件 | `svc --migrate` 从旧 LocalAppData 校验复制 | 是 | 当前需手动清理 |
+| %ProgramData%\WinAppGuard\audit\ | 迁移前旧审计 JSONL；导入 SQLite 后移入 audit/backup | `svc --migrate` 或旧部分从 LocalAppData 校验复制 | 短暂需要，数据在 SQLite | 当前需手动清理 |
+| %ProgramData%\WinAppGuard\audit\backup\ | 成功导入 SQLite 的旧审计 JSONL 备份；失败时源保留在 audit 并置 backup_pending | 迁移提交后移动 | 否，保留排查/回滚 | 手动清理 |
 | %ProgramData%\WinAppGuard\program-profiles.json | 程序画像（路径/首次最近时间/运行次数/子进程/端口/域名，最多 512 条），schema 1 | ProcessService 周期保存或停止时保存 | 是 | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\ids\state.json | IDS 设置、告警（上限 1000）与抑制列表，schema 1 | IDS 服务配置/告警变化或维护保存时创建 | 是 | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\network-detection\ | 网络检测 state.json、suricata.yaml、rules/ 与 eve.json | NetworkDetectionService 启用/配置/运行或用户放置规则时创建 | 是（配置/告警/规则） | 否，当前需手动清理 |
@@ -58,7 +59,6 @@
 | %ProgramData%\WinAppGuard\protected-mode\config.json 与 client-key.dpapi | 受保护模式公开配置（所有者 SID/公钥/entropy/指纹）与 DPAPI 用户级加密私钥 | `svc --install-service --protected-mode` 或 init/rotate/reset | 密钥为运行必需，但卸载始终删除（含 --keep-data） | 是，卸载/恢复命令删除；诊断包永不收集 |
 | %LOCALAPPDATA%\WinAppGuard\diagnostics\bundle-<timestamp>\ | CLI 诊断包：status/doctor/environment/日志副本 | `ui --diagnostic-bundle` | 否 | 手动清理；不含私钥或 protected-mode |
 | %LOCALAPPDATA%\WinAppGuard\exports\ | 事件链 JSON/Markdown 导出文件 | 事件链页导出按钮 | 否 | 手动清理 |
-| %ProgramData%\WinAppGuard\audit\ | P9 迁移后的旧审计 JSONL 文件 | `svc --migrate` 从旧 LocalAppData 校验复制 | 是 | 当前需手动清理 |
 | `%TEMP%\wag-selftest-<pid>-<timestamp>\` | `svc --selftest` 的临时服务/界面目录与日志 | 执行 `--selftest` 时创建 | 否 | 是，自检结束删除 |
 | `%TEMP%\wag-*` | 测试用的临时目录、命名管道测试资源 | 运行 `cargo test` 时创建 | 否 | 测试用例自行清理；异常中断可能残留 |
 
@@ -69,7 +69,7 @@
 | 界面设置 | %LOCALAPPDATA%\WinAppGuard\settings.json | `{schema: 1, data: {language, dark, new_program_mode_enabled, new_program_auto_block}}` 的 JSON 外壳 | 文件可直接复制；损坏时原文件改名为 `.corrupt-<timestamp>` 备份 | 当前 schema 1；旧无外壳 JSON 可读并标记下次重写；新字段 serde 默认 false；高于支持版本拒绝加载且不改文件 |
 | 新程序首次联网记录 | %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | schema 1 JSON 外壳包裹 `Vec<NewProgramRecord>`（路径/进程名/首次与最近时间/known/baseline/notified） | 复制文件可迁移记录；损坏时改名 `.corrupt-*` 备份；兼容旧式裸数组 | 当前 schema 1；上限 2000 条淘汰最旧；界面“清空记录”清空 |
 | 规则状态 | %ProgramData%\WinAppGuard\rules-state.json | `{schema: 1, data: {rules: [...]}}` 的 JSON 外壳，含规则名/类型/值/动作/到期/范围/分组/启用 | 复制状态文件可迁移规则定义，但 WFP 过滤器需重新应用；损坏时保留 `.corrupt-*` 备份 | 当前 schema 1；未实现旧 C# WFP 过滤器自动迁移；高于支持版本拒绝加载 |
-| 审计与 DNS 历史 | %ProgramData%\WinAppGuard\winappguard.db | SQLite schema v1：`audit_events`、`dns_events`、`traffic_programs`、`traffic_adapters`、`meta`；DELETE journal | 直接复制 db 文件可备份；损坏改名为 `.corrupt-*` | 审计/DNS 保留期由 audit-settings.json 控制：天数 1/3/7/30 或 0 表示最近 5000 条；流量累计跨重启保留直到清空；未实现旧 JSONL 迁移 |
+| 审计与 DNS 历史 | %ProgramData%\WinAppGuard\winappguard.db | SQLite schema v2：`audit_events`、`dns_events`、`traffic_programs`、`traffic_adapters`、`meta`、`incidents`/`incident_nodes`/`incident_edges`；DELETE journal | 直接复制 db 文件可备份；损坏改名为 `.corrupt-*` | 审计/DNS 保留期由 audit-settings.json 控制；旧审计 JSONL 自动导入 SQLite 并写 meta 幂等标记/备份；流量累计跨重启保留直到清空 |
 | 流量统计设置 | %ProgramData%\WinAppGuard\traffic-settings.json | schema 1 JSON：paused/defaultRouteOnly/deviceName/startedUnixMs | 直接复制文件 | schema 1；累计值与 5 分钟曲线分开（曲线仅内存） |
 | 反扫描状态 | %ProgramData%\WinAppGuard\antiscan\state.json | schema 1 JSON 外壳：settings/events/blocks | 复制文件可迁移配置、事件与剩余封禁记录（WFP 过滤器需重启重加） | schema 1；事件上限 1000、封禁上限 32；动态 WFP 过滤器不落盘 |
 | 局域网安全状态 | %ProgramData%\WinAppGuard\lan\state.json | schema 1 JSON 外壳：settings/trusted/events/blocks/devices | 复制文件可迁移配置、信任、事件、封禁记录与设备快照 | schema 1；事件上限 1000 并按 retentionDays 裁剪、设备表上限 512；动态 WFP 过滤器不落盘 |
@@ -115,7 +115,7 @@
 
 - 卸载应删：Windows 服务注册项 `WinAppGuardSvc`（执行 `svc.exe --uninstall-service`）；后续安装器应清理 WFP 持久过滤器与子层、数据目录。
 - 按设计保留：当前没有自动保留策略，日志与设置默认保留，建议用户自行备份后删除。
-- 已知残留（登记进 [tech-debt.md](tech-debt.md)）：当前 `--uninstall-service` 不删除 `%ProgramData%\WinAppGuard`（含 rules-state.json、winappguard.db、audit-settings.json、config/、traffic-settings.json、antiscan/、lan/）、`%LOCALAPPDATA%\WinAppGuard`（含 settings.json、first-seen-programs.json）、WFP 持久子层与程序/IP 持久过滤器、HKCU Run 自启值；预留的界面状态文件只定义路径未使用。动态 WFP 会话过滤器随服务停止/退出自动清除，不留系统对象。
+- 已知残留（登记进 [tech-debt.md](tech-debt.md)）：`--uninstall-service` 默认清理服务、WFP 本程序持久过滤器/子层、ProgramData/LocalAppData 数据目录与 HKCU Run 值；`--keep-data` 保留业务数据但仍删除 protected-mode 密钥/配置并移除 Run 值；运行中安装目录需人工清理；预留的界面状态文件只定义路径未使用。动态 WFP 会话过滤器随服务停止/退出自动清除，不留系统对象。
 
 ## 已知限制
 
@@ -126,3 +126,6 @@
 - 反扫描与局域网检测默认关闭，仅开启后占用 Npcap 抓包会话；它们与服务日志共用 `%ProgramData%\WinAppGuard\logs\`，事件与封禁记录保存在各自 state.json 中，不写入 SQLite。
 - IDS 与网络检测默认关闭；IDS 状态存 ids/state.json，网络检测存 network-detection/state.json、规则与 eve.json，事件链存 SQLite v2 + incident-settings.json；首次请求提示存 first-request-prompts.json，基线/规则随动态会话与 rules-state.json 生效。
 - `svc --uninstall-service` 默认清理 WFP 全部本程序过滤器/子层与 ProgramData/LocalAppData 数据；`--keep-data` 保留业务数据但仍删除 `protected-mode` 密钥与配置。服务 DACL/文件 ACL 在受保护模式下收紧为 SYSTEM+所有者。
+- 状态文件并发保护：`JsonStateFile` 使用进程内按路径互斥锁与 `.tmp-<pid>-<序号>` 唯一临时文件；临时残留仅在进程异常时可能出现；受保护模式目录/文件 ACL 仍为 SYSTEM+所有者，服务 DACL 为 SYSTEM/所有者完全控制、Administrators 仅查询/启动/读控制（0x20014）。
+- 审计迁移 meta：`winappguard.db` 的 `meta` 表保存 `audit_jsonl_migrated`、`audit_bad_rows`、`audit_migrated_unix_ms`、`audit_backup_pending`；不产生额外文件。
+- 流量高 PPS 采样只改变内存统计/界面 `sampled` 标注，不新增文件；ThreatFox dataset 文件位于 `%ProgramData%\WinAppGuard	hreatfox	hreatfox-ips.txt` 与 `threatfox-domains.b64`、datasets.json（若由外部生成）。

@@ -3,16 +3,16 @@ use contracts::{
 };
 use corelib::{clock, AppPaths, FileLog, JsonStateFile};
 use rules::{
-    paths_equal, plan_strict_permitted, Rule, RuleAction, RuleBook, RuleError, RuleExpiry,
-    RuleKind, RuleProtocol, RuleScope,
+    paths_equal, plan_strict_entries, Rule, RuleAction, RuleBook, RuleError, RuleExpiry, RuleKind,
+    RuleProtocol, RuleScope,
 };
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use wfp::{
-    display_name, filter_description, program_filter_key, program_target_filter_key,
-    validate_program_path, FilterAction, FilterSpec, StrictSession, WfpEngine, WfpError,
-    OUTBOUND_LAYERS, WEIGHT_ALLOW, WEIGHT_ALLOW_TARGET, WEIGHT_BLOCK,
+    display_name, filter_description, ip_filter_key, program_filter_key, program_target_filter_key,
+    validate_program_path, FilterAction, FilterSpec, StrictAllowItem, StrictSession, WfpEngine,
+    WfpError, OUTBOUND_LAYERS, WEIGHT_ALLOW, WEIGHT_ALLOW_TARGET, WEIGHT_BLOCK,
 };
 
 const RULES_SCHEMA: u32 = 1;
@@ -35,14 +35,21 @@ pub struct TickResult {
 }
 
 pub trait StrictSessionHandle: Send {
-    fn refresh(&mut self, permitted: &[String]) -> Result<(), String>;
+    fn refresh(&mut self, entries: &[StrictAllowItem]) -> Result<(), String>;
     fn permitted(&self) -> Vec<String>;
 }
 
 pub trait FirewallBackend: Send + Sync {
     fn apply_rule(&self, rule: &Rule) -> Result<(), String>;
     fn remove_rule(&self, rule: &Rule) -> Result<(), String>;
-    fn start_strict(&self, permitted: &[String]) -> Result<Box<dyn StrictSessionHandle>, String>;
+    fn start_strict(
+        &self,
+        entries: &[StrictAllowItem],
+    ) -> Result<Box<dyn StrictSessionHandle>, String>;
+    fn rule_present(&self, rule: &Rule) -> Result<bool, String>;
+    fn sublayer_present(&self) -> Result<bool, String>;
+    /// 子层缺失时重建并返回是否实际重建。
+    fn ensure_sublayer_present(&self) -> Result<bool, String>;
 }
 
 struct WfpStrictHandle {
@@ -50,8 +57,8 @@ struct WfpStrictHandle {
 }
 
 impl StrictSessionHandle for WfpStrictHandle {
-    fn refresh(&mut self, permitted: &[String]) -> Result<(), String> {
-        self.session.refresh(permitted).map_err(|e| e.to_string())
+    fn refresh(&mut self, entries: &[StrictAllowItem]) -> Result<(), String> {
+        self.session.refresh(entries).map_err(|e| e.to_string())
     }
 
     fn permitted(&self) -> Vec<String> {
@@ -240,14 +247,120 @@ impl FirewallBackend for WfpBackend {
         Ok(())
     }
 
-    fn start_strict(&self, permitted: &[String]) -> Result<Box<dyn StrictSessionHandle>, String> {
-        let session = StrictSession::start(permitted).map_err(|e| e.to_string())?;
+    fn start_strict(
+        &self,
+        entries: &[StrictAllowItem],
+    ) -> Result<Box<dyn StrictSessionHandle>, String> {
+        let session = StrictSession::start(entries).map_err(|e| e.to_string())?;
         Ok(Box::new(WfpStrictHandle { session }))
+    }
+
+    fn rule_present(&self, rule: &Rule) -> Result<bool, String> {
+        let engine = WfpEngine::open(false).map_err(|e| e.to_string())?;
+        match rule.kind {
+            RuleKind::Program => {
+                let full_path =
+                    validate_program_path(&rule.value, rule.action == RuleAction::Block)
+                        .map_err(|e| e.to_string())?;
+                if let Some(ip_raw) = rule.remote_ip.as_deref() {
+                    let ip: IpAddr = ip_raw
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("IP 地址不合法: {ip_raw}"))?;
+                    let ip_text = ip.to_string();
+                    let family_layer = if ip.is_ipv4() {
+                        OUTBOUND_LAYERS[0]
+                    } else {
+                        OUTBOUND_LAYERS[1]
+                    };
+                    match rule.action {
+                        RuleAction::Block => {
+                            let key = program_target_filter_key(
+                                "RuleBlock",
+                                &full_path,
+                                &ip_text,
+                                &family_layer,
+                            );
+                            if !engine.filter_exists(&key).map_err(|e| e.to_string())? {
+                                return Ok(false);
+                            }
+                        }
+                        RuleAction::Allow => {
+                            for layer in OUTBOUND_LAYERS {
+                                let key = program_target_filter_key(
+                                    "RuleAllowOnlyBlock",
+                                    &full_path,
+                                    &ip_text,
+                                    &layer,
+                                );
+                                if !engine.filter_exists(&key).map_err(|e| e.to_string())? {
+                                    return Ok(false);
+                                }
+                            }
+                            let key = program_target_filter_key(
+                                "RuleAllowTarget",
+                                &full_path,
+                                &ip_text,
+                                &family_layer,
+                            );
+                            if !engine.filter_exists(&key).map_err(|e| e.to_string())? {
+                                return Ok(false);
+                            }
+                        }
+                    }
+                } else {
+                    let feature = Self::program_feature(rule.action);
+                    for layer in OUTBOUND_LAYERS {
+                        let key = program_filter_key(feature, &full_path, &layer);
+                        if !engine.filter_exists(&key).map_err(|e| e.to_string())? {
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+            RuleKind::Ip => {
+                let ip: IpAddr = rule
+                    .value
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("IP 地址不合法: {}", rule.value))?;
+                let layer = if ip.is_ipv4() {
+                    OUTBOUND_LAYERS[0]
+                } else {
+                    OUTBOUND_LAYERS[1]
+                };
+                let key = ip_filter_key("RuleIp", &ip.to_string(), &layer);
+                if !engine.filter_exists(&key).map_err(|e| e.to_string())? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn sublayer_present(&self) -> Result<bool, String> {
+        let engine = WfpEngine::open(false).map_err(|e| e.to_string())?;
+        match engine.read_sublayer() {
+            Ok(_) => Ok(true),
+            Err(WfpError::NotFound { .. }) => Ok(false),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    fn ensure_sublayer_present(&self) -> Result<bool, String> {
+        if self.sublayer_present()? {
+            return Ok(false);
+        }
+        let engine = WfpEngine::open(false).map_err(|e| e.to_string())?;
+        engine
+            .ensure_sublayer(true)
+            .map_err(|e| format!("重建 WFP 子层失败: {e}"))?;
+        Ok(true)
     }
 }
 
 /// 测试与离线验证使用的内存后端，记录应用/删除/严格模式调用而不触碰 WFP。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MemoryState {
     pub applied: Vec<String>,
     pub removed: Vec<String>,
@@ -255,8 +368,31 @@ pub struct MemoryState {
     pub strict_starts: usize,
     pub strict_refreshes: usize,
     pub strict_permitted: Vec<String>,
+    pub strict_items: Vec<StrictAllowItem>,
+    pub present_rules: HashSet<String>,
+    pub sublayer_present: bool,
     pub fail_apply: bool,
     pub fail_strict: bool,
+    pub fail_rule_present: bool,
+}
+
+impl Default for MemoryState {
+    fn default() -> Self {
+        Self {
+            applied: Vec::new(),
+            removed: Vec::new(),
+            strict_active: false,
+            strict_starts: 0,
+            strict_refreshes: 0,
+            strict_permitted: Vec::new(),
+            strict_items: Vec::new(),
+            present_rules: HashSet::new(),
+            sublayer_present: true,
+            fail_apply: false,
+            fail_strict: false,
+            fail_rule_present: false,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -278,8 +414,12 @@ impl MemoryBackend {
             strict_starts: s.strict_starts,
             strict_refreshes: s.strict_refreshes,
             strict_permitted: s.strict_permitted.clone(),
+            strict_items: s.strict_items.clone(),
+            present_rules: s.present_rules.clone(),
+            sublayer_present: s.sublayer_present,
             fail_apply: s.fail_apply,
             fail_strict: s.fail_strict,
+            fail_rule_present: s.fail_rule_present,
         }
     }
 
@@ -296,6 +436,48 @@ impl MemoryBackend {
             .unwrap_or_else(|e| e.into_inner())
             .fail_strict = fail;
     }
+
+    pub fn set_fail_rule_present(&self, fail: bool) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .fail_rule_present = fail;
+    }
+
+    /// 模拟外部删除某条规则对应的过滤器（只影响巡检读取，不改权威规则）。
+    pub fn drop_present_rule(&self, rule_name: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .present_rules
+            .retain(|name| !name.eq_ignore_ascii_case(rule_name));
+    }
+
+    /// 模拟 WFP 子层被外部删除 / 恢复。
+    pub fn set_sublayer_present(&self, present: bool) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sublayer_present = present;
+    }
+}
+
+fn distinct_strict_paths(entries: &[StrictAllowItem]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in entries {
+        let trimmed = item.path.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed
+            .strip_prefix(r"\\?\")
+            .unwrap_or(trimmed)
+            .to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(item.path.clone());
+        }
+    }
+    out
 }
 
 struct MemoryStrictHandle {
@@ -303,10 +485,11 @@ struct MemoryStrictHandle {
 }
 
 impl StrictSessionHandle for MemoryStrictHandle {
-    fn refresh(&mut self, permitted: &[String]) -> Result<(), String> {
+    fn refresh(&mut self, entries: &[StrictAllowItem]) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.strict_refreshes += 1;
-        state.strict_permitted = permitted.to_vec();
+        state.strict_items = entries.to_vec();
+        state.strict_permitted = distinct_strict_paths(entries);
         Ok(())
     }
 
@@ -335,27 +518,60 @@ impl FirewallBackend for MemoryBackend {
             return Err("模拟写入失败".to_string());
         }
         state.applied.push(rule.name.clone());
+        state.present_rules.insert(rule.name.clone());
         Ok(())
     }
 
     fn remove_rule(&self, rule: &Rule) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.removed.push(rule.name.clone());
+        state
+            .present_rules
+            .retain(|name| !name.eq_ignore_ascii_case(&rule.name));
         Ok(())
     }
 
-    fn start_strict(&self, permitted: &[String]) -> Result<Box<dyn StrictSessionHandle>, String> {
+    fn start_strict(
+        &self,
+        entries: &[StrictAllowItem],
+    ) -> Result<Box<dyn StrictSessionHandle>, String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.fail_strict {
             return Err("模拟严格模式启动失败".to_string());
         }
         state.strict_active = true;
         state.strict_starts += 1;
-        state.strict_permitted = permitted.to_vec();
+        state.strict_items = entries.to_vec();
+        state.strict_permitted = distinct_strict_paths(entries);
         drop(state);
         Ok(Box::new(MemoryStrictHandle {
             state: self.state.clone(),
         }))
+    }
+
+    fn rule_present(&self, rule: &Rule) -> Result<bool, String> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.fail_rule_present {
+            return Err("模拟读取规则失败".to_string());
+        }
+        Ok(state
+            .present_rules
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&rule.name)))
+    }
+
+    fn sublayer_present(&self) -> Result<bool, String> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(state.sublayer_present)
+    }
+
+    fn ensure_sublayer_present(&self) -> Result<bool, String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.sublayer_present {
+            return Ok(false);
+        }
+        state.sublayer_present = true;
+        Ok(true)
     }
 }
 
@@ -364,6 +580,8 @@ struct RuleCore {
     revision: u64,
     strict: Option<Box<dyn StrictSessionHandle>>,
     lockdown_expires_unix_ms: Option<i64>,
+    tamper_rebuilt: u64,
+    last_tamper_unix_ms: Option<i64>,
 }
 
 /// 规则权威状态：内存 RuleBook + 持久化 JSON 状态文件 + WFP 后端同步 + 严格模式/临时锁网。
@@ -397,6 +615,8 @@ impl RuleManager {
                 revision: 0,
                 strict: None,
                 lockdown_expires_unix_ms: None,
+                tamper_rebuilt: 0,
+                last_tamper_unix_ms: None,
             }),
         }
     }
@@ -518,20 +738,50 @@ impl RuleManager {
         extras
     }
 
-    fn permitted_list(core: &RuleCore) -> Vec<String> {
-        plan_strict_permitted(core.book.list(), &Self::strict_extras())
+    fn strict_items(book: &RuleBook) -> Vec<StrictAllowItem> {
+        plan_strict_entries(book.list(), &Self::strict_extras())
+            .into_iter()
+            .map(|entry| {
+                let scope = entry.scope;
+                if scope.is_any() {
+                    StrictAllowItem::any(entry.path)
+                } else {
+                    let port_range = if scope.has_port() {
+                        Some((scope.port_from, scope.port_to))
+                    } else {
+                        None
+                    };
+                    StrictAllowItem::scoped(entry.path, scope.protocol.ip_protocol(), port_range)
+                }
+            })
+            .collect()
     }
 
     fn refresh_strict_locked(&self, core: &mut RuleCore) {
         if core.strict.is_none() {
             return;
         }
-        let permitted = Self::permitted_list(core);
+        let items = Self::strict_items(&core.book);
         if let Some(strict) = core.strict.as_mut() {
-            if let Err(err) = strict.refresh(&permitted) {
+            if let Err(err) = strict.refresh(&items) {
                 self.log.warn(
                     "WAG-STRICT-003",
                     format!("严格模式白名单刷新失败（旧清单仍生效）: {err}"),
+                );
+            }
+        }
+    }
+
+    fn refresh_strict_after_tamper_locked(&self, core: &mut RuleCore) {
+        if core.strict.is_none() {
+            return;
+        }
+        let items = Self::strict_items(&core.book);
+        if let Some(strict) = core.strict.as_mut() {
+            if let Err(err) = strict.refresh(&items) {
+                self.log.warn(
+                    "WAG-STRICT-019",
+                    format!("篡改重建后严格模式白名单刷新失败（旧会话保留）: {err}"),
                 );
             }
         }
@@ -1056,6 +1306,113 @@ impl RuleManager {
         result
     }
 
+    /// 篡改巡检：对比权威规则与实际 WFP 过滤器，外部删除时重建并计数。
+    /// 读取失败只记录日志并返回 0，不 panic。
+    pub fn check_tamper(&self) -> usize {
+        let (rules, revision) = {
+            let core = self.lock();
+            (core.book.list().to_vec(), core.revision)
+        };
+        if rules.is_empty() {
+            return 0;
+        }
+
+        let sublayer_present = match self.backend.sublayer_present() {
+            Ok(present) => present,
+            Err(err) => {
+                self.log
+                    .warn("WAG-RULE-911", format!("篡改巡检读取 WFP 失败: {err}"));
+                return 0;
+            }
+        };
+
+        let mut missing = Vec::new();
+        for rule in &rules {
+            match self.backend.rule_present(rule) {
+                Ok(true) => {}
+                Ok(false) => missing.push(rule.clone()),
+                Err(err) => {
+                    self.log.warn(
+                        "WAG-RULE-911",
+                        format!("篡改巡检读取规则过滤器失败 {}: {err}", rule.name),
+                    );
+                    return 0;
+                }
+            }
+        }
+
+        if missing.is_empty() && sublayer_present {
+            return 0;
+        }
+
+        let mut core = self.lock();
+        if core.revision != revision {
+            return 0;
+        }
+
+        let mut sublayer_rebuilt = false;
+        if !sublayer_present {
+            match self.backend.ensure_sublayer_present() {
+                Ok(rebuilt) => {
+                    if rebuilt {
+                        sublayer_rebuilt = true;
+                        self.log
+                            .warn("WAG-RULE-910", "篡改防护：WFP 子层缺失，已重建");
+                    }
+                }
+                Err(err) => {
+                    self.log.warn(
+                        "WAG-RULE-915",
+                        format!("篡改防护：重建 WFP 子层失败: {err}"),
+                    );
+                    return 0;
+                }
+            }
+        }
+
+        let mut rebuilt = 0usize;
+        for rule in &missing {
+            match self.backend.apply_rule(rule) {
+                Ok(()) => rebuilt += 1,
+                Err(err) => {
+                    self.log.warn(
+                        "WAG-RULE-912",
+                        format!("篡改防护：重建规则失败 {}: {err}", rule.name),
+                    );
+                }
+            }
+        }
+
+        if rebuilt > 0 {
+            core.tamper_rebuilt = core.tamper_rebuilt.saturating_add(rebuilt as u64);
+            core.last_tamper_unix_ms = Some(clock::now_unix_ms());
+            if missing.iter().any(|rule| rule.action == RuleAction::Allow) {
+                self.refresh_strict_after_tamper_locked(&mut core);
+            }
+            self.log.warn(
+                "WAG-RULE-913",
+                format!(
+                    "篡改防护：{} 条规则被外部删除，已重建 {} 条",
+                    missing.len(),
+                    rebuilt
+                ),
+            );
+            return rebuilt;
+        }
+        if sublayer_rebuilt {
+            core.last_tamper_unix_ms = Some(clock::now_unix_ms());
+        }
+        0
+    }
+
+    pub fn tamper_rebuilt_count(&self) -> u64 {
+        self.lock().tamper_rebuilt
+    }
+
+    pub fn last_tamper_unix_ms(&self) -> Option<i64> {
+        self.lock().last_tamper_unix_ms
+    }
+
     fn strict_status_locked(core: &RuleCore, message: String) -> StrictStatusResult {
         let now = clock::now_unix_ms();
         let remaining = core
@@ -1080,10 +1437,10 @@ impl RuleManager {
         if core.strict.is_some() {
             return Err(RuleError::Conflict("严格模式已经在生效了。".to_string()));
         }
-        let permitted = Self::permitted_list(&core);
+        let items = Self::strict_items(&core.book);
         let session = self
             .backend
-            .start_strict(&permitted)
+            .start_strict(&items)
             .map_err(RuleError::Backend)?;
         let count = session.permitted().len();
         core.strict = Some(session);
@@ -1123,9 +1480,9 @@ impl RuleManager {
                 "严格模式未开启，无需刷新。".to_string(),
             ));
         }
-        let permitted = Self::permitted_list(&core);
+        let items = Self::strict_items(&core.book);
         if let Some(strict) = core.strict.as_mut() {
-            strict.refresh(&permitted).map_err(RuleError::Backend)?;
+            strict.refresh(&items).map_err(RuleError::Backend)?;
         }
         let count = core
             .strict
@@ -1153,10 +1510,10 @@ impl RuleManager {
             };
             return Err(RuleError::Conflict(message.to_string()));
         }
-        let permitted = Self::permitted_list(&core);
+        let items = Self::strict_items(&core.book);
         let session = self
             .backend
-            .start_strict(&permitted)
+            .start_strict(&items)
             .map_err(RuleError::Backend)?;
         core.strict = Some(session);
         core.lockdown_expires_unix_ms = Some(clock::now_unix_ms() + seconds as i64 * 1000);
@@ -1815,6 +2172,162 @@ mod tests {
         assert_eq!(manager.list().rules[0].action, "block");
 
         let _ = std::fs::remove_dir_all(protected_dir);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn tamper_rebuilds_deleted_rules_and_refreshes_strict_session() {
+        let (base, paths, log) = temp_paths("tamper");
+        let backend = MemoryBackend::new();
+        let manager = RuleManager::new(&paths, log, Arc::new(backend.clone()));
+        let (dir, exe) = temp_exe("tamper", "Tamper.exe");
+
+        // 空规则集直接返回 0
+        assert_eq!(manager.check_tamper(), 0);
+        assert_eq!(manager.tamper_rebuilt_count(), 0);
+        assert_eq!(manager.last_tamper_unix_ms(), None);
+
+        manager.enable_strict().unwrap();
+        manager
+            .add_program(
+                &exe,
+                RuleAction::Allow,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+        let allow_name = manager
+            .list()
+            .rules
+            .iter()
+            .find(|r| r.action == "allow")
+            .unwrap()
+            .name
+            .clone();
+        let state = backend.state();
+        assert_eq!(state.strict_refreshes, 1);
+        assert!(state.present_rules.contains(&allow_name));
+        let applied_before = state.applied.len();
+        let refreshes_before = state.strict_refreshes;
+
+        // 模拟外部删除允许规则的过滤器
+        backend.drop_present_rule(&allow_name);
+        assert!(!backend.state().present_rules.contains(&allow_name));
+
+        assert_eq!(manager.check_tamper(), 1);
+        let state = backend.state();
+        assert!(state.present_rules.contains(&allow_name));
+        assert!(state.applied.len() > applied_before);
+        assert_eq!(state.strict_refreshes, refreshes_before + 1);
+        assert!(state
+            .strict_permitted
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&exe)));
+        assert_eq!(manager.tamper_rebuilt_count(), 1);
+        assert!(manager.last_tamper_unix_ms().is_some());
+        // 已恢复后再巡检无缺失
+        assert_eq!(manager.check_tamper(), 0);
+        assert_eq!(manager.tamper_rebuilt_count(), 1);
+
+        // 阻止规则被外部删除也重建，但无需刷新严格模式
+        manager
+            .add_program(
+                &exe,
+                RuleAction::Block,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+        let block_name = manager
+            .list()
+            .rules
+            .iter()
+            .find(|r| r.action == "block")
+            .unwrap()
+            .name
+            .clone();
+        let refreshes_before = backend.state().strict_refreshes;
+        backend.drop_present_rule(&block_name);
+        assert_eq!(manager.check_tamper(), 1);
+        assert_eq!(manager.tamper_rebuilt_count(), 2);
+        assert!(backend.state().present_rules.contains(&block_name));
+        assert_eq!(backend.state().strict_refreshes, refreshes_before);
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn tamper_recreates_missing_sublayer_without_rules() {
+        let (base, paths, log) = temp_paths("tamper-sublayer");
+        let backend = MemoryBackend::new();
+        let manager = RuleManager::new(&paths, log, Arc::new(backend.clone()));
+        let (dir, exe) = temp_exe("tamper-sublayer", "Sub.exe");
+
+        manager
+            .add_program(
+                &exe,
+                RuleAction::Block,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+        assert_eq!(backend.state().applied.len(), 1);
+        backend.set_sublayer_present(false);
+        assert!(!backend.state().sublayer_present);
+
+        assert_eq!(manager.check_tamper(), 0);
+        let state = backend.state();
+        assert!(state.sublayer_present);
+        assert_eq!(state.applied.len(), 1, "规则未缺失时不应重复写入");
+        assert_eq!(manager.tamper_rebuilt_count(), 0);
+        assert!(manager.last_tamper_unix_ms().is_some());
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(base);
+
+        // 规则为空时按授权快照语义直接返回 0，不探测/重建子层
+        let (base_empty, paths_empty, log_empty) = temp_paths("tamper-empty");
+        let backend_empty = MemoryBackend::new();
+        let manager_empty =
+            RuleManager::new(&paths_empty, log_empty, Arc::new(backend_empty.clone()));
+        backend_empty.set_sublayer_present(false);
+        assert_eq!(manager_empty.check_tamper(), 0);
+        assert!(!backend_empty.state().sublayer_present);
+        let _ = std::fs::remove_dir_all(base_empty);
+    }
+
+    #[test]
+    fn tamper_read_failure_returns_zero_without_rebuilding() {
+        let (base, paths, log) = temp_paths("tamper-fail");
+        let backend = MemoryBackend::new();
+        let manager = RuleManager::new(&paths, log, Arc::new(backend.clone()));
+        let (dir, exe) = temp_exe("tamper-fail", "Fail.exe");
+
+        manager
+            .add_program(
+                &exe,
+                RuleAction::Block,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+        backend.set_fail_rule_present(true);
+        assert_eq!(manager.check_tamper(), 0);
+        assert_eq!(manager.tamper_rebuilt_count(), 0);
+        assert_eq!(manager.last_tamper_unix_ms(), None);
+        assert_eq!(backend.state().applied.len(), 1);
+
+        // 读取恢复且规则仍在：不误建
+        backend.set_fail_rule_present(false);
+        assert_eq!(manager.check_tamper(), 0);
+        assert_eq!(backend.state().applied.len(), 1);
+
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(base);
     }

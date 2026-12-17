@@ -13,13 +13,36 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertStringSidToSidW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetSecurityDescriptorDacl, GetTokenInformation, LookupAccountSidW, TokenUser, ACL,
-    DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SID_NAME_USE, TOKEN_QUERY, TOKEN_USER,
+    GetSecurityDescriptorDacl, GetTokenInformation, LookupAccountNameW, LookupAccountSidW,
+    TokenElevation, TokenUser, ACL, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, OpenProcessToken,
+};
 
 use crate::ProtectedError;
+
+// 直接在本地声明 WTS / Session API，避免依赖 windows-sys 的 RemoteDesktop feature。
+#[link(name = "wtsapi32")]
+extern "system" {
+    fn WTSQuerySessionInformationW(
+        h_server: HANDLE,
+        session_id: u32,
+        wts_info_class: i32,
+        pp_buffer: *mut *mut u16,
+        p_bytes_returned: *mut u32,
+    ) -> i32;
+    fn WTSFreeMemory(p_memory: *mut std::ffi::c_void);
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
+}
+
+const WTS_USER_NAME: i32 = 5;
+const WTS_DOMAIN_NAME: i32 = 7;
 
 fn last_error() -> u32 {
     // SAFETY: GetLastError 无副作用；需在失败调用后立即读取。
@@ -179,6 +202,142 @@ fn with_current_user_sid<T>(
 /// 返回当前进程用户的 SID 字符串（例如 `S-1-5-21-...`）。
 pub fn current_user_sid() -> Result<String, ProtectedError> {
     with_current_user_sid(sid_to_string)
+}
+
+/// 当前进程令牌是否处于提升（管理员）状态。
+///
+/// 任何 Win32 调用失败都视为未提升并返回 `false`（不会 panic）。
+pub fn is_current_process_elevated() -> bool {
+    // SAFETY: GetCurrentProcess 返回伪句柄，无需关闭。
+    let process = unsafe { GetCurrentProcess() };
+    let mut token: HANDLE = null_mut();
+    // SAFETY: token 输出指针有效，句柄由 HandleGuard 关闭。
+    let ok = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
+    if ok == 0 || token.is_null() {
+        return false;
+    }
+    let token = HandleGuard(token);
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut returned: u32 = 0;
+    // SAFETY: elevation 为有效可写结构，大小与 TokenElevation 匹配。
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+    };
+    ok != 0 && elevation.TokenIsElevated != 0
+}
+
+fn query_session_string(session_id: u32, info_class: i32) -> Option<String> {
+    let mut buffer: *mut u16 = null_mut();
+    let mut bytes: u32 = 0;
+    // SAFETY: 输出指针有效；buffer 由 WTSFreeMemory 释放。
+    let ok = unsafe {
+        WTSQuerySessionInformationW(null_mut(), session_id, info_class, &mut buffer, &mut bytes)
+    };
+    if ok == 0 || buffer.is_null() || bytes <= 2 {
+        if !buffer.is_null() {
+            // SAFETY: buffer 由 WTS API 分配，即使查询失败也需释放。
+            unsafe {
+                WTSFreeMemory(buffer.cast());
+            }
+        }
+        return None;
+    }
+    // SAFETY: buffer 指向以 NUL 结尾的 UTF-16 字符串。
+    let text = wide_ptr_to_string(buffer);
+    // SAFETY: buffer 由 WTS API 分配，只释放一次。
+    unsafe {
+        WTSFreeMemory(buffer.cast());
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn lookup_account_name_sid(account: &str) -> Result<String, ProtectedError> {
+    let account_wide = wide_str(account);
+    let mut sid_len: u32 = 0;
+    let mut domain_len: u32 = 0;
+    let mut sid_type: SID_NAME_USE = 0;
+    // SAFETY: 第一次调用查询所需 SID/域缓冲区长度（缓冲区为 NULL）。
+    unsafe {
+        LookupAccountNameW(
+            null(),
+            account_wide.as_ptr(),
+            null_mut(),
+            &mut sid_len,
+            null_mut(),
+            &mut domain_len,
+            &mut sid_type,
+        );
+    }
+    if sid_len == 0 {
+        return Err(ProtectedError::Acl(format!(
+            "LookupAccountNameW 查询长度失败（{account}，Win32 错误 {}）",
+            last_error()
+        )));
+    }
+    // SID 需要指针宽度对齐。
+    let word_size = std::mem::size_of::<usize>();
+    let words = (sid_len as usize).div_ceil(word_size);
+    let mut sid_buffer = vec![0usize; words];
+    let mut sid_capacity = (words * word_size) as u32;
+    let mut domain = vec![0u16; (domain_len as usize).max(1)];
+    let mut domain_capacity = domain.len() as u32;
+    // SAFETY: 缓冲区按查询到的长度分配且对齐；输出长度会写回容量变量。
+    let ok = unsafe {
+        LookupAccountNameW(
+            null(),
+            account_wide.as_ptr(),
+            sid_buffer.as_mut_ptr().cast(),
+            &mut sid_capacity,
+            domain.as_mut_ptr(),
+            &mut domain_capacity,
+            &mut sid_type,
+        )
+    };
+    if ok == 0 {
+        return Err(ProtectedError::Acl(format!(
+            "LookupAccountNameW 失败（{account}，Win32 错误 {}）",
+            last_error()
+        )));
+    }
+    // SAFETY: sid_buffer 为对齐缓冲区，系统已写入有效 SID。
+    let sid = sid_buffer.as_mut_ptr().cast::<std::ffi::c_void>();
+    sid_to_string(sid)
+}
+
+/// 当前会话的交互登录账户 SID；取不到（例如服务会话/无交互登录）返回 `None`。
+///
+/// 对应 C# 参考实现 `OwnerAccount.TryGetInteractiveSid`：用当前进程 SessionId
+/// 查询 `WTSUserName` / `WTSDomainName`，再通过 `LookupAccountNameW` 转 SID。
+pub fn interactive_session_sid() -> Option<String> {
+    let mut session_id: u32 = 0;
+    // SAFETY: session_id 为有效可写变量。
+    let ok = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session_id) };
+    if ok == 0 {
+        return None;
+    }
+    let user = query_session_string(session_id, WTS_USER_NAME)?;
+    let domain = query_session_string(session_id, WTS_DOMAIN_NAME);
+    let account = match domain {
+        Some(domain) if !domain.is_empty() => format!("{domain}\\{user}"),
+        _ => user,
+    };
+    lookup_account_name_sid(&account).ok()
+}
+
+/// [`interactive_session_sid`] 的别名，语义与 C# `OwnerAccount` 对齐。
+pub fn current_interactive_sid() -> Option<String> {
+    interactive_session_sid()
 }
 
 fn lookup_account_sid(sid: PSID) -> Result<String, ProtectedError> {

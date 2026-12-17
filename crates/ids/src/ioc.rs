@@ -174,6 +174,7 @@ struct ParsedStore {
     domain: HashMap<String, IocEntry>,
     hash: HashMap<String, IocEntry>,
     source_unix_ms: Option<i64>,
+    bad_lines: usize,
 }
 
 impl ParsedStore {
@@ -190,6 +191,7 @@ pub struct ThreatFoxIocStore {
     hash: HashMap<String, IocEntry>,
     min_confidence: i32,
     source_unix_ms: Option<i64>,
+    bad_lines: usize,
     last_text: Option<String>,
 }
 
@@ -207,6 +209,7 @@ impl ThreatFoxIocStore {
             hash: HashMap::new(),
             min_confidence: 75,
             source_unix_ms: None,
+            bad_lines: 0,
             last_text: None,
         }
     }
@@ -233,6 +236,7 @@ impl ThreatFoxIocStore {
         self.domain = parsed.domain;
         self.hash = parsed.hash;
         self.source_unix_ms = parsed.source_unix_ms;
+        self.bad_lines = parsed.bad_lines;
         self.min_confidence = min_confidence;
         self.last_text = Some(text);
         Ok(count)
@@ -249,8 +253,14 @@ impl ThreatFoxIocStore {
         self.domain = parsed.domain;
         self.hash = parsed.hash;
         self.source_unix_ms = parsed.source_unix_ms;
+        self.bad_lines = parsed.bad_lines;
         self.min_confidence = min_confidence;
         Ok(count)
+    }
+
+    /// 最近一次成功加载中累计的坏行数。
+    pub fn bad_lines(&self) -> usize {
+        self.bad_lines
     }
 
     pub fn len(&self) -> usize {
@@ -304,6 +314,7 @@ fn parse_csv_text(csv: &str, min_confidence: i32) -> Result<ParsedStore, IocErro
         domain: HashMap::new(),
         hash: HashMap::new(),
         source_unix_ms: None,
+        bad_lines: 0,
     };
     let mut columns: Option<Columns> = None;
 
@@ -330,7 +341,18 @@ fn parse_csv_text(csv: &str, min_confidence: i32) -> Result<ParsedStore, IocErro
         let cols = columns.clone().unwrap_or_else(Columns::fixed);
 
         if !cols.dynamic && fields.len() < 10 {
+            store.bad_lines += 1;
             continue;
+        }
+        if cols.dynamic {
+            let required = [cols.value, cols.ioc_type, cols.confidence]
+                .into_iter()
+                .max()
+                .unwrap_or(0);
+            if fields.len() <= required {
+                store.bad_lines += 1;
+                continue;
+            }
         }
         let get = |idx: Option<usize>| -> &str {
             idx.and_then(|i| fields.get(i))
@@ -340,16 +362,22 @@ fn parse_csv_text(csv: &str, min_confidence: i32) -> Result<ParsedStore, IocErro
 
         let ioc_type = get(Some(cols.ioc_type)).trim().to_ascii_lowercase();
         if ioc_type.is_empty() || ioc_type == "ioc_type" {
+            store.bad_lines += 1;
             continue;
         }
 
         let value = get(Some(cols.value)).trim();
         if value.is_empty() {
+            store.bad_lines += 1;
             continue;
         }
 
-        let Ok(confidence) = get(Some(cols.confidence)).trim().parse::<i32>() else {
-            continue;
+        let confidence = match get(Some(cols.confidence)).trim().parse::<i32>() {
+            Ok(value) => value,
+            Err(_) => {
+                store.bad_lines += 1;
+                continue;
+            }
         };
         if confidence < min_confidence {
             continue;
@@ -369,22 +397,24 @@ fn parse_csv_text(csv: &str, min_confidence: i32) -> Result<ParsedStore, IocErro
         };
 
         match ioc_type.as_str() {
-            "ip:port" | "ip" => {
-                if let Some(addr) = parse_ioc_ip_host(value) {
+            "ip:port" | "ip" => match parse_ioc_ip_host(value) {
+                Some(addr) => {
                     if is_public_ipv4(addr) {
                         upsert(&mut store.ip, addr, entry_for(addr.to_string()));
                     }
                 }
-            }
-            "domain" => {
-                if let Some(domain) = normalize_domain(value) {
+                None => store.bad_lines += 1,
+            },
+            "domain" => match normalize_domain(value) {
+                Some(domain) => {
                     if !is_allowlisted(&domain) {
                         upsert(&mut store.domain, domain.clone(), entry_for(domain));
                     }
                 }
-            }
-            "url" => {
-                if let Some(host) = extract_url_host(value) {
+                None => store.bad_lines += 1,
+            },
+            "url" => match extract_url_host(value) {
+                Some(host) => {
                     if let Ok(addr) = host.parse::<Ipv4Addr>() {
                         if is_public_ipv4(addr) {
                             upsert(&mut store.ip, addr, entry_for(addr.to_string()));
@@ -393,16 +423,21 @@ fn parse_csv_text(csv: &str, min_confidence: i32) -> Result<ParsedStore, IocErro
                         if !is_allowlisted(&domain) {
                             upsert(&mut store.domain, domain.clone(), entry_for(domain));
                         }
+                    } else {
+                        store.bad_lines += 1;
                     }
                 }
-            }
+                None => store.bad_lines += 1,
+            },
             "md5_hash" | "sha1_hash" | "sha256_hash" => {
                 let digest = value.trim().to_ascii_lowercase();
                 if is_hex_digest(&digest) {
                     upsert(&mut store.hash, digest.clone(), entry_for(digest));
+                } else {
+                    store.bad_lines += 1;
                 }
             }
-            _ => {}
+            _ => store.bad_lines += 1,
         }
     }
 
@@ -843,5 +878,136 @@ mod tests {
             Some(1_795_871_107_000)
         );
         assert_eq!(parse_datetime_ms("invalid"), None);
+    }
+
+    fn row(ioc_id: &str, value: &str, ioc_type: &str, confidence: &str) -> String {
+        format!(
+            "\"2026-11-28 13:05:07\", \"{ioc_id}\", \"{value}\", \"{ioc_type}\", \"botnet_cc\", \"win.x\", \"None\", \"X\", \"\", \"{confidence}\", \"True\", \"None\", \"t\", \"1\", \"tester\""
+        )
+    }
+
+    #[test]
+    fn bad_lines_count_invalid_rows_but_not_filtered_or_allowlisted_rows() {
+        let mut lines: Vec<String> = vec![
+            "# comment line".to_string(),
+            SAMPLE_HEADER.to_string(),
+            String::new(),
+        ];
+        lines.push(row("1", "203.0.113.10:8443", "ip:port", "100"));
+        lines.push(row("2", "evil.example.com", "domain", "90"));
+        lines.push(row("3", "http://cdn.evil.example.com/p", "url", "85"));
+        lines.push(row("4", &"a".repeat(64), "sha256_hash", "100"));
+        // 低置信度过滤：不是坏行。
+        lines.push(row("5", "198.51.100.7:80", "ip:port", "50"));
+        // 私网 IP 过滤：不是坏行。
+        lines.push(row("6", "10.0.0.5:443", "ip:port", "100"));
+        // allowlist 域名与 URL：不是坏行。
+        lines.push(row("7", "update.microsoft.com", "domain", "100"));
+        lines.push(row("8", "https://github.com/attacker/repo", "url", "100"));
+        // 每类坏行各一条。
+        lines.push("too,few,fields".to_string());
+        lines.push(row("9", "198.51.100.8", "domain", "high"));
+        lines.push(row("10", "not-an-ip", "ip:port", "90"));
+        lines.push(row("11", "http:///nohost", "url", "90"));
+        lines.push(row("12", "203.0.113.11", "mystery_type", "90"));
+        lines.push(row("13", "", "ip:port", "90"));
+        lines.push(row("14", "203.0.113.12", "", "90"));
+        lines.push(row("15", "zzzz", "md5_hash", "90"));
+        let csv = lines.join("\n");
+        let mut store = ThreatFoxIocStore::new();
+        assert_eq!(store.bad_lines(), 0);
+        let count = store.load_csv_str(&csv, 75).unwrap();
+        assert_eq!(count, 4);
+        assert_eq!(store.bad_lines(), 8);
+        assert!(store.match_ip("203.0.113.10").is_some());
+        assert!(store.match_domain("evil.example.com").is_some());
+        assert!(store.match_domain("cdn.evil.example.com").is_some());
+        assert!(store.match_domain("update.microsoft.com").is_none());
+        assert!(store.match_domain("github.com").is_none());
+        // 再次加载坏行数更新为新值。
+        let clean = [
+            SAMPLE_HEADER.to_string(),
+            row("1", "203.0.113.10:8443", "ip:port", "100"),
+        ]
+        .join("\n");
+        assert_eq!(store.load_csv_str(&clean, 75).unwrap(), 1);
+        assert_eq!(store.bad_lines(), 0);
+    }
+
+    #[test]
+    fn sample_csv_reports_single_malformed_row() {
+        let mut store = ThreatFoxIocStore::new();
+        store.load_csv_str(&sample_csv(), 75).unwrap();
+        assert_eq!(store.bad_lines(), 1);
+    }
+
+    #[test]
+    fn allowlist_blocks_domains_and_url_hosts_but_not_lookalike_suffixes() {
+        let csv = [
+            SAMPLE_HEADER.to_string(),
+            row("1", "microsoft.com", "domain", "100"),
+            row("2", "update.microsoft.com", "domain", "100"),
+            row("3", "https://login.microsoftonline.com/x", "url", "100"),
+            row("4", "https://microsoft.com.evil.org/x", "url", "100"),
+            row("5", "evil-microsoft.com", "domain", "100"),
+        ]
+        .join("\n");
+        let mut store = ThreatFoxIocStore::new();
+        let count = store.load_csv_str(&csv, 75).unwrap();
+        // 只有 lookalike 后缀进入库，且都不算坏行。
+        assert_eq!(count, 2);
+        assert_eq!(store.bad_lines(), 0);
+        assert!(store.match_domain("microsoft.com").is_none());
+        assert!(store.match_domain("update.microsoft.com").is_none());
+        assert!(store.match_domain("login.microsoftonline.com").is_none());
+        assert_eq!(
+            store.match_domain("sub.evil-microsoft.com").unwrap().ioc,
+            "evil-microsoft.com"
+        );
+        assert_eq!(
+            store
+                .match_domain("www.microsoft.com.evil.org")
+                .unwrap()
+                .ioc,
+            "microsoft.com.evil.org"
+        );
+    }
+
+    #[test]
+    fn failed_load_and_reload_keep_old_library_bad_lines_and_threshold() {
+        let csv = [
+            "# Last updated: 2026-11-28 13:05:07 UTC".to_string(),
+            SAMPLE_HEADER.to_string(),
+            row("1", "203.0.113.10:8443", "ip:port", "100"),
+            row("2", "evil.example.com", "domain", "80"),
+            "broken,row,only".to_string(),
+        ]
+        .join("\n");
+        let mut store = ThreatFoxIocStore::new();
+        assert_eq!(store.load_csv_str(&csv, 75).unwrap(), 2);
+        assert_eq!(store.bad_lines(), 1);
+        assert_eq!(store.source_unix_ms(), Some(1_795_871_107_000));
+        assert_eq!(store.min_confidence(), 75);
+
+        // 阈值收紧到 100：只剩 1 条，坏行数不变（低于阈值不算坏行）。
+        assert_eq!(store.reload(100).unwrap(), 1);
+        assert_eq!(store.bad_lines(), 1);
+        assert_eq!(store.min_confidence(), 100);
+        assert!(store.match_domain("evil.example.com").is_none());
+
+        // 阈值收紧到无法产生条目：reload 失败，保留旧库/旧阈值/旧坏行。
+        assert!(matches!(store.reload(101), Err(IocError::NoEntries)));
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.min_confidence(), 100);
+        assert_eq!(store.bad_lines(), 1);
+        assert_eq!(store.source_unix_ms(), Some(1_795_871_107_000));
+        assert!(store.match_ip("203.0.113.10").is_some());
+
+        // 加载无效文件失败：保留旧库/旧阈值/旧坏行。
+        assert!(store.load_csv_str("not,a,valid,threatfox,csv", 50).is_err());
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.min_confidence(), 100);
+        assert_eq!(store.bad_lines(), 1);
+        assert!(store.match_ip("203.0.113.10").is_some());
     }
 }

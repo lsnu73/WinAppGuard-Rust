@@ -206,4 +206,12 @@
 - 代码索引：见 [features/事件链/README.md](features/事件链/README.md)
 - 易错点：空 —— 暂无专属坑点
 - 决策依据：见 [decisions/检测模块默认关闭与轮询降级.md](decisions/检测模块默认关闭与轮询降级.md)
+### 本轮旧版修复项的跨模块牵连
 
+- 严格模式范围：`crates/rules/src/strict.rs` 的 `StrictAllowEntry`/plan 与 `crates/wfp/src/strict.rs:StrictAllowItem`/`StrictSession` 必须同步修改；`crates/svc/src/rules.rs` 负责转换与刷新；任何新增 RuleScope/过滤条件都需同时改两处与 `admin_wfp` 集成测试。
+- 规则篡改巡检：`FirewallBackend` 新增 `rule_present/sublayer_present/ensure_sublayer_present`，WFP 后端过滤器 key 规则变化（如 `RuleAllowOnlyBlock`/`RuleAllowTarget`）必须同步 `rule_present` 期望 key，否则会把正常规则误判缺失并反复重建；`RulesModule` 每 10 秒调用 `check_tamper`。
+- 流量采样：`crates/contracts/src/traffic.rs:TrafficStatusDto` 与 `crates/svc/src/traffic.rs` 的 `wire_packets/wire_pps/sample_factor` 必须同步；UI `traffic_page` 读取 `status.sampled`；修改 `observe_parsed` 字节缩放/包计数语义需同步流量聚合与测试。
+- 审计迁移：`crates/history/src/lib.rs:migrate_audit_jsonl` 的 payload 必须保持 `crates/contracts/src/records.rs:AuditEventDto` 可反序列化；`crates/svc/src/records.rs:AuditService::new_with_audit_dirs`、`crates/svc/src/module.rs:ServiceShared` 注入的 audit/backup 目录与 `crates/svc/src/migration.rs` 必须一致；`svc --migrate` 后旧文件在 audit/backup。
+- ThreatFox 运维：`crates/ids/src/ioc.rs` 的 `bad_lines`/allowlist 需与 `crates/contracts/src/ids.rs:IdsStatusDto` 新字段及 `crates/svc/src/ids_service.rs` 映射同步；`crates/netdetect/src/rules.rs:with_threatfox_datasets` 的 sid/路径需与 `crates/svc/src/network_detect.rs` 读取的 `threatfox/` 文件一致。
+- 受保护模式安装：`crates/svc/src/main.rs` 的 `install/repair/rotate/reset/uninstall` 依赖 `protected` crate 的成对原子 store、`interactive_session_sid`/`is_current_process_elevated` 与 `crates/svc/src/scm.rs:service_dacl_sddl`/`set_service_owner_only_dacl`；修改任一账户/SDDL/回滚语义需同步测试。
+- 状态文件并发：`crates/corelib/src/state_file.rs` 路径锁/唯一临时文件是 `rules/history/configguard/ui` 等所有 JSON 状态的共同基础；`crates/processmon/src/profile.rs` 自行实现同样唯一临时名但无全局锁；修改文件名约定需检查 `.tmp-*` 清理与迁移测试。

@@ -69,11 +69,13 @@ impl ServiceShared {
             }
         };
         let settings = Arc::new(SettingsStore::new(&paths, log.clone()));
-        let audit = Arc::new(AuditService::new(
+        let audit = Arc::new(AuditService::new_with_audit_dirs(
             history.clone(),
             settings.clone(),
             log.clone(),
             Duration::from_secs(3),
+            paths.service_data_dir().join("audit"),
+            paths.service_data_dir().join("audit").join("backup"),
         ));
         let dns = Arc::new(DnsService::new(
             history.clone(),

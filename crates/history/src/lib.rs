@@ -11,6 +11,7 @@ use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -19,6 +20,31 @@ use thiserror::Error;
 pub const AUDIT_ROW_LIMIT: usize = 5000;
 pub const DNS_ROW_LIMIT: usize = 5000;
 pub const SCHEMA_VERSION: i64 = 2;
+
+const META_AUDIT_MIGRATED: &str = "audit_jsonl_migrated";
+const META_AUDIT_BAD_ROWS: &str = "audit_bad_rows";
+const META_AUDIT_MIGRATED_UNIX_MS: &str = "audit_migrated_unix_ms";
+const META_AUDIT_BACKUP_PENDING: &str = "audit_backup_pending";
+
+/// 旧版 JSONL 审计记录一次性导入 SQLite 的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AuditMigrationResult {
+    pub imported: usize,
+    pub bad_rows: usize,
+    pub backup_failures: usize,
+    pub skipped_already_done: bool,
+    /// 扫描到的旧 JSONL 文件数。
+    pub files: usize,
+}
+
+/// 审计迁移的 meta 状态（健康度/测试用）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AuditMigrationState {
+    pub migrated: bool,
+    pub bad_rows: usize,
+    pub backup_pending: bool,
+    pub migrated_unix_ms: Option<i64>,
+}
 
 #[derive(Debug, Error)]
 pub enum HistoryError {
@@ -171,6 +197,143 @@ impl HistoryDb {
             now_unix_ms,
             row_limit,
         )
+    }
+
+    /// 把旧版 C# JSONL 审计记录一次性导入 SQLite（幂等）。
+    ///
+    /// 整个导入与 meta 标记在同一个事务里完成：中途失败会整体回滚且不写标记，
+    /// 下次启动会重试，不会出现“导入一半、下次又从头导入”的重复记录。
+    /// 事务提交后再把旧文件移到备份目录（不删除内容）；备份失败保留源文件，
+    /// 不影响已导入的数据库记录与迁移标记。空行忽略不计入 `bad_rows`；无法解析、
+    /// 关键字段缺失（如远端地址为空、时间解析失败）或非 JSON 对象的行计 `bad_rows`。
+    pub fn migrate_audit_jsonl(
+        &self,
+        audit_dir: &Path,
+        backup_dir: &Path,
+        now_unix_ms: i64,
+    ) -> Result<AuditMigrationResult, HistoryError> {
+        let mut conn = self.lock();
+        if meta_value(&conn, META_AUDIT_MIGRATED)?.as_deref() == Some("1") {
+            return Ok(AuditMigrationResult {
+                skipped_already_done: true,
+                ..Default::default()
+            });
+        }
+
+        let files = list_legacy_audit_files(audit_dir)?;
+        let file_count = files.len();
+        let mut imported = 0usize;
+        let mut bad_rows = 0usize;
+
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO audit_events(time_unix_ms, kind, process_path, remote_address, payload) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for file in &files {
+                let mut reader = match fs::File::open(file) {
+                    Ok(handle) => BufReader::new(handle),
+                    Err(_) => {
+                        // 单个旧文件打不开不影响其它文件；坏文件仍留在原处。
+                        bad_rows += 1;
+                        continue;
+                    }
+                };
+                let mut buf: Vec<u8> = Vec::new();
+                loop {
+                    buf.clear();
+                    match reader.read_until(b'\n', &mut buf) {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(_) => {
+                            bad_rows += 1;
+                            break;
+                        }
+                    }
+                    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                        buf.pop();
+                    }
+                    let Ok(line) = std::str::from_utf8(&buf) else {
+                        // 坏 UTF-8 行（例如断电产生的半行）计坏行并跳过。
+                        bad_rows += 1;
+                        continue;
+                    };
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let Some(event) = parse_legacy_audit_line(line) else {
+                        bad_rows += 1;
+                        continue;
+                    };
+                    let payload = serde_json::to_string(&event)?;
+                    stmt.execute(rusqlite::params![
+                        event.time_unix_ms,
+                        event.kind,
+                        event.process_path,
+                        event.remote_address,
+                        payload,
+                    ])?;
+                    imported += 1;
+                }
+            }
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES \
+             ('audit_jsonl_migrated', '1'), \
+             ('audit_bad_rows', ?1), \
+             ('audit_migrated_unix_ms', ?2), \
+             ('audit_backup_pending', '0')",
+            rusqlite::params![bad_rows as i64, now_unix_ms],
+        )?;
+        tx.commit()?;
+
+        let mut backup_failures = 0usize;
+        if file_count > 0 {
+            match fs::create_dir_all(backup_dir) {
+                Ok(()) => {
+                    for file in &files {
+                        if move_legacy_audit_to_backup(file, backup_dir).is_err() {
+                            // 移不走就留在原地：已经导入过，标记会阻止重复导入。
+                            backup_failures += 1;
+                        }
+                    }
+                }
+                Err(_) => backup_failures = file_count,
+            }
+        }
+        if backup_failures > 0 {
+            conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES ('audit_backup_pending', '1')",
+                [],
+            )?;
+        }
+
+        Ok(AuditMigrationResult {
+            imported,
+            bad_rows,
+            backup_failures,
+            skipped_already_done: false,
+            files: file_count,
+        })
+    }
+
+    /// 读取旧版审计迁移状态；缺失的 meta 键按未迁移/0/无时间处理。
+    pub fn audit_migration_state(&self) -> Result<AuditMigrationState, HistoryError> {
+        let conn = self.lock();
+        let migrated = meta_value(&conn, META_AUDIT_MIGRATED)?.as_deref() == Some("1");
+        let bad_rows = meta_value(&conn, META_AUDIT_BAD_ROWS)?
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        let backup_pending = meta_value(&conn, META_AUDIT_BACKUP_PENDING)?.as_deref() == Some("1");
+        let migrated_unix_ms = meta_value(&conn, META_AUDIT_MIGRATED_UNIX_MS)?
+            .and_then(|value| value.trim().parse::<i64>().ok());
+        Ok(AuditMigrationState {
+            migrated,
+            bad_rows,
+            backup_pending,
+            migrated_unix_ms,
+        })
     }
 
     pub fn insert_dns(&self, record: &DnsRecordDto) -> Result<(), HistoryError> {
@@ -971,6 +1134,248 @@ fn parse_pids(raw: &str) -> Vec<u32> {
         .collect()
 }
 
+// ----------------------------------------------------------------------
+// 旧版审计 JSONL 迁移辅助
+// ----------------------------------------------------------------------
+
+fn meta_value(conn: &Connection, key: &str) -> Result<Option<String>, HistoryError> {
+    Ok(conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?)
+}
+
+fn list_legacy_audit_files(audit_dir: &Path) -> Result<Vec<PathBuf>, HistoryError> {
+    if !audit_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut files: Vec<PathBuf> = fs::read_dir(audit_dir)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .map(|name| {
+                        let name = name.to_string_lossy();
+                        name.starts_with("audit-") && name.ends_with(".jsonl")
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+    files.sort_by_key(|path| path.to_string_lossy().to_ascii_lowercase());
+    Ok(files)
+}
+
+/// 解析一行旧版 C# `AuditEvent` JSON（短字段名），并兼容 Rust DTO 的 camelCase 字段。
+/// 空行由调用方处理；返回 None 表示坏行。
+fn parse_legacy_audit_line(line: &str) -> Option<AuditEventDto> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let object = value.as_object()?;
+    parse_legacy_audit_object(object).ok()
+}
+
+fn parse_legacy_audit_object(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<AuditEventDto, ()> {
+    let time_unix_ms = match object.get("timeUnixMs") {
+        Some(value) if !value.is_null() => value.as_i64().ok_or(())?,
+        _ => match object.get("t").ok_or(())? {
+            serde_json::Value::String(text) => parse_iso8601_unix_ms(text).ok_or(())?,
+            serde_json::Value::Number(number) => number.as_i64().ok_or(())?,
+            _ => return Err(()),
+        },
+    };
+
+    let kind = match object.get("k").or_else(|| object.get("kind")) {
+        Some(value) => parse_audit_kind(value).ok_or(())?,
+        None => {
+            if object.contains_key("timeUnixMs") {
+                return Err(());
+            }
+            // 旧版 C# 枚举默认值 0 = Connect。
+            "connect".to_string()
+        }
+    };
+
+    let remote_address = match object.get("a").or_else(|| object.get("remoteAddress")) {
+        Some(serde_json::Value::String(text)) => text.trim().to_string(),
+        _ => return Err(()),
+    };
+    if remote_address.is_empty() {
+        return Err(());
+    }
+
+    let process_path = object
+        .get("p")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            object
+                .get("processPath")
+                .and_then(serde_json::Value::as_str)
+        })
+        .unwrap_or_default()
+        .to_string();
+
+    let process_id = match field_u64(object, "pid", "processId")? {
+        Some(value) => u32::try_from(value).map_err(|_| ())?,
+        None => 0,
+    };
+    let remote_port = match field_u64(object, "pt", "remotePort")? {
+        Some(value) => u16::try_from(value).map_err(|_| ())?,
+        None => 0,
+    };
+    let protocol = match field_u64(object, "pr", "protocol")? {
+        Some(value) => u8::try_from(value).map_err(|_| ())?,
+        None => 0,
+    };
+    let filter_id = field_u64(object, "fid", "filterId")?.unwrap_or(0);
+
+    let domain = match object.get("d").or_else(|| object.get("domain")) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        _ => return Err(()),
+    };
+    let domain_is_guess = match object.get("dg").or_else(|| object.get("domainIsGuess")) {
+        Some(serde_json::Value::Bool(value)) => *value,
+        None | Some(serde_json::Value::Null) => domain.is_some(),
+        _ => return Err(()),
+    };
+
+    Ok(AuditEventDto {
+        time_unix_ms,
+        kind,
+        process_path,
+        process_id,
+        remote_address,
+        remote_port,
+        protocol,
+        filter_id,
+        domain,
+        domain_is_guess,
+    })
+}
+
+fn field_u64(
+    object: &serde_json::Map<String, serde_json::Value>,
+    legacy_key: &str,
+    camel_key: &str,
+) -> Result<Option<u64>, ()> {
+    let value = match object.get(legacy_key) {
+        Some(value) if !value.is_null() => Some(value),
+        _ => object.get(camel_key).filter(|value| !value.is_null()),
+    };
+    match value {
+        None => Ok(None),
+        Some(serde_json::Value::Number(number)) => number.as_u64().map(Some).ok_or(()),
+        Some(serde_json::Value::String(text)) => {
+            text.trim().parse::<u64>().map(Some).map_err(|_| ())
+        }
+        Some(_) => Err(()),
+    }
+}
+
+fn parse_audit_kind(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::Number(number) => match number.as_u64()? {
+            0 => Some("connect".to_string()),
+            1 => Some("blocked".to_string()),
+            _ => None,
+        },
+        serde_json::Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "connect" | "0" => Some("connect".to_string()),
+            "blocked" | "1" => Some("blocked".to_string()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// 解析 ISO8601/RFC3339 时间到 Unix 毫秒；无时区字符串按 UTC 解释。
+fn parse_iso8601_unix_ms(value: &str) -> Option<i64> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(parsed.timestamp_millis());
+    }
+    for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"] {
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, format) {
+            return Some(naive.and_utc().timestamp_millis());
+        }
+    }
+    for format in ["%Y-%m-%d %H:%M:%S%.f%:z", "%Y-%m-%dT%H:%M:%S%.f%:z"] {
+        if let Ok(parsed) = chrono::DateTime::parse_from_str(trimmed, format) {
+            return Some(parsed.timestamp_millis());
+        }
+    }
+    None
+}
+
+fn files_equal(left: &Path, right: &Path) -> std::io::Result<bool> {
+    Ok(fs::read(left)? == fs::read(right)?)
+}
+
+fn copy_verify_remove(source: &Path, target: &Path) -> std::io::Result<()> {
+    let bytes = fs::read(source)?;
+    fs::write(target, &bytes)?;
+    if fs::read(target)? != bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "备份文件校验不一致",
+        ));
+    }
+    fs::remove_file(source)
+}
+
+fn move_legacy_audit_to_backup(source: &Path, backup_dir: &Path) -> std::io::Result<()> {
+    let Some(file_name) = source.file_name() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "旧审计文件缺少文件名",
+        ));
+    };
+    let mut target = backup_dir.join(file_name);
+    if target.exists() {
+        if files_equal(source, &target)? {
+            // 已有同名同内容备份：直接删除源文件即可。
+            fs::remove_file(source)?;
+            return Ok(());
+        }
+        // 同名但内容不同：加序号另存，保留已有备份。
+        let mut seq = 1u32;
+        loop {
+            let candidate =
+                backup_dir.join(format!("{}.migrated-{seq}", file_name.to_string_lossy()));
+            if !candidate.exists() {
+                target = candidate;
+                break;
+            }
+            seq += 1;
+        }
+    }
+    match fs::rename(source, &target) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // 跨卷或重命名失败时退回复制+校验+删除源；失败则清理半成品并保留源文件。
+            let outcome = copy_verify_remove(source, &target);
+            if outcome.is_err() && target.exists() {
+                let _ = fs::remove_file(&target);
+            }
+            outcome
+        }
+    }
+}
+
 fn connect_and_init(path: &Path) -> Result<Connection, HistoryError> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(2))?;
@@ -1046,6 +1451,7 @@ mod tests {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -1383,6 +1789,362 @@ mod tests {
         db.insert_audit(&audit(1, "connect", "a.exe", "1.1.1.1", None))
             .unwrap();
         assert_eq!(db.query_audit(&AuditQueryRequest::default()).unwrap().1, 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn legacy_connect_line() -> &'static str {
+        r#"{"t":"2026-01-02T03:04:05.678Z","k":0,"p":"C:\\Apps\\Browser.exe","pid":42,"a":"93.184.216.34","pt":443,"pr":6,"fid":0,"d":"example.com","dg":true}"#
+    }
+
+    #[test]
+    fn parses_iso8601_timestamps_with_fraction_offset_and_no_zone() {
+        // C# "O" 往返格式带 7 位小数秒
+        assert_eq!(
+            parse_iso8601_unix_ms("2026-01-02T03:04:05.1234567Z"),
+            Some(1_767_323_045_123)
+        );
+        assert_eq!(
+            parse_iso8601_unix_ms("2026-01-02T03:05:00+08:00"),
+            Some(1_767_294_300_000)
+        );
+        assert_eq!(
+            parse_iso8601_unix_ms("2026-01-02T03:04:05"),
+            Some(1_767_323_045_000)
+        );
+        assert_eq!(parse_iso8601_unix_ms(""), None);
+        assert_eq!(parse_iso8601_unix_ms("not-a-time"), None);
+    }
+
+    #[test]
+    fn migrates_legacy_jsonl_rows_filters_bad_lines_backs_up_and_is_idempotent() {
+        let dir = temp_dir("audit-migrate");
+        let db = HistoryDb::open(dir.join("db.sqlite")).unwrap();
+        let audit_dir = dir.join("audit");
+        let backup_dir = audit_dir.join("backup");
+        fs::create_dir_all(&audit_dir).unwrap();
+        let file_one = format!(
+            "{}\n\n\
+             {{\"t\":\"2026-01-02T03:05:00+08:00\",\"k\":\"Blocked\",\"p\":\"C:\\\\Apps\\\\Bad.exe\",\"pid\":43,\"a\":\"203.0.113.9\",\"pt\":80,\"pr\":6,\"fid\":99}}\n\
+             not json\n\
+             {{\"t\":\"bad-time\",\"a\":\"1.2.3.4\"}}\n\
+             {{\"t\":\"2026-01-02T03:04:05Z\",\"a\":\"\"}}\n\
+             {{\"t\":\"2026-01-02T03:04:05Z\",\"k\":2,\"a\":\"1.2.3.4\"}}\n",
+            legacy_connect_line()
+        );
+        fs::write(audit_dir.join("audit-001.jsonl"), file_one.as_bytes()).unwrap();
+        let mut file_two = b"\xff\xfe\n".to_vec();
+        file_two.extend_from_slice(
+            br#"{"timeUnixMs":1767323045999,"kind":"blocked","processPath":"C:\\Apps\\New.exe","processId":9,"remoteAddress":"198.51.100.7","remotePort":8443,"protocol":17,"filterId":7,"domain":"evil.example","domainIsGuess":false}"#,
+        );
+        file_two.push(b'\n');
+        fs::write(audit_dir.join("audit-002.jsonl"), &file_two).unwrap();
+        // 非 audit-*.jsonl 文件不参与导入与备份
+        fs::write(audit_dir.join("notes.jsonl"), b"garbage\n").unwrap();
+
+        let now = 1_767_323_100_000i64;
+        let result = db
+            .migrate_audit_jsonl(&audit_dir, &backup_dir, now)
+            .unwrap();
+        assert_eq!(
+            result,
+            AuditMigrationResult {
+                imported: 3,
+                bad_rows: 5,
+                backup_failures: 0,
+                skipped_already_done: false,
+                files: 2,
+            }
+        );
+
+        let (events, total) = db.query_audit(&AuditQueryRequest::default()).unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(events.len(), 3);
+
+        let connect = events
+            .iter()
+            .find(|event| event.kind == "connect")
+            .expect("connect 事件");
+        assert_eq!(connect.time_unix_ms, 1_767_323_045_678);
+        assert_eq!(connect.process_path, r"C:\Apps\Browser.exe");
+        assert_eq!(connect.process_id, 42);
+        assert_eq!(connect.remote_address, "93.184.216.34");
+        assert_eq!(connect.remote_port, 443);
+        assert_eq!(connect.protocol, 6);
+        assert_eq!(connect.filter_id, 0);
+        assert_eq!(connect.domain.as_deref(), Some("example.com"));
+        assert!(connect.domain_is_guess);
+
+        let legacy_blocked = events
+            .iter()
+            .find(|event| event.process_path == r"C:\Apps\Bad.exe")
+            .expect("旧版 blocked 事件");
+        assert_eq!(legacy_blocked.time_unix_ms, 1_767_294_300_000);
+        assert_eq!(legacy_blocked.kind, "blocked");
+        assert_eq!(legacy_blocked.process_id, 43);
+        assert_eq!(legacy_blocked.remote_address, "203.0.113.9");
+        assert_eq!(legacy_blocked.remote_port, 80);
+        assert_eq!(legacy_blocked.protocol, 6);
+        assert_eq!(legacy_blocked.filter_id, 99);
+        assert_eq!(legacy_blocked.domain, None);
+        assert!(!legacy_blocked.domain_is_guess);
+
+        let camel_blocked = events
+            .iter()
+            .find(|event| event.process_path == r"C:\Apps\New.exe")
+            .expect("camelCase blocked 事件");
+        assert_eq!(camel_blocked.time_unix_ms, 1_767_323_045_999);
+        assert_eq!(camel_blocked.kind, "blocked");
+        assert_eq!(camel_blocked.process_id, 9);
+        assert_eq!(camel_blocked.remote_address, "198.51.100.7");
+        assert_eq!(camel_blocked.remote_port, 8443);
+        assert_eq!(camel_blocked.protocol, 17);
+        assert_eq!(camel_blocked.filter_id, 7);
+        assert_eq!(camel_blocked.domain.as_deref(), Some("evil.example"));
+        assert!(!camel_blocked.domain_is_guess);
+
+        // 源文件已移动到备份目录；非匹配文件保留原处
+        assert!(!audit_dir.join("audit-001.jsonl").exists());
+        assert!(!audit_dir.join("audit-002.jsonl").exists());
+        assert!(backup_dir.join("audit-001.jsonl").is_file());
+        assert!(backup_dir.join("audit-002.jsonl").is_file());
+        assert!(audit_dir.join("notes.jsonl").is_file());
+
+        let state = db.audit_migration_state().unwrap();
+        assert_eq!(
+            state,
+            AuditMigrationState {
+                migrated: true,
+                bad_rows: 5,
+                backup_pending: false,
+                migrated_unix_ms: Some(now),
+            }
+        );
+
+        // 第二次调用直接跳过，不重复导入
+        let second = db
+            .migrate_audit_jsonl(&audit_dir, &backup_dir, now + 1_000)
+            .unwrap();
+        assert!(second.skipped_already_done);
+        assert_eq!(second.imported, 0);
+        assert_eq!(second.bad_rows, 0);
+        assert_eq!(db.query_audit(&AuditQueryRequest::default()).unwrap().1, 3);
+        assert_eq!(
+            db.audit_migration_state().unwrap().migrated_unix_ms,
+            Some(now)
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn migration_without_audit_dir_marks_migrated_and_state_defaults() {
+        let dir = temp_dir("audit-migrate-empty");
+        let db = HistoryDb::open(dir.join("db.sqlite")).unwrap();
+        assert_eq!(
+            db.audit_migration_state().unwrap(),
+            AuditMigrationState::default()
+        );
+
+        let audit_dir = dir.join("missing-audit");
+        let backup_dir = dir.join("missing-backup");
+        let result = db
+            .migrate_audit_jsonl(&audit_dir, &backup_dir, 1234)
+            .unwrap();
+        assert_eq!(
+            result,
+            AuditMigrationResult {
+                imported: 0,
+                bad_rows: 0,
+                backup_failures: 0,
+                skipped_already_done: false,
+                files: 0,
+            }
+        );
+        assert!(!backup_dir.exists(), "无旧文件时不应创建备份目录");
+        let state = db.audit_migration_state().unwrap();
+        assert!(state.migrated);
+        assert_eq!(state.bad_rows, 0);
+        assert!(!state.backup_pending);
+        assert_eq!(state.migrated_unix_ms, Some(1234));
+
+        let second = db
+            .migrate_audit_jsonl(&audit_dir, &backup_dir, 5678)
+            .unwrap();
+        assert!(second.skipped_already_done);
+        assert_eq!(
+            db.audit_migration_state().unwrap().migrated_unix_ms,
+            Some(1234)
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn backup_failure_keeps_source_and_marks_backup_pending() {
+        let dir = temp_dir("audit-migrate-backup-fail");
+        let db = HistoryDb::open(dir.join("db.sqlite")).unwrap();
+        let audit_dir = dir.join("audit");
+        fs::create_dir_all(&audit_dir).unwrap();
+        let source = audit_dir.join("audit-001.jsonl");
+        fs::write(&source, format!("{}\n", legacy_connect_line())).unwrap();
+        // 备份路径是普通文件而非目录，create_dir_all 必然失败
+        let backup_path = dir.join("backup-blocked");
+        fs::write(&backup_path, b"not a directory").unwrap();
+
+        let result = db
+            .migrate_audit_jsonl(&audit_dir, &backup_path, 10_000)
+            .unwrap();
+        assert_eq!(result.imported, 1);
+        assert_eq!(result.bad_rows, 0);
+        assert_eq!(result.backup_failures, 1);
+        assert_eq!(result.files, 1);
+        assert!(!result.skipped_already_done);
+        assert!(source.is_file(), "备份失败时必须保留源文件");
+        assert_eq!(db.query_audit(&AuditQueryRequest::default()).unwrap().1, 1);
+
+        let state = db.audit_migration_state().unwrap();
+        assert!(state.migrated);
+        assert!(state.backup_pending);
+        assert_eq!(state.bad_rows, 0);
+
+        // 再次调用不重复导入，遗留状态保持
+        let second = db
+            .migrate_audit_jsonl(&audit_dir, &backup_path, 20_000)
+            .unwrap();
+        assert!(second.skipped_already_done);
+        assert_eq!(db.query_audit(&AuditQueryRequest::default()).unwrap().1, 1);
+        assert!(db.audit_migration_state().unwrap().backup_pending);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn backup_handles_same_content_and_conflicting_names() {
+        let dir = temp_dir("audit-migrate-backup-conflict");
+        let db = HistoryDb::open(dir.join("db.sqlite")).unwrap();
+        let audit_dir = dir.join("audit");
+        let backup_dir = audit_dir.join("backup");
+        fs::create_dir_all(&backup_dir).unwrap();
+        let first = format!("{}\n", legacy_connect_line());
+        let second = r#"{"t":"2026-01-02T03:05:00Z","k":1,"p":"C:\\Apps\\Other.exe","a":"203.0.113.10","pt":80,"pr":6,"fid":5}"#;
+        fs::write(audit_dir.join("audit-001.jsonl"), first.as_bytes()).unwrap();
+        fs::write(audit_dir.join("audit-002.jsonl"), second.as_bytes()).unwrap();
+        // 同名同内容：应直接移除源文件；同名不同内容：应加序号另存
+        fs::write(backup_dir.join("audit-001.jsonl"), first.as_bytes()).unwrap();
+        fs::write(backup_dir.join("audit-002.jsonl"), b"existing backup\n").unwrap();
+
+        let result = db.migrate_audit_jsonl(&audit_dir, &backup_dir, 42).unwrap();
+        assert_eq!(result.imported, 2);
+        assert_eq!(result.bad_rows, 0);
+        assert_eq!(result.backup_failures, 0);
+        assert_eq!(result.files, 2);
+        assert!(!audit_dir.join("audit-001.jsonl").exists());
+        assert!(!audit_dir.join("audit-002.jsonl").exists());
+        assert_eq!(
+            fs::read(backup_dir.join("audit-001.jsonl")).unwrap(),
+            first.as_bytes()
+        );
+        assert_eq!(
+            fs::read(backup_dir.join("audit-002.jsonl")).unwrap(),
+            b"existing backup\n"
+        );
+        assert_eq!(
+            fs::read(backup_dir.join("audit-002.jsonl.migrated-1")).unwrap(),
+            second.as_bytes()
+        );
+        assert!(!db.audit_migration_state().unwrap().backup_pending);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn migration_rolls_back_transaction_on_sql_error_and_retries() {
+        let dir = temp_dir("audit-migrate-rollback");
+        let db_path = dir.join("db.sqlite");
+        let db = HistoryDb::open(&db_path).unwrap();
+        let audit_dir = dir.join("audit");
+        let backup_dir = dir.join("backup");
+        fs::create_dir_all(&audit_dir).unwrap();
+        let source = audit_dir.join("audit-001.jsonl");
+        fs::write(&source, format!("{}\n", legacy_connect_line())).unwrap();
+
+        {
+            let external = Connection::open(&db_path).unwrap();
+            external
+                .execute_batch(
+                    "CREATE TRIGGER fail_audit_insert BEFORE INSERT ON audit_events \
+                     BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+                )
+                .unwrap();
+        }
+        let failed = db.migrate_audit_jsonl(&audit_dir, &backup_dir, 7);
+        assert!(failed.is_err(), "插入失败应返回错误并回滚");
+        assert_eq!(db.query_audit(&AuditQueryRequest::default()).unwrap().1, 0);
+        assert!(!db.audit_migration_state().unwrap().migrated);
+        assert!(source.is_file(), "事务回滚后不得移动源文件");
+        assert!(!backup_dir.join("audit-001.jsonl").exists());
+
+        {
+            let external = Connection::open(&db_path).unwrap();
+            external
+                .execute_batch("DROP TRIGGER fail_audit_insert;")
+                .unwrap();
+        }
+        let retried = db.migrate_audit_jsonl(&audit_dir, &backup_dir, 8).unwrap();
+        assert_eq!(retried.imported, 1);
+        assert_eq!(db.query_audit(&AuditQueryRequest::default()).unwrap().1, 1);
+        let state = db.audit_migration_state().unwrap();
+        assert!(state.migrated);
+        assert_eq!(state.migrated_unix_ms, Some(8));
+        assert!(backup_dir.join("audit-001.jsonl").is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn migration_is_compatible_with_existing_schema_v1_database() {
+        let dir = temp_dir("audit-migrate-v1");
+        let db_path = dir.join("db.sqlite");
+        {
+            let raw = Connection::open(&db_path).unwrap();
+            raw.execute_batch(
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); \
+                 CREATE TABLE audit_events ( \
+                   id INTEGER PRIMARY KEY AUTOINCREMENT, \
+                   time_unix_ms INTEGER NOT NULL, \
+                   kind TEXT NOT NULL, \
+                   process_path TEXT NOT NULL DEFAULT '', \
+                   remote_address TEXT NOT NULL DEFAULT '', \
+                   payload TEXT NOT NULL); \
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+            let existing = audit(1000, "connect", "old.exe", "1.1.1.1", None);
+            raw.execute(
+                "INSERT INTO audit_events(time_unix_ms, kind, process_path, remote_address, payload) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    existing.time_unix_ms,
+                    existing.kind,
+                    existing.process_path,
+                    existing.remote_address,
+                    serde_json::to_string(&existing).unwrap(),
+                ],
+            )
+            .unwrap();
+        }
+        let db = HistoryDb::open(&db_path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), Some(SCHEMA_VERSION));
+        let audit_dir = dir.join("audit");
+        fs::create_dir_all(&audit_dir).unwrap();
+        fs::write(
+            audit_dir.join("audit-001.jsonl"),
+            format!("{}\n", legacy_connect_line()),
+        )
+        .unwrap();
+        let result = db
+            .migrate_audit_jsonl(&audit_dir, &dir.join("backup"), 99)
+            .unwrap();
+        assert_eq!(result.imported, 1);
+        let (events, total) = db.query_audit(&AuditQueryRequest::default()).unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(events.len(), 2);
+        assert!(db.audit_migration_state().unwrap().migrated);
         let _ = fs::remove_dir_all(dir);
     }
 }

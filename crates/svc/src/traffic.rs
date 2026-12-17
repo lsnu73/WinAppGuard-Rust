@@ -8,7 +8,7 @@ use history::HistoryDb;
 use npcap::packet::{parse_packet, ParsedPacket, TransportProtocol};
 use npcap::{npcap_info, NpcapDevice, NpcapInfo, NpcapLibrary, NpcapSession, PcapStats};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -23,6 +23,37 @@ const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(1);
 const PERSIST_INTERVAL: Duration = Duration::from_secs(5);
 const SLEEP_CHUNK: Duration = Duration::from_millis(100);
 const NPCAP_MISSING_MESSAGE: &str = "未找到 Npcap（wpcap.dll），无法统计流量";
+
+/// 高 PPS 采样阈值（与旧 C# 4.1/6.5 一致）：超过该包速率才启用 1/N 采样。
+pub(crate) const SAMPLE_THRESHOLD_PPS: u64 = 200_000;
+
+/// 根据每秒线速包数计算采样倍数（1 = 不采样）。
+pub(crate) fn sample_factor_for_pps(pps: u64) -> u32 {
+    if pps > SAMPLE_THRESHOLD_PPS * 8 {
+        16
+    } else if pps > SAMPLE_THRESHOLD_PPS * 4 {
+        8
+    } else if pps > SAMPLE_THRESHOLD_PPS * 2 {
+        4
+    } else if pps > SAMPLE_THRESHOLD_PPS {
+        2
+    } else {
+        1
+    }
+}
+
+/// 由两次统计之间的线速包增量与时间间隔换算 pps；间隔接近 1 秒时直接使用增量。
+fn wire_pps_from_delta(delta: u64, elapsed: Duration) -> u64 {
+    let secs = elapsed.as_secs_f64();
+    if secs <= 0.0 {
+        return 0;
+    }
+    if (secs - 1.0).abs() <= 0.1 {
+        delta
+    } else {
+        ((delta as f64) / secs).round() as u64
+    }
+}
 
 /// 流量统计持久化设置：`traffic-settings.json`（schema 1）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,11 +114,24 @@ struct TrafficInner {
     capture: Mutex<Option<CaptureGroup>>,
     maintenance: Mutex<Option<MaintenanceHandle>>,
     workers_alive: AtomicUsize,
+    /// 当前采样倍数（1 = 不采样）；抓包线程读取，维护线程更新。
+    sample_factor: AtomicU32,
+    /// 所有从 Npcap 返回的包计数（采样前递增），用于维护线程估算真实 pps。
+    wire_packets: AtomicU64,
+    /// 最近一次维护线程计算的线速 pps。
+    wire_pps: AtomicU64,
 }
 
 impl TrafficInner {
     fn lock(&self) -> MutexGuard<'_, TrafficRuntime> {
         self.runtime.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 复位采样状态（启动/停止/清空时调用）。
+    fn reset_sampling(&self) {
+        self.sample_factor.store(1, Ordering::SeqCst);
+        self.wire_packets.store(0, Ordering::SeqCst);
+        self.wire_pps.store(0, Ordering::SeqCst);
     }
 
     fn observe_parsed(&self, device: &str, packet: &ParsedPacket, wire_len: u32, now_ms: i64) {
@@ -239,6 +283,9 @@ impl TrafficService {
                 capture: Mutex::new(None),
                 maintenance: Mutex::new(None),
                 workers_alive: AtomicUsize::new(0),
+                sample_factor: AtomicU32::new(1),
+                wire_packets: AtomicU64::new(0),
+                wire_pps: AtomicU64::new(0),
             }),
         }
     }
@@ -387,6 +434,8 @@ impl TrafficService {
         let stop = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
         let mut opened_count = 0usize;
+        // 新一轮抓包从精确统计开始。
+        self.inner.reset_sampling();
         for (session, device) in opened {
             let inner = self.inner.clone();
             let worker_stop = stop.clone();
@@ -518,7 +567,7 @@ impl TrafficService {
             let mut runtime = self.inner.lock();
             runtime.collecting = false;
         }
-
+        self.inner.reset_sampling();
         if let Err(err) = self.persist_now() {
             self.inner
                 .log
@@ -547,6 +596,10 @@ impl TrafficService {
             .fold(0u64, |acc, a| acc.saturating_add(a.dropped));
         let failed_adapter_count = adapters.iter().filter(|a| a.state == "failed").count();
         let adapter_count = adapters.len();
+        let factor = self.inner.sample_factor.load(Ordering::SeqCst);
+        let wire_pps = self.inner.wire_pps.load(Ordering::SeqCst);
+        // 有真实线速 pps 时优先展示（采样开启后 aggregator 计数仅为 1/N 采样值）。
+        let pps = if wire_pps > 0 { wire_pps } else { rates.pps };
         let status = TrafficStatusDto {
             collecting: runtime.collecting,
             paused: runtime.settings.paused,
@@ -564,7 +617,8 @@ impl TrafficService {
             failed_adapter_count,
             rate_in_bps: rates.rate_in_bps,
             rate_out_bps: rates.rate_out_bps,
-            pps: rates.pps,
+            pps,
+            sampled: factor > 1,
             dropped,
             last_error: runtime.last_error.clone(),
         };
@@ -583,6 +637,7 @@ impl TrafficService {
             let mut runtime = self.inner.lock();
             let deleted = runtime.aggregator.program_count();
             runtime.aggregator.clear();
+            self.inner.reset_sampling();
             runtime.settings.started_unix_ms = now_ms;
             (deleted, runtime.settings.clone())
         };
@@ -711,6 +766,25 @@ impl TrafficService {
             .observe(device, kind, wire_len, direction, owner, now_ms);
     }
 
+    /// 单测入口：按给定线速 pps 更新采样状态（模拟维护线程判定）。
+    pub fn update_sampling_for_test(&self, pps: u64) {
+        update_sampling_for_pps(&self.inner, pps);
+    }
+
+    /// 单测入口：模拟抓包采样路径——计时线速包并按 factor 放大字节数（包计数 +1）。
+    pub fn observe_wire_packet_for_test(
+        &self,
+        device: &str,
+        packet: &ParsedPacket,
+        wire_len: u32,
+        now_ms: i64,
+        factor: u32,
+    ) {
+        self.inner.wire_packets.fetch_add(1, Ordering::SeqCst);
+        let scaled = wire_len.saturating_mul(factor.max(1));
+        self.ingest_for_test(device, packet, scaled, None, now_ms);
+    }
+
     /// 单测入口：向归属表写入端口归属。
     pub fn register_owner_for_test(
         &self,
@@ -767,23 +841,31 @@ fn capture_loop(
     let mut last_poll = Instant::now();
     let mut last_dropped = 0u64;
     let mut last_error: Option<String> = None;
+    let mut packet_index: u64 = 0;
 
     while !stop.load(Ordering::SeqCst) {
         match session.next_packet(&mut buffer) {
             Ok(Some(captured)) => {
-                let cap_len = (captured.cap_len as usize).min(buffer.len());
-                if let Some(parsed) = parse_packet(&buffer[..cap_len], 1) {
-                    let now_ms = if captured.timestamp_ms > 0 {
-                        captured.timestamp_ms
-                    } else {
-                        corelib::clock::now_unix_ms()
-                    };
-                    let wire_len = if captured.wire_len > 0 {
-                        captured.wire_len
-                    } else {
-                        captured.cap_len
-                    };
-                    inner.observe_parsed(&device, &parsed, wire_len, now_ms);
+                packet_index = packet_index.saturating_add(1);
+                inner.wire_packets.fetch_add(1, Ordering::SeqCst);
+                let factor = inner.sample_factor.load(Ordering::SeqCst).max(1);
+                // 高 PPS 采样：只解析 1/factor 的包，字节数按 factor 放大（包计数不放大）。
+                if factor <= 1 || packet_index.is_multiple_of(u64::from(factor)) {
+                    let cap_len = (captured.cap_len as usize).min(buffer.len());
+                    if let Some(parsed) = parse_packet(&buffer[..cap_len], 1) {
+                        let now_ms = if captured.timestamp_ms > 0 {
+                            captured.timestamp_ms
+                        } else {
+                            corelib::clock::now_unix_ms()
+                        };
+                        let wire_len = if captured.wire_len > 0 {
+                            captured.wire_len
+                        } else {
+                            captured.cap_len
+                        };
+                        let scaled_wire_len = wire_len.saturating_mul(factor);
+                        inner.observe_parsed(&device, &parsed, scaled_wire_len, now_ms);
+                    }
                 }
             }
             Ok(None) => {}
@@ -828,8 +910,30 @@ fn update_dropped(inner: &TrafficInner, device: &str, last_dropped: &mut u64, st
     }
 }
 
+/// 根据线速 pps 更新采样倍数与状态；变化时记录日志。
+fn update_sampling_for_pps(inner: &TrafficInner, pps: u64) {
+    inner.wire_pps.store(pps, Ordering::SeqCst);
+    let new_factor = sample_factor_for_pps(pps);
+    let old_factor = inner.sample_factor.load(Ordering::SeqCst);
+    if new_factor != old_factor {
+        inner.sample_factor.store(new_factor, Ordering::SeqCst);
+        if new_factor > 1 {
+            inner.log.info(
+                "WAG-TRAFFIC-015",
+                format!("流量采样已启用 1/{new_factor}（pps={pps}），数值为估算"),
+            );
+        } else {
+            inner
+                .log
+                .info("WAG-TRAFFIC-016", "流量采样已关闭，数值恢复精确");
+        }
+    }
+}
+
 fn maintenance_loop(inner: Arc<TrafficInner>, stop: Arc<AtomicBool>) {
     let mut last_persist = Instant::now();
+    let mut last_pps_at = Instant::now();
+    let mut last_wire_packets = inner.wire_packets.load(Ordering::SeqCst);
     while sleep_interruptible(&stop, MAINTENANCE_INTERVAL) {
         let mut owners = PortOwnerTable::new();
         owners.refresh();
@@ -848,6 +952,13 @@ fn maintenance_loop(inner: Arc<TrafficInner>, stop: Arc<AtomicBool>) {
                 }
             }
         }
+        let now = Instant::now();
+        let wire_total = inner.wire_packets.load(Ordering::SeqCst);
+        let delta = wire_total.saturating_sub(last_wire_packets);
+        let pps = wire_pps_from_delta(delta, now.saturating_duration_since(last_pps_at));
+        last_wire_packets = wire_total;
+        last_pps_at = now;
+        update_sampling_for_pps(&inner, pps);
         if last_persist.elapsed() >= PERSIST_INTERVAL {
             if let Err(err) = inner.persist_now_at(now_ms) {
                 inner
@@ -1250,6 +1361,101 @@ mod tests {
         let programs = history.load_traffic_programs().unwrap();
         assert_eq!(programs.len(), 1);
         assert_eq!(programs[0].bytes_out, 700);
+
+        cleanup(service, base);
+    }
+
+    #[test]
+    fn sample_factor_thresholds_match_legacy() {
+        assert_eq!(sample_factor_for_pps(0), 1);
+        assert_eq!(sample_factor_for_pps(199_999), 1);
+        assert_eq!(sample_factor_for_pps(200_000), 1);
+        assert_eq!(sample_factor_for_pps(200_001), 2);
+        assert_eq!(sample_factor_for_pps(400_000), 2);
+        assert_eq!(sample_factor_for_pps(400_001), 4);
+        assert_eq!(sample_factor_for_pps(800_000), 4);
+        assert_eq!(sample_factor_for_pps(800_001), 8);
+        assert_eq!(sample_factor_for_pps(1_600_000), 8);
+        assert_eq!(sample_factor_for_pps(1_600_001), 16);
+        assert_eq!(sample_factor_for_pps(u64::MAX), 16);
+    }
+
+    #[test]
+    fn wire_pps_from_delta_handles_one_second_and_slower_ticks() {
+        assert_eq!(wire_pps_from_delta(0, Duration::from_secs(1)), 0);
+        assert_eq!(
+            wire_pps_from_delta(200_001, Duration::from_secs(1)),
+            200_001
+        );
+        assert_eq!(
+            wire_pps_from_delta(200_001, Duration::from_millis(1000)),
+            200_001
+        );
+        assert_eq!(wire_pps_from_delta(4000, Duration::from_secs(2)), 2000);
+        assert_eq!(wire_pps_from_delta(500, Duration::ZERO), 0);
+    }
+
+    #[test]
+    fn high_pps_sampling_marks_status_scales_bytes_and_clear_resets() {
+        let (paths, base) = temp_paths("sampling");
+        let history = open_history(&paths);
+        let service = new_service(&paths, history);
+
+        let browser = PortOwner::new(100, r"C:\Apps\Browser.exe");
+        service.register_owner_for_test(TransportProtocol::Tcp, 51515, browser.clone());
+
+        // 初始为精确统计
+        let view = service.query_at(BASE_MS);
+        assert!(!view.status.sampled);
+        assert_eq!(view.status.pps, 0);
+
+        // 等于阈值不采样
+        service.update_sampling_for_test(SAMPLE_THRESHOLD_PPS);
+        let view = service.query_at(BASE_MS);
+        assert!(!view.status.sampled);
+        assert_eq!(view.status.pps, SAMPLE_THRESHOLD_PPS);
+
+        // 超过阈值启用 1/4 采样（400001 -> factor 4）
+        service.update_sampling_for_test(SAMPLE_THRESHOLD_PPS * 2 + 1);
+        assert_eq!(service.inner.sample_factor.load(Ordering::SeqCst), 4);
+        let view = service.query_at(BASE_MS + 100);
+        assert!(view.status.sampled);
+        assert_eq!(view.status.pps, 400_001);
+
+        // 模拟抓包命中采样包：wire_len 500 放大 4 倍 = 2000，包计数仍为 1
+        service.observe_wire_packet_for_test(
+            "dev0",
+            &tcp_packet(51515, 443),
+            500,
+            BASE_MS + 200,
+            4,
+        );
+        let view = service.query_at(BASE_MS + 300);
+        let program = &view.programs[0];
+        assert_eq!(program.key, r"c:\apps\browser.exe");
+        assert_eq!(program.bytes_out, 2000);
+        assert_eq!(program.packets_out, 1);
+        assert!(view.status.sampled);
+        assert_eq!(view.status.pps, 400_001);
+        assert_eq!(service.inner.wire_packets.load(Ordering::SeqCst), 1);
+
+        // 速率回落：关闭采样，恢复精确展示
+        service.update_sampling_for_test(SAMPLE_THRESHOLD_PPS);
+        let view = service.query_at(BASE_MS + 400);
+        assert!(!view.status.sampled);
+        assert_eq!(service.inner.sample_factor.load(Ordering::SeqCst), 1);
+        assert_eq!(view.status.pps, SAMPLE_THRESHOLD_PPS);
+
+        // 重新进入采样后 clear 复位采样状态
+        service.update_sampling_for_test(SAMPLE_THRESHOLD_PPS * 8 + 1);
+        assert!(service.query_at(BASE_MS + 500).status.sampled);
+        assert_eq!(service.inner.sample_factor.load(Ordering::SeqCst), 16);
+        let cleared = service.clear();
+        assert!(!cleared.view.status.sampled);
+        assert_eq!(cleared.view.status.pps, 0);
+        assert_eq!(service.inner.sample_factor.load(Ordering::SeqCst), 1);
+        assert_eq!(service.inner.wire_packets.load(Ordering::SeqCst), 0);
+        assert_eq!(service.inner.wire_pps.load(Ordering::SeqCst), 0);
 
         cleanup(service, base);
     }

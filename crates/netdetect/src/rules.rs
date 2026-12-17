@@ -16,6 +16,67 @@ pub struct RulesPlan {
     pub missing_files: Vec<String>,
 }
 
+impl RulesPlan {
+    /// 追加 ThreatFox Suricata dataset 规则（两文件都存在时 +3 条）或缺失说明注释。
+    pub fn with_threatfox_datasets(
+        mut self,
+        ips_path: Option<&Path>,
+        domains_path: Option<&Path>,
+    ) -> Self {
+        let (content, added) = append_dataset_rules(self.content, ips_path, domains_path);
+        self.content = content;
+        self.rule_count = self.rule_count.saturating_add(added);
+        self
+    }
+}
+
+const THREATFOX_DATASET_HEADER: &str = "# ThreatFox IOC datasets (ipv4 + domains)";
+const THREATFOX_DATASET_MISSING: &str =
+    "# ThreatFox datasets not installed; IOC matching still runs in-process.";
+
+fn forward_slashes(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// 生成 C# 6.2 等价的 3 条 ThreatFox dataset 告警规则（路径转正斜杠）。
+pub fn build_threatfox_dataset_rules(ips_path: &Path, domains_path: &Path) -> Vec<String> {
+    let ips = forward_slashes(ips_path);
+    let domains = forward_slashes(domains_path);
+    vec![
+        format!("alert ip $HOME_NET any -> any any (msg:\"ThreatFox IOC IP hit\"; ip.dst; dataset:isset,threatfox_ips,type ipv4,load {ips}; classtype:trojan-activity; sid:9300001; rev:1; metadata: source threatfox;)"),
+        format!("alert dns $HOME_NET any -> any any (msg:\"ThreatFox IOC domain hit (DNS)\"; dns.query; dataset:isset,threatfox_domains,type string,load {domains}; classtype:trojan-activity; sid:9300002; rev:1; metadata: source threatfox;)"),
+        format!("alert tls $HOME_NET any -> any any (msg:\"ThreatFox IOC domain hit (SNI)\"; tls.sni; dataset:isset,threatfox_domains,type string,load {domains}; classtype:trojan-activity; sid:9300003; rev:1; metadata: source threatfox;)"),
+    ]
+}
+
+/// 在规则内容末尾追加 ThreatFox dataset 规则或缺失注释，返回新内容与新增规则数。
+pub fn append_dataset_rules(
+    content: String,
+    ips_path: Option<&Path>,
+    domains_path: Option<&Path>,
+) -> (String, u32) {
+    let mut out = content;
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    let ips = ips_path.filter(|path| path.is_file());
+    let domains = domains_path.filter(|path| path.is_file());
+    let (Some(ips), Some(domains)) = (ips, domains) else {
+        out.push_str(THREATFOX_DATASET_MISSING);
+        out.push('\n');
+        return (out, 0);
+    };
+    out.push_str(THREATFOX_DATASET_HEADER);
+    out.push('\n');
+    let rules = build_threatfox_dataset_rules(ips, domains);
+    for rule in &rules {
+        out.push_str(rule);
+        out.push('\n');
+    }
+    let added = u32::try_from(rules.len()).unwrap_or(u32::MAX);
+    (out, added)
+}
+
 /// 过滤合法分类、去重（忽略大小写）并按标准顺序输出。
 pub fn normalize_enabled_categories(enabled: &[String]) -> Vec<String> {
     let mut result = Vec::new();
@@ -257,4 +318,124 @@ logging:\n\
 \x20       filename: \"{log}\"\n\
 \x20       level: info\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_dir(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "wag-netdetect-ruleunit-{}-{}-{}",
+            label,
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn build_threatfox_dataset_rules_matches_reference_and_uses_forward_slashes() {
+        let ips = Path::new(r"C:\ProgramData\WinAppGuard\threatfox\threatfox-ips.txt");
+        let domains = Path::new(r"C:\ProgramData\WinAppGuard\threatfox\threatfox-domains.b64");
+        let rules = build_threatfox_dataset_rules(ips, domains);
+        assert_eq!(rules.len(), 3);
+        assert!(rules[0].contains("alert ip $HOME_NET any -> any any"));
+        assert!(rules[0].contains(
+            "ip.dst; dataset:isset,threatfox_ips,type ipv4,load C:/ProgramData/WinAppGuard/threatfox/threatfox-ips.txt;"
+        ));
+        assert!(rules[0].contains("sid:9300001; rev:1; metadata: source threatfox;)"));
+        assert!(rules[1].contains("alert dns $HOME_NET any -> any any"));
+        assert!(rules[1].contains(
+            "dns.query; dataset:isset,threatfox_domains,type string,load C:/ProgramData/WinAppGuard/threatfox/threatfox-domains.b64;"
+        ));
+        assert!(rules[1].contains("sid:9300002; rev:1; metadata: source threatfox;)"));
+        assert!(rules[2].contains("alert tls $HOME_NET any -> any any"));
+        assert!(rules[2].contains(
+            "tls.sni; dataset:isset,threatfox_domains,type string,load C:/ProgramData/WinAppGuard/threatfox/threatfox-domains.b64;"
+        ));
+        assert!(rules[2].contains("sid:9300003; rev:1; metadata: source threatfox;)"));
+        assert!(rules
+            .iter()
+            .all(|rule| rule.contains("classtype:trojan-activity;")));
+        assert!(rules.iter().all(|rule| !rule.contains('\\')));
+    }
+
+    #[test]
+    fn append_dataset_rules_adds_three_rules_only_when_both_files_exist() {
+        let dir = temp_dir("append");
+        let ips = dir.join("threatfox-ips.txt");
+        let domains = dir.join("threatfox-domains.b64");
+
+        let base = "# base\n".to_string();
+        let (content, added) = append_dataset_rules(base.clone(), None, None);
+        assert_eq!(added, 0);
+        assert!(!content.contains(THREATFOX_DATASET_HEADER));
+        assert!(content.ends_with(
+            "# ThreatFox datasets not installed; IOC matching still runs in-process.\n"
+        ));
+        assert_eq!(count_rules(&content), 0);
+
+        // 只存在 ips：仍按缺失处理，不追加规则。
+        std::fs::write(&ips, "203.0.113.1\n").unwrap();
+        let (content, added) = append_dataset_rules(base.clone(), Some(&ips), Some(&domains));
+        assert_eq!(added, 0);
+        assert!(content.contains(THREATFOX_DATASET_MISSING));
+        assert!(!content.contains("sid:9300001"));
+        assert_eq!(count_rules(&content), 0);
+
+        // 两个文件都存在：追加注释头 + 3 条规则。
+        std::fs::write(&domains, "ZXZpbA==\n").unwrap();
+        let (content, added) =
+            append_dataset_rules("# base".to_string(), Some(&ips), Some(&domains));
+        assert_eq!(added, 3);
+        assert!(content.contains("# base\n# ThreatFox IOC datasets (ipv4 + domains)\n"));
+        assert!(content.contains(&format!("load {}", forward_slashes(&ips))));
+        assert!(content.contains(&format!("load {}", forward_slashes(&domains))));
+        assert!(!content.contains(THREATFOX_DATASET_MISSING));
+        assert_eq!(count_rules(&content), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rules_plan_with_threatfox_datasets_updates_content_and_rule_count() {
+        let dir = temp_dir("plan");
+        let rules_dir = dir.join("rules");
+        std::fs::create_dir_all(rules_dir.join("standard")).unwrap();
+        std::fs::write(
+            rules_dir.join("standard").join("malware.rules"),
+            "alert tcp any any -> any any (msg:\"m\"; sid:1;)\n",
+        )
+        .unwrap();
+        let plan = build_rules_plan(&rules_dir, "standard", &["malware".to_string()]).unwrap();
+        assert_eq!(plan.rule_count, 1);
+
+        let missing = plan
+            .clone()
+            .with_threatfox_datasets(Some(&dir.join("ips.txt")), Some(&dir.join("domains.b64")));
+        assert_eq!(missing.rule_count, 1);
+        assert!(missing.content.contains(THREATFOX_DATASET_MISSING));
+        assert!(!missing.content.contains("sid:9300001"));
+
+        let ips = dir.join("ips.txt");
+        let domains = dir.join("domains.b64");
+        std::fs::write(&ips, "203.0.113.1\n").unwrap();
+        std::fs::write(&domains, "ZXZpbA==\n").unwrap();
+        let with_rules = plan.with_threatfox_datasets(Some(&ips), Some(&domains));
+        assert_eq!(with_rules.rule_count, 4);
+        assert_eq!(with_rules.profile, "standard");
+        assert!(with_rules.content.contains("sid:1;"));
+        assert!(with_rules.content.contains(THREATFOX_DATASET_HEADER));
+        assert!(with_rules.content.contains("sid:9300001"));
+        assert!(with_rules.content.contains("sid:9300002"));
+        assert!(with_rules.content.contains("sid:9300003"));
+        assert_eq!(count_rules(&with_rules.content), 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

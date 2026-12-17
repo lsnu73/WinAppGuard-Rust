@@ -32,6 +32,42 @@ const FINGERPRINT_LEN: usize = 16;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+thread_local! {
+    static TEST_FAIL_STAGE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) const TEST_FAIL_AFTER_BACKUP: u64 = 1;
+pub(crate) const TEST_FAIL_AFTER_KEY_COMMIT: u64 = 2;
+pub(crate) const TEST_FAIL_AFTER_CONFIG_COMMIT: u64 = 3;
+
+#[cfg(test)]
+pub(crate) fn set_test_fail_stage(stage: u64) {
+    TEST_FAIL_STAGE.with(|cell| cell.set(stage));
+}
+
+fn maybe_inject_failure(stage: u64) -> Result<(), ProtectedError> {
+    #[cfg(test)]
+    {
+        let injected = TEST_FAIL_STAGE.with(|cell| cell.get() == stage);
+        if injected {
+            return Err(ProtectedError::Crypto(format!(
+                "测试注入失败（阶段 {stage}）"
+            )));
+        }
+    }
+    let _ = stage;
+    Ok(())
+}
+
+#[derive(Default)]
+struct CommitState {
+    key_backed: bool,
+    config_backed: bool,
+    key_installed: bool,
+    config_installed: bool,
+}
+
 /// 受保护模式文件存储。
 ///
 /// `root` 即 `protected-mode` 目录本身：
@@ -72,10 +108,11 @@ impl ProtectedStore {
     /// 配置文件不存在返回 `Ok(None)`；存在但无法读取、不是合法 JSON 或字段非法返回 `Err`。
     pub fn load_config(&self) -> Result<Option<ProtectedModeConfig>, ProtectedError> {
         let path = self.config_path();
-        if !path.exists() {
-            return Ok(None);
-        }
-        let bytes = fs::read(&path)?;
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(ProtectedError::Io(error)),
+        };
         let config = parse_config_bytes(&bytes).map_err(|error| {
             ProtectedError::InvalidConfig(format!("{} 配置无效：{error}", path.display()))
         })?;
@@ -222,44 +259,147 @@ impl ProtectedStore {
             key_fingerprint: material.fingerprint,
             created_unix_ms: now_unix_ms(),
         };
+        let config_json = serde_json::to_vec_pretty(&config)?;
 
         fs::create_dir_all(&self.root)?;
         apply_owner_only_acl(&self.root, acl_owner, true)?;
 
-        let config_json = serde_json::to_vec_pretty(&config)?;
-        // 先写密钥、后写配置：中途失败时旧配置配不上新密钥，服务会失败关闭。
-        let write_result = (|| -> Result<(), ProtectedError> {
-            write_atomic(&self.key_path(), &blob, acl_owner)?;
-            write_atomic(&self.config_path(), &config_json, acl_owner)?;
-            Ok(())
-        })();
-        if let Err(error) = write_result {
-            if !overwrite {
-                let _ = fs::remove_file(self.key_path());
-                let _ = fs::remove_file(self.config_path());
-            }
-            return Err(error);
-        }
+        let key_path = self.key_path();
+        let config_path = self.config_path();
+        let random_token = hex_encode(&random_bytes(8)?);
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let token = format!("{}-{counter}-{random_token}", std::process::id());
+        let temp_key = self.root.join(format!(".{KEY_FILE_NAME}.tmp-{token}"));
+        let temp_config = self.root.join(format!(".{CONFIG_FILE_NAME}.tmp-{token}"));
+        let bak_key = self.root.join(format!(".{KEY_FILE_NAME}.bak-{token}"));
+        let bak_config = self.root.join(format!(".{CONFIG_FILE_NAME}.bak-{token}"));
 
-        // 落盘后立刻做一次真实 DPAPI + 指纹往返验证。
-        match self.load_private_key() {
-            Ok(loaded) => {
-                let derived = private_blob_public_spki(&loaded)?;
-                let fingerprint = fingerprint_for_public_key(&derived);
-                if !fingerprint.eq_ignore_ascii_case(&config.key_fingerprint) {
-                    return Err(ProtectedError::KeyFingerprintMismatch);
+        let mut state = CommitState::default();
+        let result = commit_new_identity(
+            self,
+            &config,
+            &blob,
+            &config_json,
+            acl_owner,
+            overwrite,
+            &temp_key,
+            &temp_config,
+            &bak_key,
+            &bak_config,
+            &mut state,
+        );
+
+        match result {
+            Ok(()) => {
+                if state.key_backed {
+                    let _ = fs::remove_file(&bak_key);
                 }
+                if state.config_backed {
+                    let _ = fs::remove_file(&bak_config);
+                }
+                let _ = fs::remove_file(&temp_key);
+                let _ = fs::remove_file(&temp_config);
                 Ok(config)
             }
             Err(error) => {
-                if !overwrite {
-                    let _ = fs::remove_file(self.key_path());
-                    let _ = fs::remove_file(self.config_path());
-                }
+                rollback_commit(
+                    &key_path,
+                    &config_path,
+                    &bak_key,
+                    &bak_config,
+                    &temp_key,
+                    &temp_config,
+                    &state,
+                );
                 Err(error)
             }
         }
     }
+}
+
+fn path_exists(path: &Path) -> Result<bool, ProtectedError> {
+    match fs::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(ProtectedError::Io(error)),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_new_identity(
+    store: &ProtectedStore,
+    config: &ProtectedModeConfig,
+    blob: &[u8],
+    config_json: &[u8],
+    acl_owner: &str,
+    overwrite: bool,
+    temp_key: &Path,
+    temp_config: &Path,
+    bak_key: &Path,
+    bak_config: &Path,
+    state: &mut CommitState,
+) -> Result<(), ProtectedError> {
+    let key_path = store.key_path();
+    let config_path = store.config_path();
+
+    write_secure_temp(temp_key, blob, acl_owner)?;
+    write_secure_temp(temp_config, config_json, acl_owner)?;
+
+    if overwrite {
+        if path_exists(&key_path)? {
+            move_file_new(&key_path, bak_key)?;
+            state.key_backed = true;
+        }
+        if path_exists(&config_path)? {
+            move_file_new(&config_path, bak_config)?;
+            state.config_backed = true;
+        }
+        maybe_inject_failure(TEST_FAIL_AFTER_BACKUP)?;
+    }
+
+    move_file_replace(temp_key, &key_path)?;
+    state.key_installed = true;
+    maybe_inject_failure(TEST_FAIL_AFTER_KEY_COMMIT)?;
+    move_file_replace(temp_config, &config_path)?;
+    state.config_installed = true;
+    maybe_inject_failure(TEST_FAIL_AFTER_CONFIG_COMMIT)?;
+
+    apply_owner_only_acl(&key_path, acl_owner, false)?;
+    apply_owner_only_acl(&config_path, acl_owner, false)?;
+
+    // 落盘后立刻做一次真实 DPAPI + 指纹往返验证；失败由调用方回滚到旧状态。
+    let loaded = store.load_private_key()?;
+    let derived = private_blob_public_spki(&loaded)?;
+    let fingerprint = fingerprint_for_public_key(&derived);
+    if !fingerprint.eq_ignore_ascii_case(&config.key_fingerprint) {
+        return Err(ProtectedError::KeyFingerprintMismatch);
+    }
+    Ok(())
+}
+
+fn rollback_commit(
+    key_path: &Path,
+    config_path: &Path,
+    bak_key: &Path,
+    bak_config: &Path,
+    temp_key: &Path,
+    temp_config: &Path,
+    state: &CommitState,
+) {
+    if state.key_backed {
+        let _ = fs::remove_file(key_path);
+        let _ = move_file_replace(bak_key, key_path);
+    } else if state.key_installed {
+        let _ = fs::remove_file(key_path);
+    }
+    if state.config_backed {
+        let _ = fs::remove_file(config_path);
+        let _ = move_file_replace(bak_config, config_path);
+    } else if state.config_installed {
+        let _ = fs::remove_file(config_path);
+    }
+    let _ = fs::remove_file(temp_key);
+    let _ = fs::remove_file(temp_config);
 }
 
 fn parse_config_bytes(bytes: &[u8]) -> Result<ProtectedModeConfig, String> {
@@ -423,42 +563,34 @@ fn move_file_replace(from: &Path, to: &Path) -> Result<(), ProtectedError> {
     Ok(())
 }
 
-fn write_atomic(path: &Path, data: &[u8], acl_owner: &str) -> Result<(), ProtectedError> {
-    let parent = path.parent().ok_or_else(|| {
-        ProtectedError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "受保护模式文件路径缺少父目录",
-        ))
-    })?;
-    fs::create_dir_all(parent)?;
-    let base_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("protected");
-    let random_token = hex_encode(&random_bytes(8)?);
-    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp_path = parent.join(format!(
-        ".{base_name}.tmp-{}-{counter}-{random_token}",
-        std::process::id()
-    ));
+fn move_file_new(from: &Path, to: &Path) -> Result<(), ProtectedError> {
+    let from_wide = wide_os(from.as_os_str());
+    let to_wide = wide_os(to.as_os_str());
+    // SAFETY: 两个路径均以 NUL 结尾且在调用期间存活。
+    let ok = unsafe { MoveFileExW(from_wide.as_ptr(), to_wide.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+    if ok == 0 {
+        // SAFETY: 仅在 MoveFileExW 失败后立即读取错误码。
+        let code = unsafe { GetLastError() };
+        return Err(ProtectedError::Io(std::io::Error::from_raw_os_error(
+            code as i32,
+        )));
+    }
+    Ok(())
+}
 
+/// 在目标目录中创建唯一临时文件、先收紧 ACL 再写入并刷盘；不移动目标。
+fn write_secure_temp(path: &Path, data: &[u8], acl_owner: &str) -> Result<(), ProtectedError> {
     let result = (|| -> Result<(), ProtectedError> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)?;
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         // 先设 ACL 再写内容：已打开的句柄仍可写，临时文件从第一字节起只对 SYSTEM + 所有者开放。
-        apply_owner_only_acl(&temp_path, acl_owner, false)?;
+        apply_owner_only_acl(path, acl_owner, false)?;
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
-        move_file_replace(&temp_path, path)?;
-        apply_owner_only_acl(path, acl_owner, false)?;
         Ok(())
     })();
-
     if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
+        let _ = fs::remove_file(path);
     }
     result
 }

@@ -74,6 +74,7 @@
 - 规则权威状态文件、WFP 过滤器与严格模式会话见 [规则管理与严格模式](../规则管理与严格模式/README.md)；记录层语义见 [审计与DNS记录](../审计与DNS记录/README.md)；配置完整性见 [本机配置完整性](../本机配置完整性/README.md)；流量服务语义见 [流量统计](../流量统计/README.md)；新程序守卫/反扫描/局域网服务语义见 [新程序联网提醒](../新程序联网提醒/README.md)、[反扫描](../反扫描/README.md)、[局域网安全](../局域网安全/README.md)。修改内置模块名称或 order 会影响 `status` 输出、自检和界面模块摘要，见 [map.md](../../map.md)。
 
 - P7–P9 更新：模块共 17 个（新增 process 15、network-block 95、first-request-guard 97、ids 100、network 110、incidents 115）；`ServiceShared` 新增进程/网络封禁/首次请求/IDS/网络检测/事件链接口与受保护运行时/nonce；受保护配置损坏使 control-plane 失败关闭；`svc` 新增安装受保护模式、修复、轮换/重置、卸载清理、迁移与恢复命令，`selftest` 检查全部新模块 running。
+- 本轮维护增强：`RulesModule` 维护线程每 10 秒调用 `RuleManager::check_tamper` 重建被外部删除的 WFP 过滤器/子层；`AuditService::new_with_audit_dirs` 在服务构造时注入 audit/backup 目录并自动迁移旧审计 JSONL 到 SQLite；`LanService` 维护线程每 60 秒清理过期运行时字典；流量服务每秒按抓包前 PPS 调整采样因子并输出 `sampled`。
 ## 8. 业务规则
 
 - [INV-003](../../invariants.md) —— 控制面管道仅允许 SYSTEM/Administrators 完全控制与交互用户读写，并拒绝远程客户端。
