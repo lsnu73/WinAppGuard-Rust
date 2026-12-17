@@ -26,6 +26,7 @@ lan.workspace = true
 protected.workspace = true
 ids.workspace = true
 netdetect.workspace = true
+dnsmon.workspace = true
 processmon.workspace = true
 incidents.workspace = true
 serde.workspace = true

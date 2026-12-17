@@ -6,13 +6,14 @@ use contracts::commands::{
     AUDIT_CONFIGURE, AUTH_CHALLENGE, AUTH_CHECK, BLOCK_IDS_ALERT, BLOCK_IPV6, BLOCK_LAN_DHCP,
     BLOCK_NETWORK_ALERT, CLEAR_ANTISCAN, CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, CLEAR_DNS_SECURITY,
     CLEAR_IDS, CLEAR_IPV6_SECURITY, CLEAR_LAN, CLEAR_NAME_RESOLUTION, CLEAR_NETWORK_ALERTS,
-    CLEAR_TRAFFIC, CONFIGURE_ANTISCAN, CONFIGURE_FIRST_REQUEST_PROMPTS, CONFIGURE_IDS,
-    CONFIGURE_INCIDENTS, CONFIGURE_LAN, CONFIGURE_NETWORK_DETECTION, CONFIGURE_TRAFFIC,
-    DECIDE_FIRST_REQUEST_PROMPT, GUARD_NEW_PROGRAM_BLOCK, GUARD_NEW_PROGRAM_RELEASE,
-    INCIDENT_VERDICT, PING, QUERY_ANTISCAN, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS,
-    QUERY_DNS_SECURITY, QUERY_FIRST_REQUEST_PROMPTS, QUERY_IDS_ALERTS, QUERY_INCIDENT,
-    QUERY_INCIDENTS, QUERY_IPV6_SECURITY, QUERY_LAN, QUERY_NAME_RESOLUTION,
-    QUERY_NETWORK_DETECTION, QUERY_PROCESS_PATHS, QUERY_TRAFFIC, REBASELINE_CONFIG_INTEGRITY,
+    CLEAR_TRAFFIC, CONFIGURE_ANTISCAN, CONFIGURE_DNS_MONITOR, CONFIGURE_FIRST_REQUEST_PROMPTS,
+    CONFIGURE_IDS, CONFIGURE_INCIDENTS, CONFIGURE_LAN, CONFIGURE_NETWORK_DETECTION,
+    CONFIGURE_TRAFFIC, DECIDE_FIRST_REQUEST_PROMPT, GUARD_NEW_PROGRAM_BLOCK,
+    GUARD_NEW_PROGRAM_RELEASE, INCIDENT_VERDICT, PING, QUERY_ANTISCAN, QUERY_AUDIT,
+    QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_DNS_MONITOR, QUERY_DNS_SECURITY,
+    QUERY_FIRST_REQUEST_PROMPTS, QUERY_IDS_ALERTS, QUERY_INCIDENT, QUERY_INCIDENTS,
+    QUERY_IPV6_SECURITY, QUERY_LAN, QUERY_NAME_RESOLUTION, QUERY_NETWORK_DETECTION,
+    QUERY_PROCESS_PATHS, QUERY_PROCESS_PROFILES, QUERY_TRAFFIC, REBASELINE_CONFIG_INTEGRITY,
     RELEASE_ALL_NETWORK_BLOCKS, RELEASE_ANTISCAN_BLOCK, RELEASE_NETWORK_BLOCK, RESET_IPV6_BASELINE,
     RESET_LAN_BASELINE, RULES_ADD_FOLDER, RULES_ADD_IP, RULES_ADD_PROGRAM, RULES_CLEAR_ALL,
     RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE, RULES_DELETE_FOR_GROUP,
@@ -24,13 +25,14 @@ use contracts::policy::{AccessLevel, ClientPermissions, CommandPolicyTable, Regi
 use contracts::protocol::{ModuleStatus, ServiceRequest, ServiceResponse, StatusPayload};
 use contracts::{
     commands::DECLARED_COMMANDS, AntiScanConfigureRequest, AuditConfigureRequest,
-    AuditQueryRequest, AuthChallengeResponse, AuthCheckResponse, DnsQueryRequest, ErrorCode,
-    FirstRequestPromptConfigureRequest, FirstRequestPromptDecisionRequest, IdsCommandRequest,
-    IncidentCommandRequest, IncidentQueryRequest, IncidentsQuery, LanBlockRequest,
-    LanConfigureRequest, NetworkRequest, RuleAddRequest, RuleDeleteForGroupRequest,
-    RuleDeleteForProgramRequest, RuleDeleteRequest, RuleExportRequest, RuleFolderRequest,
-    RuleImportRequest, RuleSetGroupRequest, StrictCommandRequest, TrafficConfigRequest,
-    ValueRequest, PROTOCOL_VERSION, SERVICE_NAME, SERVICE_VERSION,
+    AuditQueryRequest, AuthChallengeResponse, AuthCheckResponse, DnsMonitorConfigureRequest,
+    DnsQueryRequest, ErrorCode, FirstRequestPromptConfigureRequest,
+    FirstRequestPromptDecisionRequest, IdsCommandRequest, IncidentCommandRequest,
+    IncidentQueryRequest, IncidentsQuery, LanBlockRequest, LanConfigureRequest, NetworkRequest,
+    RuleAddRequest, RuleDeleteForGroupRequest, RuleDeleteForProgramRequest, RuleDeleteRequest,
+    RuleExportRequest, RuleFolderRequest, RuleImportRequest, RuleSetGroupRequest,
+    StrictCommandRequest, TrafficConfigRequest, ValueRequest, PROTOCOL_VERSION, SERVICE_NAME,
+    SERVICE_VERSION,
 };
 use rules::RuleError;
 use serde::de::DeserializeOwned;
@@ -172,6 +174,8 @@ impl CommandRouter {
                     .incidents
                     .query(&IncidentsQuery::default())
                     .status;
+                let process_health = status_shared.process.health();
+                let dns_monitor_status = status_shared.dns_monitor.status();
                 let payload = StatusPayload {
                     service_name: SERVICE_NAME.to_string(),
                     service_version: SERVICE_VERSION.to_string(),
@@ -201,6 +205,19 @@ impl CommandRouter {
                         as u32,
                     incidents_active: incidents_status.active_incidents.min(u32::MAX as usize)
                         as u32,
+                    process_monitor_running: process_health.monitor_running,
+                    process_table_entries: process_health.table_entries,
+                    process_events_seen: process_health.events_seen,
+                    process_events_lost: process_health.events_lost,
+                    process_lolbin_matches: process_health.lolbin_matches,
+                    dns_bypass_count: dns_monitor_status.bypass_count,
+                    dns_bypass_last_remote: dns_monitor_status.bypass_last_remote,
+                    dns_bypass_last_unix_ms: dns_monitor_status.bypass_last_unix_ms,
+                    dns_ttl_domains: dns_monitor_status.ttl_domains,
+                    dns_ttl_short_domains: dns_monitor_status.ttl_short_domains,
+                    dns_ttl_suspicious_domains: dns_monitor_status.ttl_suspicious_domains,
+                    dns_monitor_enabled: dns_monitor_status.enabled,
+                    dns_monitor_collecting: dns_monitor_status.collecting,
                 };
                 serde_json::to_value(payload).map_err(|e| {
                     HandlerError::new(ErrorCode::Internal, format!("序列化状态失败: {e}"))
@@ -250,6 +267,7 @@ impl CommandRouter {
         router.register_record_handlers()?;
         router.register_guard_handlers()?;
         router.register_antiscan_handlers()?;
+        router.register_dns_monitor_handlers()?;
         router.register_lan_handlers()?;
         router.register_process_handlers()?;
         router.register_first_request_handlers()?;
@@ -689,6 +707,26 @@ impl CommandRouter {
         Ok(())
     }
 
+    fn register_dns_monitor_handlers(&mut self) -> Result<(), String> {
+        let query = self.shared.dns_monitor.clone();
+        self.register(
+            QUERY_DNS_MONITOR,
+            "dns-monitor",
+            Arc::new(move |_req| to_value(query.query())),
+        )?;
+
+        let configure = self.shared.dns_monitor.clone();
+        self.register(
+            CONFIGURE_DNS_MONITOR,
+            "dns-monitor",
+            Arc::new(move |req| {
+                let params: DnsMonitorConfigureRequest = parse_params(req)?;
+                to_value(configure.configure(&params))
+            }),
+        )?;
+        Ok(())
+    }
+
     fn register_lan_handlers(&mut self) -> Result<(), String> {
         let query = self.shared.lan.clone();
         self.register(
@@ -855,6 +893,13 @@ impl CommandRouter {
                     .collect();
                 to_value(json!({ "paths": paths }))
             }),
+        )?;
+
+        let process_profiles = self.shared.process.clone();
+        self.register(
+            QUERY_PROCESS_PROFILES,
+            "process",
+            Arc::new(move |_req| to_value(process_profiles.query_profiles())),
         )?;
         Ok(())
     }
@@ -1870,6 +1915,54 @@ mod tests {
     }
 
     #[test]
+    fn dns_monitor_and_profiles_commands_and_status_health_fields() {
+        let (host, router, _shared, base) = setup();
+        let elevated = ClientPermissions::elevated_admin();
+
+        let resp = router.dispatch(&ServiceRequest::new(QUERY_DNS_MONITOR, Value::Null));
+        assert!(resp.ok, "{resp:?}");
+        let view: contracts::DnsMonitorView = serde_json::from_value(resp.data).unwrap();
+        assert!(!view.settings.enabled);
+        assert!(!view.status.enabled);
+        assert!(!view.status.collecting);
+        assert_eq!(view.status.bypass_count, 0);
+        assert_eq!(view.status.ttl_domains, 0);
+
+        let configure = ServiceRequest::new(CONFIGURE_DNS_MONITOR, json!({"enabled": true}));
+        let denied = router.dispatch(&configure);
+        assert!(!denied.ok);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+        let allowed = router.dispatch_with_permissions(&configure, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::DnsMonitorView = serde_json::from_value(allowed.data).unwrap();
+        assert!(view.settings.enabled);
+        assert!(view.status.enabled);
+        let disable = ServiceRequest::new(CONFIGURE_DNS_MONITOR, json!({"enabled": false}));
+        let allowed = router.dispatch_with_permissions(&disable, elevated);
+        assert!(allowed.ok, "{allowed:?}");
+        let view: contracts::DnsMonitorView = serde_json::from_value(allowed.data).unwrap();
+        assert!(!view.settings.enabled);
+
+        let profiles = router.dispatch(&ServiceRequest::new(QUERY_PROCESS_PROFILES, Value::Null));
+        assert!(profiles.ok, "{profiles:?}");
+        let view: contracts::ProcessProfilesView = serde_json::from_value(profiles.data).unwrap();
+        assert_eq!(view.total, view.profiles.len());
+
+        let status = router.dispatch(&ServiceRequest::new(STATUS, Value::Null));
+        assert!(status.ok, "{status:?}");
+        let payload: StatusPayload = serde_json::from_value(status.data).unwrap();
+        assert!(!payload.dns_monitor_enabled);
+        assert_eq!(payload.dns_bypass_count, 0);
+        assert!(payload.process_events_lost == 0 || payload.process_events_seen > 0);
+
+        host.stop_all();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn guard_commands_require_owner_and_map_errors_without_panic() {
         let (host, router, shared, base) = setup();
         let elevated = ClientPermissions::elevated_admin();
@@ -1971,6 +2064,8 @@ mod tests {
                 severity: "high".to_string(),
                 unique_ports: 60,
                 unique_local_ips: 1,
+                protocol: "tcp".to_string(),
+                probe_count: 60,
                 summary: "端口扫描".to_string(),
             },
             now,

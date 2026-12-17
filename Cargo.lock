@@ -399,6 +399,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dnsmon"
+version = "0.1.0"
+dependencies = [
+ "contracts",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2207,6 +2218,7 @@ dependencies = [
  "configguard",
  "contracts",
  "corelib",
+ "dnsmon",
  "history",
  "ids",
  "incidents",

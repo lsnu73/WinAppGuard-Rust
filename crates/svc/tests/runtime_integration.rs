@@ -91,7 +91,7 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     assert_eq!(status.pid, std::process::id());
     assert!(status.uptime_ms < 60_000);
 
-    assert_eq!(status.modules.len(), 17);
+    assert_eq!(status.modules.len(), 18);
     assert_eq!(module_state(&status, "storage"), Some(ModuleState::Running));
     assert_eq!(
         module_state(&status, "control-plane"),
@@ -101,6 +101,10 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     assert_eq!(module_state(&status, "rules"), Some(ModuleState::Running));
     assert_eq!(module_state(&status, "audit"), Some(ModuleState::Running));
     assert_eq!(module_state(&status, "dns"), Some(ModuleState::Running));
+    assert_eq!(
+        module_state(&status, "dns-monitor"),
+        Some(ModuleState::Running)
+    );
     assert_eq!(
         module_state(&status, "config-integrity"),
         Some(ModuleState::Running)
@@ -145,13 +149,14 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     }
 
     let snapshot = runtime.snapshot();
-    assert_eq!(snapshot.len(), 17);
+    assert_eq!(snapshot.len(), 18);
     assert!(snapshot.iter().any(|m| m.name == "storage"));
     assert!(snapshot.iter().any(|m| m.name == "wfp"));
     assert!(snapshot.iter().any(|m| m.name == "process"));
     assert!(snapshot.iter().any(|m| m.name == "rules"));
     assert!(snapshot.iter().any(|m| m.name == "audit"));
     assert!(snapshot.iter().any(|m| m.name == "dns"));
+    assert!(snapshot.iter().any(|m| m.name == "dns-monitor"));
     assert!(snapshot.iter().any(|m| m.name == "config-integrity"));
     assert!(snapshot.iter().any(|m| m.name == "traffic"));
     assert!(snapshot.iter().any(|m| m.name == "new-program-guard"));

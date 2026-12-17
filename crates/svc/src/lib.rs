@@ -2,6 +2,7 @@ pub mod antiscan;
 pub mod builtin;
 pub mod config_integrity;
 pub mod control_plane;
+pub mod dns_monitor;
 pub mod elevated_ipc;
 pub mod first_request;
 pub mod ids_service;
@@ -24,6 +25,7 @@ pub mod traffic;
 
 pub use antiscan::AntiScanService;
 pub use config_integrity::ConfigIntegrityService;
+pub use dns_monitor::{DnsMonitorModule, DnsMonitorService};
 pub use first_request::FirstRequestGuardService;
 pub use ids_service::IdsService;
 pub use incident_service::IncidentService;

@@ -16,6 +16,8 @@ pub enum RefreshTask {
     NetworkDetection,
     Incidents,
     FirstRequestPrompt,
+    Profiles,
+    DnsMonitor,
 }
 
 impl RefreshTask {
@@ -34,6 +36,8 @@ impl RefreshTask {
             RefreshTask::NetworkDetection => 2000,
             RefreshTask::Incidents => 3000,
             RefreshTask::FirstRequestPrompt => 1000,
+            RefreshTask::Profiles => 3000,
+            RefreshTask::DnsMonitor => 2000,
         }
     }
 }
@@ -267,6 +271,8 @@ mod tests {
         assert_eq!(RefreshTask::NetworkDetection.interval_ms(), 2000);
         assert_eq!(RefreshTask::Incidents.interval_ms(), 3000);
         assert_eq!(RefreshTask::FirstRequestPrompt.interval_ms(), 1000);
+        assert_eq!(RefreshTask::Profiles.interval_ms(), 3000);
+        assert_eq!(RefreshTask::DnsMonitor.interval_ms(), 2000);
 
         let tasks = [
             RefreshTask::Ids,

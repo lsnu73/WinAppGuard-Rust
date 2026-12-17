@@ -150,6 +150,7 @@ fn check_status(client: &PipeClient, failures: &mut Vec<String>) {
         ("process", "status.module.process"),
         ("audit", "status.module.audit"),
         ("dns", "status.module.dns"),
+        ("dns-monitor", "status.module.dns-monitor"),
         ("config-integrity", "status.module.config-integrity"),
         ("traffic", "status.module.traffic"),
         ("new-program-guard", "status.module.new-program-guard"),

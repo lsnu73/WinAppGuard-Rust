@@ -1,5 +1,5 @@
 use crate::{ProcessEvent, ProcessTable};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -8,9 +8,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// 后台轮询线程：按固定间隔抓取进程快照并推送 diff 事件。
 ///
 /// 默认不自动启动，由上层按需要调用 [`ProcessMonitor::start`]；非管理员也可用。
+/// 事件在轮询线程内同步回调，没有有界队列，因此不存在背压丢事件；仍保留
+/// `dropped` 计数（当前恒为 0）供上层健康统计与测试断言。
 pub struct ProcessMonitor {
     interval: Duration,
     handle: Option<RunningHandle>,
+    delivered: Arc<AtomicU64>,
+    dropped: Arc<AtomicU64>,
 }
 
 struct RunningHandle {
@@ -27,6 +31,8 @@ impl ProcessMonitor {
                 interval
             },
             handle: None,
+            delivered: Arc::new(AtomicU64::new(0)),
+            dropped: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -42,6 +48,10 @@ impl ProcessMonitor {
         let (wake, receiver) = mpsc::channel::<()>();
         let joined = Arc::new(AtomicBool::new(false));
         let joined_flag = Arc::clone(&joined);
+        let delivered = Arc::clone(&self.delivered);
+        let dropped = Arc::clone(&self.dropped);
+        delivered.store(0, Ordering::Relaxed);
+        dropped.store(0, Ordering::Relaxed);
 
         let join = thread::Builder::new()
             .name("processmon-poll".to_string())
@@ -50,6 +60,7 @@ impl ProcessMonitor {
                 let push_all = |events: Vec<ProcessEvent>| {
                     for event in events {
                         let cb = &callback;
+                        delivered.fetch_add(1, Ordering::Relaxed);
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             cb(event);
                         }));
@@ -95,6 +106,16 @@ impl ProcessMonitor {
             None => false,
         }
     }
+
+    /// 已交给回调的事件总数（含回调 panic 的事件；供测试/诊断）。
+    pub fn delivered_events(&self) -> u64 {
+        self.delivered.load(Ordering::Relaxed)
+    }
+
+    /// 被丢弃的事件数；同步回调无有界队列，因此当前恒为 0。
+    pub fn dropped_events(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for ProcessMonitor {
@@ -139,9 +160,14 @@ mod tests {
             !seen.lock().unwrap().is_empty(),
             "首次刷新应推送 seeded 进程事件"
         );
+        assert!(monitor.delivered_events() >= 1);
+        assert_eq!(monitor.dropped_events(), 0, "同步回调不应丢弃事件");
+        let delivered_before_stop = monitor.delivered_events();
 
         monitor.stop();
         assert!(!monitor.is_running());
+        assert!(monitor.delivered_events() >= delivered_before_stop);
+        assert_eq!(monitor.dropped_events(), 0);
         monitor.stop();
     }
 

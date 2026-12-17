@@ -91,6 +91,11 @@ pub const ALERT_NETWORK_ACK: &str = "alert.network.ack";
 pub const ALERT_NETWORK_ACK_ALL: &str = "alert.network.ack-all";
 pub const ALERT_NETWORK_CLEAR: &str = "alert.network.clear";
 pub const QUERY_PROCESS_PATHS: &str = "query.process.paths";
+pub const QUERY_PROCESS_PROFILES: &str = "query.process.profiles";
+
+/// 独立可选 DNS 监控（DNS 绕过计数 + DNS TTL 追踪）。
+pub const QUERY_DNS_MONITOR: &str = "query.dns-monitor";
+pub const CONFIGURE_DNS_MONITOR: &str = "write.dns-monitor.configure";
 
 /// 事件链（P8）。
 pub const QUERY_INCIDENTS: &str = "query.incidents";
@@ -210,6 +215,9 @@ pub const DECLARED_COMMANDS: &[CommandDecl] = &[
     CommandDecl::new(ALERT_NETWORK_ACK_ALL, "network", AccessLevel::Alert),
     CommandDecl::new(ALERT_NETWORK_CLEAR, "network", AccessLevel::Alert),
     CommandDecl::new(QUERY_PROCESS_PATHS, "process", AccessLevel::Read),
+    CommandDecl::new(QUERY_PROCESS_PROFILES, "process", AccessLevel::Read),
+    CommandDecl::new(QUERY_DNS_MONITOR, "dns-monitor", AccessLevel::Read),
+    CommandDecl::new(CONFIGURE_DNS_MONITOR, "dns-monitor", AccessLevel::Write),
     CommandDecl::new(QUERY_INCIDENTS, "incidents", AccessLevel::Read),
     CommandDecl::new(QUERY_INCIDENT, "incidents", AccessLevel::Read),
     CommandDecl::new(CONFIGURE_INCIDENTS, "incidents", AccessLevel::Write),

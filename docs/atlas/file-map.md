@@ -91,7 +91,7 @@
 | `crates/lan/src/vendor.rs` | [局域网安全](features/局域网安全/README.md) | — | MAC OUI 厂商映射 |
 | `crates/lan/src/neighbor.rs` | [局域网安全](features/局域网安全/README.md) | — | 系统 ARP/邻居缓存读取 |
 | `crates/lan/src/util.rs` | [局域网安全](features/局域网安全/README.md) | — | MAC/IP 规范化与可用性判定辅助 |
-| `crates/svc/src/lan.rs` | [局域网安全](features/局域网安全/README.md) | 服务运行时 | 局域网服务、抓包线程、状态持久化与分类安全视图 |
+| `crates/svc/src/lan.rs` | [局域网安全](features/局域网安全/README.md) | 服务运行时 | 局域网服务、抓包线程、状态持久化、网关/DHCP 快照、后台主动扫描与分类安全视图 |
 | `crates/svc/src/new_programs.rs` | [新程序联网提醒](features/新程序联网提醒/README.md) | 服务运行时 | 新程序临时阻止动态 WFP 会话服务 |
 | `crates/ui/src/new_programs.rs` | [新程序联网提醒](features/新程序联网提醒/README.md) | 界面外壳与连接扫描 | 首次联网记录存储、基线、提醒冷却与搜索过滤 |
 | `crates/contracts/src/ids.rs` | [IDS](features/IDS检测/README.md) | [控制面协议](features/控制面协议/README.md) | IDS 设置/告警/抑制/视图与请求 DTO |
@@ -110,7 +110,7 @@
 | `crates/processmon/src/process_table.rs` | [事件链](features/事件链/README.md) | [IDS](features/IDS检测/README.md) | Toolhelp32 进程表、PID 复用差分与路径查询 |
 | `crates/processmon/src/monitor.rs` | [事件链](features/事件链/README.md) | [IDS](features/IDS检测/README.md) | 进程轮询监视线程与启停 |
 | `crates/processmon/src/lolbin.rs` | [事件链](features/事件链/README.md) | — | LOLBin 规则匹配 |
-| `crates/processmon/src/profile.rs` | [事件链](features/事件链/README.md) | — | 程序画像存储与原子保存 |
+| `crates/processmon/src/profile.rs` | [事件链](features/事件链/README.md) | [健康度与程序画像](features/健康度与程序画像/README.md) | 程序画像存储、LOLBin 规则字段与原子保存 |
 | `crates/incidents/src/lib.rs` | [事件链](features/事件链/README.md) | — | 事件链 crate 导出 |
 | `crates/incidents/src/bus.rs` | [事件链](features/事件链/README.md) | — | 有界 TelemetryBus 双队列与统计 |
 | `crates/incidents/src/engine.rs` | [事件链](features/事件链/README.md) | — | 三条 Story 引擎、事件模型与上限 |
@@ -120,7 +120,7 @@
 | `crates/protected/src/dpapi.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | — | DPAPI 用户级加解密 |
 | `crates/protected/src/acl.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | — | 当前用户 SID、所有者 ACL 与管道 SDDL |
 | `crates/protected/src/store.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | — | ProtectedStore 生命周期、旧配置兼容与 OwnerSigner |
-| `crates/svc/src/process.rs` | [事件链](features/事件链/README.md) | [IDS](features/IDS检测/README.md)、服务运行时 | 进程/流轮询、画像保存与 PID 路径查询 |
+| `crates/svc/src/process.rs` | [事件链](features/事件链/README.md) | [IDS](features/IDS检测/README.md)、[健康度与程序画像](features/健康度与程序画像/README.md)、服务运行时 | 进程/流轮询、画像保存与 PID 路径查询、健康度统计与画像查询 |
 | `crates/svc/src/network_block.rs` | [网络检测](features/网络检测/README.md) | [IDS](features/IDS检测/README.md)、服务运行时 | 共享临时封禁服务与动态 WFP 会话 |
 | `crates/svc/src/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/README.md) | 服务运行时 | 首次请求守卫、订阅/会话、pending/history 与决策 |
 | `crates/svc/src/ids_service.rs` | [IDS](features/IDS检测/README.md) | 服务运行时 | IDS 服务、状态持久化、告警/抑制/封禁 |
@@ -131,3 +131,18 @@
 | `crates/ui/src/cli.rs` | [受保护模式与交付](features/受保护模式与交付/README.md) | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | 完整 CLI 解析/执行、JSON/CSV、doctor、诊断包 |
 | `crates/ui/src/icon.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | — | 原版 app.ico 解码为窗口/托盘图标 |
 | `crates/wfp/src/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/README.md) | [WFP过滤封装](features/WFP过滤封装/README.md) | 首次请求动态 block-all/允许会话 |
+| `crates/contracts/src/dnsmon.rs` | [独立DNS监控](features/独立DNS监控/README.md) | [控制面协议](features/控制面协议/README.md) | DNS 监控设置/状态/视图/配置 DTO |
+| `crates/contracts/src/process.rs` | [健康度与程序画像](features/健康度与程序画像/README.md) | [控制面协议](features/控制面协议/README.md) | 程序画像与进程健康 DTO |
+| `crates/antiscan/src/dedup.rs` | [反扫描](features/反扫描/README.md) | — | TCP/UDP/ICMP 探针去重（2s/300ms/2s，上限 4096） |
+| `crates/antiscan/src/udp_listeners.rs` | [反扫描](features/反扫描/README.md) | — | 活动 UDP 监听端口表（5s 刷新，可注入测试） |
+| `crates/dnsmon/src/lib.rs` | [独立DNS监控](features/独立DNS监控/README.md) | — | 独立 DNS 监控 crate 导出 |
+| `crates/dnsmon/src/bypass.rs` | [独立DNS监控](features/独立DNS监控/README.md) | — | DNS 绕过判定与计数（端口 53/853，系统 DNS 列表） |
+| `crates/dnsmon/src/system_dns.rs` | [独立DNS监控](features/独立DNS监控/README.md) | — | 系统 DNS 服务器枚举与 1 分钟缓存 |
+| `crates/dnsmon/src/dns.rs` | [独立DNS监控](features/独立DNS监控/README.md) | — | UDP/53 DNS 响应元数据解析（QNAME/QTYPE/A/AAAA 最小 TTL） |
+| `crates/dnsmon/src/ttl.rs` | [独立DNS监控](features/独立DNS监控/README.md) | — | TTL 追踪器（512 域/30min/短与可疑判定） |
+| `crates/dnsmon/src/frame.rs` | [独立DNS监控](features/独立DNS监控/README.md) | — | Ethernet/VLAN/raw IP 帧解析与观测入口（不保留原始帧） |
+| `crates/dnsmon/src/test_support.rs` | [独立DNS监控](features/独立DNS监控/README.md) | — | 合成 DNS 帧测试构造辅助（cfg(test)） |
+| `crates/svc/src/dns_monitor.rs` | [独立DNS监控](features/独立DNS监控/README.md) | [服务运行时](features/服务运行时/README.md) | DnsMonitorService 独立 Npcap 会话、状态与模块（order 45） |
+| `crates/lan/src/environment.rs` | [局域网安全](features/局域网安全/README.md) | — | 虚拟网卡过滤、网关/DHCP 环境快照 |
+| `crates/lan/src/scan.rs` | [局域网安全](features/局域网安全/README.md) | [局域网安全](features/局域网安全/README.md) | 有界主机枚举、ICMP 主动扫描与 NetBIOS 名称解析 |
+| `crates/ui/src/ip_ownership.rs` | [IP归属查询](features/IP归属查询/README.md) | [界面外壳与连接扫描](features/界面外壳与连接扫描/README.md) | Team Cymru WHOIS 后台查询、隐私过滤与缓存 |

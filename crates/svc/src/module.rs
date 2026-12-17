@@ -1,5 +1,6 @@
 use crate::antiscan::AntiScanService;
 use crate::config_integrity::ConfigIntegrityService;
+use crate::dns_monitor::DnsMonitorService;
 use crate::first_request::FirstRequestGuardService;
 use crate::ids_service::IdsService;
 use crate::incident_service::IncidentService;
@@ -31,6 +32,7 @@ pub struct ServiceShared {
     pub settings: Arc<SettingsStore>,
     pub audit: Arc<AuditService>,
     pub dns: Arc<DnsService>,
+    pub dns_monitor: Arc<DnsMonitorService>,
     pub config: Arc<ConfigIntegrityService>,
     pub traffic: Arc<TrafficService>,
     pub new_program_guard: Arc<NewProgramGuardService>,
@@ -84,6 +86,7 @@ impl ServiceShared {
             crate::records::new_dns_monitor(),
             Duration::from_secs(30),
         ));
+        let dns_monitor = Arc::new(DnsMonitorService::new(&paths, log.clone()));
         let config = Arc::new(ConfigIntegrityService::new(
             &paths,
             log.clone(),
@@ -132,6 +135,7 @@ impl ServiceShared {
             settings,
             audit,
             dns,
+            dns_monitor,
             config,
             traffic,
             new_program_guard,
@@ -195,6 +199,7 @@ impl ServiceShared {
             settings: base.settings.clone(),
             audit: base.audit.clone(),
             dns: base.dns.clone(),
+            dns_monitor: base.dns_monitor.clone(),
             config: base.config.clone(),
             traffic: base.traffic.clone(),
             new_program_guard: base.new_program_guard.clone(),

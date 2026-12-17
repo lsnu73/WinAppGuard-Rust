@@ -1,0 +1,17 @@
+[package]
+name = "dnsmon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }

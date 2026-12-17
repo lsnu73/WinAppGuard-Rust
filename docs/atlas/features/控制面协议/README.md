@@ -45,7 +45,7 @@
 ## 5. 对外接口
 
 - IPC：本地命名管道 `\\.\pipe\WinAppGuard.Control.v5`，每连接一帧请求对应一帧响应，帧格式为 4 字节小端长度加 UTF-8 JSON。
-- 命令：已声明并注册 `ping`、`status`、`auth.challenge`、规则/严格模式/审计/DNS/配置完整性命令、`query.traffic`/`write.traffic.*`、新程序守卫 `guard.new-program.block`/`guard.new-program.release`、反扫描 `query.antiscan`/`write.antiscan.*`、局域网 `query.lan`/`lan.scan`/`lan.scan.stop`/`write.lan.*`、分类安全 `query.dns-security`/`query.ipv6-security`/`query.name-resolution` 与对应 `write.*` 命令；`auth.challenge` 防御性返回 `unauthorized`，`status` 附带规则计数、严格模式与锁网状态。命令名与 DTO 定义见 `crates/contracts/src/commands.rs`、`crates/contracts/src/rules.rs`、`crates/contracts/src/records.rs`、`crates/contracts/src/traffic.rs`、`crates/contracts/src/security.rs` 与 `crates/contracts/src/protocol.rs`。
+- 命令：已声明并注册 `ping`、`status`、`auth.challenge`、规则/严格模式/审计/DNS/配置完整性命令、`query.traffic`/`write.traffic.*`、新程序守卫 `guard.new-program.block`/`guard.new-program.release`、反扫描 `query.antiscan`/`write.antiscan.*`、局域网 `query.lan`/`lan.scan`/`lan.scan.stop`/`write.lan.*`、分类安全 `query.dns-security`/`query.ipv6-security`/`query.name-resolution` 与对应 `write.*` 命令；`auth.challenge` 防御性返回 `unauthorized`，`status` 附带规则计数、严格模式与锁网状态。命令名与 DTO 定义见 `crates/contracts/src/commands.rs`、`crates/contracts/src/rules.rs`、`crates/contracts/src/records.rs`、`crates/contracts/src/traffic.rs`、`crates/contracts/src/security.rs` 与 `crates/contracts/src/protocol.rs`。6.x 补齐新增 `query.process.profiles`（Read）、`query.dns-monitor`（Read）与 `write.dns-monitor.configure`（Write，需提权）；`StatusPayload` 追加进程健康与 DNS 监控字段（serde 默认兼容旧服务），命令声明与 Handler 仍由 `CommandPolicyTable::validate_against` 启动期精确对账。
 - 定时任务：无。
 
 ## 6. 配置与依赖

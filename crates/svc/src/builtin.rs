@@ -1,4 +1,5 @@
 use crate::control_plane::ControlPlaneServer;
+pub use crate::dns_monitor::DnsMonitorModule;
 pub use crate::first_request::FirstRequestGuardModule;
 pub use crate::ids_service::IdsModule;
 pub use crate::incident_service::IncidentModule;
@@ -607,6 +608,7 @@ mod tests {
         let rules = RulesModule::new();
         let audit = AuditModule::new();
         let dns = DnsModule::new();
+        let dns_monitor = DnsMonitorModule::new();
         let config = ConfigIntegrityModule::new();
         let traffic = TrafficModule::new();
         let guard = NewProgramGuardModule::new();
@@ -638,6 +640,8 @@ mod tests {
         assert_eq!(audit.order(), 30);
         assert_eq!(dns.name(), "dns");
         assert_eq!(dns.order(), 40);
+        assert_eq!(dns_monitor.name(), "dns-monitor");
+        assert_eq!(dns_monitor.order(), 45);
         assert_eq!(config.name(), "config-integrity");
         assert_eq!(config.order(), 50);
         assert_eq!(traffic.name(), "traffic");
@@ -655,7 +659,8 @@ mod tests {
         assert!(process.order() < rules.order());
         assert!(rules.order() < audit.order());
         assert!(audit.order() < dns.order());
-        assert!(dns.order() < config.order());
+        assert!(dns.order() < dns_monitor.order());
+        assert!(dns_monitor.order() < config.order());
         assert!(config.order() < traffic.order());
         assert!(traffic.order() < guard.order());
         assert!(guard.order() < antiscan.order());
@@ -673,6 +678,7 @@ mod tests {
         rules.stop();
         audit.stop();
         dns.stop();
+        dns_monitor.stop();
         config.stop();
         traffic.stop();
         guard.stop();

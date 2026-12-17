@@ -24,6 +24,8 @@ pub struct ProgramProfile {
     pub child_names: Vec<String>,
     pub observed_ports: Vec<u16>,
     pub domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lolbin_rule: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -68,6 +70,23 @@ impl ProgramProfileStore {
         if !name.trim().is_empty() {
             entry.name = name.trim().to_string();
         }
+        self.trim_profiles();
+    }
+
+    /// 记录进程命中的 LOLBin 规则 ID（仅规则标识，不保存命令行原文）。
+    pub fn set_lolbin_rule(&mut self, path: &str, rule: &str, now_ms: i64) {
+        let key = normalize_key(path);
+        if key.is_empty() {
+            return;
+        }
+        let rule = rule.trim();
+        if rule.is_empty() {
+            return;
+        }
+        let derived_name = name_from_path(path);
+        let entry = self.entry_for(path, &derived_name, now_ms);
+        entry.last_seen_unix_ms = entry.last_seen_unix_ms.max(now_ms);
+        entry.lolbin_rule = Some(rule.to_string());
         self.trim_profiles();
     }
 
@@ -244,6 +263,7 @@ impl ProgramProfileStore {
             child_names: Vec::new(),
             observed_ports: Vec::new(),
             domains: Vec::new(),
+            lolbin_rule: None,
         });
         if entry.first_seen_unix_ms == 0 {
             entry.first_seen_unix_ms = now_ms;
@@ -424,6 +444,66 @@ mod tests {
         assert_eq!(store.len(), 512);
         assert!(store.get(r"C:\Apps\p0.exe").is_none());
         assert!(store.get(r"C:\Apps\p599.exe").is_some());
+    }
+
+    #[test]
+    fn lolbin_rule_roundtrip_and_old_json_compat() {
+        let dir = temp_dir("lolbin");
+        let path = dir.join("profiles.json");
+        let mut store = ProgramProfileStore::load(&path);
+        store.observe_process(r"C:\Windows\System32\cmd.exe", "cmd.exe", 1000);
+        store.set_lolbin_rule(r"C:\Windows\System32\cmd.exe", " lolbin:cmd ", 1100);
+        store.set_lolbin_rule(r"C:\Windows\System32\cmd.exe", "   ", 1200);
+        let profile = store.get(r"c:\windows\system32\cmd.exe").unwrap();
+        assert_eq!(profile.lolbin_rule.as_deref(), Some("lolbin:cmd"));
+        assert_eq!(profile.last_seen_unix_ms, 1100);
+        assert_eq!(profile.run_count, 1, "设置规则不应重复计入运行次数");
+
+        store.save().unwrap();
+        let mut reloaded = ProgramProfileStore::load(&path);
+        let loaded = reloaded.get(r"C:\Windows\System32\cmd.exe").unwrap();
+        assert_eq!(loaded.lolbin_rule.as_deref(), Some("lolbin:cmd"));
+        reloaded.reload().unwrap();
+        assert_eq!(
+            reloaded
+                .get(r"C:\Windows\System32\cmd.exe")
+                .unwrap()
+                .lolbin_rule
+                .as_deref(),
+            Some("lolbin:cmd")
+        );
+
+        // 旧版 JSON 没有 lolbinRule 字段：应能安全加载为 None。
+        let legacy = r#"{
+            "schema": 1,
+            "profiles": [{
+                "path": "C:\\Legacy\\App.exe",
+                "name": "App.exe",
+                "firstSeenUnixMs": 100,
+                "lastSeenUnixMs": 200,
+                "runCount": 3,
+                "childNames": ["a.exe"],
+                "observedPorts": [443],
+                "domains": ["example.com"]
+            }]
+        }"#;
+        let legacy_path = dir.join("legacy.json");
+        fs::write(&legacy_path, legacy).unwrap();
+        let legacy_store = ProgramProfileStore::load(&legacy_path);
+        let loaded = legacy_store.get(r"C:\Legacy\App.exe").unwrap();
+        assert_eq!(loaded.lolbin_rule, None);
+        assert_eq!(loaded.run_count, 3);
+        assert_eq!(loaded.domains, vec!["example.com".to_string()]);
+
+        // 无规则时序列化不写入 lolbinRule 键。
+        let mut plain = ProgramProfileStore::new_in_memory();
+        plain.observe_process(r"C:\Apps\Plain.exe", "Plain.exe", 1);
+        let json = serde_json::to_string(&plain.profiles()).unwrap();
+        assert!(
+            !json.contains("lolbinRule"),
+            "未命中规则时不应输出 lolbinRule: {json}"
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

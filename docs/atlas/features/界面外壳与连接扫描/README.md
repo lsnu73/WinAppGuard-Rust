@@ -15,7 +15,7 @@
 - 图形入口：无参数启动 `crates/ui/src/main.rs:main` → `run_gui` 先 `SingleInstance::acquire("WinAppGuard.UI")`，设置 `NativeOptions` 窗口尺寸后 `eframe::run_native` 创建 `WagApp`。
 - 应用初始化：`crates/ui/src/app.rs:WagApp::new` 读取 `AppPaths::from_env` 并创建本地目录，通过 `JsonStateFile` 读取设置，解析语言与主题，调用 `theme::install_fonts` 与 `theme::apply`，构建托盘 `TrayHandle`、读取开机自启状态，建立状态、连接、规则与操作通道，初始页为连接页；`--autostart` 启动时首帧隐藏到托盘。
 - 帧循环：`WagApp::ui` 每帧先处理托盘菜单/点击事件与关闭收进托盘逻辑，再调用 `poll_background` 排空后台结果并更新 `service`、`connections`、`rules`、安全查询缓存与调度器状态，同时调用 `observe_new_programs` 观察新程序；`maybe_start_refresh` 仅当调度器 `try_start` 允许时启动状态、规则、连接以及当前防护子页对应的 AntiScan/Lan 查询线程；随后 `request_repaint_after(200ms)` 并绘制顶部状态栏、新程序提醒横幅、左侧导航与中央页面。
-- 刷新线程：`spawn_status_request` 在 `ui-status` 线程调用 `PipeClient::new().status(800ms)`；`spawn_rules_request` 在 `ui-rules` 线程发送 `rules.list` 解析 `RulesView`；`spawn_connections_scan` 把 `ProcessPathCache` 与签名缓存移入 `ui-conn-scan` 线程调用 `scan_tcp_connections_with_cache`，对唯一进程路径调用 `corelib::verify_authenticode` 并计时回传；`spawn_antiscan_query`（1500ms）查询 `query.antiscan`，`spawn_lan_tab_query` 按局域网子页签分别查询 `query.lan`/`query.ipv6-security`/`query.dns-security`/`query.name-resolution`（2000ms）；后台结果到达后由 `mark_finished` 结束在途状态。
+- 刷新线程：`spawn_profiles_query` 在 `ui-profiles` 线程查询 `query.process.profiles`（Profiles 3000ms），`spawn_dns_monitor_query` 查询 `query.dns-monitor`（DnsMonitor 2000ms，DNS 安全/健康页可见时）；`spawn_profiles_query`/`spawn_dns_monitor_query` 与 `ip_ownership` 后台 worker 不阻塞 UI；`spawn_status_request` 在 `ui-status` 线程调用 `PipeClient::new().status(800ms)`；`spawn_rules_request` 在 `ui-rules` 线程发送 `rules.list` 解析 `RulesView`；`spawn_connections_scan` 把 `ProcessPathCache` 与签名缓存移入 `ui-conn-scan` 线程调用 `scan_tcp_connections_with_cache`，对唯一进程路径调用 `corelib::verify_authenticode` 并计时回传；`spawn_antiscan_query`（1500ms）查询 `query.antiscan`，`spawn_lan_tab_query` 按局域网子页签分别查询 `query.lan`/`query.ipv6-security`/`query.dns-security`/`query.name-resolution`（2000ms）；后台结果到达后由 `mark_finished` 结束在途状态。
 - 新程序提醒页：`new_programs_page`（`UiPage::NewPrograms`）显示模式与自动阻止开关、搜索、只看新程序、表格与临时阻止/释放/加白/移白/标记已知/删除/清空操作；本地记录由 `crates/ui/src/new_programs.rs:NewProgramStore` 读写 first-seen-programs.json，首次启用调用 `enable_baseline`，提醒经 `collect_due_notifications`/`ToastThrottle` 排队并显示顶部横幅与托盘 tooltip；模式开启或处于新程序页时持续刷新连接扫描。
 - 连接页：`connections_page` 渲染连接总数、搜索、隐藏回环/监听/已结束、按程序汇总、排序与行操作；`crates/ui/src/p1.rs:filtered_connections` 完成筛选与排序，`summarize_connections` 按程序路径或 PID 聚合；表格显示规则状态（`rule_state_for`）、签名状态（`verify_authenticode` 结果）和阻止/解除/加白按钮，操作经 `elevation::send_command` 进入提权写路径。
 - 规则页：`blocklist_page` 与 `whitelist_page` 通过 `rule_add_form` 添加程序/IP/文件夹规则，选择分组与 4 种到期方式，支持分组筛选、设置分组、删除本组、两次确认清空、本地文件导入导出；白名单页还提供严格模式开关、刷新与 30 分钟/2 小时临时锁网按钮。
@@ -37,7 +37,8 @@
 | `crates/ui/src/elevation.rs` | UAC 提权写命令 | `send_command`、`elevated_script` | 拉起同目录 `svc.exe --elevated-ipc` |
 | `crates/ui/src/autostart.rs` | 开机自启 | `is_enabled`、`set_enabled`、`autostart_command_for` | 写 HKCU Run 项 |
 | `crates/ui/src/tray.rs` | 系统托盘图标、菜单与 tooltip | `TrayHandle`、`TrayAction`、`set_tooltip` | 依赖 `tray-icon`；新一轮提醒更新 tooltip |
-| `crates/ui/src/refresh.rs` | 统一刷新调度 | `RefreshTask`、`UiRefreshScheduler` | 独立节流、在途去重、手动刷新；含 AntiScan 1500ms 与 Lan 2000ms |
+| `crates/ui/src/refresh.rs` | 统一刷新调度 | `RefreshTask`、`UiRefreshScheduler` | 独立节流、在途去重、手动刷新；含 AntiScan 1500ms、Lan 2000ms、Profiles 3000ms、DnsMonitor 2000ms |
+| `crates/ui/src/ip_ownership.rs` | IP 归属查询 | `IpOwnershipService`、`is_queryable`、`parse_response` | 默认关闭、仅公网 IP、固定 whois.cymru.com:43、后台缓存 |
 | `crates/ui/src/i18n.rs` | 中英文文案 | `Lang`、`Text` | 所有页面与控件文案集中映射；关于文案提及 P4–P6 |
 | `crates/ui/src/theme.rs` | 主题与中文字体 | `preferred_font_path`、`install_fonts`、`apply` | 从系统字体目录挑 CJK 字体加入回退链 |
 | `crates/corelib/src/tcp.rs` | TCP 表扫描与进程路径缓存 | `scan_tcp_connections_with_cache`、`TcpConnection`、`ProcessPathCache` | 依赖 IpHelper 与 `OpenProcess` |
@@ -71,7 +72,7 @@
 - 字体路径固定为 Windows 系统目录，非中文系统可能找不到候选字体，界面回退默认字体。
 - 界面写命令依赖服务端提权判定与同目录 `svc.exe`；修改 TCP 解析、连接过滤或规则状态字段会同时影响连接页展示与测试，见 [map.md](../../map.md)。
 
-- P7–P9 与新增需求：导航 12 页（新增/启用 IDS、网络检测、事件链），防护页与首次请求弹窗、事件链导出；主题三档 `ThemeMode`（跟随系统/浅色白/深色黑，兼容旧 `dark`），连接页表头 ▲/▼ 升序降序并移除排序下拉，Path remainder 列不可拖拽以保证铺满；窗口/托盘复用嵌入 `app.ico`；`ui` 增加完整 CLI、doctor、诊断包、CSV 导出与受保护签名器初始化。
+- P7–P9 与新增需求：导航 14 页（新增健康度、程序画像、IDS、网络检测、事件链），防护页与首次请求弹窗、事件链导出；健康度页展示进程/DNS 监控/模块健康，程序画像页只读搜索；防护→反扫描增加 UDP/ICMP 开关、协议/探测数/暂停提示；防护→LAN 设备页增加网关/DHCP 表与信任操作；DNS 安全页增加默认关闭的独立 DNS 监控开关/隐私提示/统计；设置页增加 IP 归属默认关闭开关与确认提示，连接/IDS/网络检测远端 IP 悬停显示归属；主题三档 `ThemeMode`（跟随系统/浅色白/深色黑，兼容旧 `dark`），连接页表头 ▲/▼ 升序降序并移除排序下拉，Path remainder 列不可拖拽以保证铺满；窗口/托盘复用嵌入 `app.ico`；`ui` 增加完整 CLI、doctor、诊断包、CSV 导出与受保护签名器初始化。
 - 页面状态补充：流量页在 `TrafficStatusDto.sampled` 为真时显示采样估算警示与 `PPS ~`；IDS 页状态区显示 IOC 坏行数与 dataset IP/域名计数；连接页仍保留表头 ▲/▼ 排序与铺满宽度。
 ## 8. 业务规则
 

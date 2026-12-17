@@ -165,3 +165,21 @@
   - 代码索引：见 [features/受保护模式与交付/README.md](features/受保护模式与交付/README.md)
   - 修订缘由：空 —— 未修订
 
+- **INV-028** 独立 DNS 监控必须默认关闭且与流量统计分离：只有显式开启并确认后才启动独立 Npcap 会话；仅解析 UDP/53 DNS 响应与 53/853 绕过元数据，不保存原始报文或载荷，统计只驻留内存；不得并入流量统计字节口径；写命令需提权。
+  - 违反代价：默认开启会增加常驻抓包句柄/线程与隐私面；保存报文或混入流量口径会破坏隐私边界与统计一致性。
+  - 强制点：`crates/contracts/src/dnsmon.rs:DnsMonitorSettingsDto` 默认 `enabled=false`；`crates/svc/src/dns_monitor.rs:DnsMonitorService::start` 未启用不启动线程；`crates/dnsmon/src/dns.rs` 仅元数据解析；`crates/contracts/src/commands.rs:CONFIGURE_DNS_MONITOR` 为 Write；`crates/svc/src/dns_monitor.rs` 仅持久化开关到 `dns-monitor/state.json`。
+  - 代码索引：见 [features/独立DNS监控/README.md](features/独立DNS监控/README.md)
+  - 修订缘由：由用户选择“独立可选 DNS 监控，默认关闭”。
+
+- **INV-029** IP 归属查询默认关闭且必须显式确认开启；只允许连接固定 `whois.cymru.com:43`（TCP）并发送公网 IP 字符串（每批最多 50 个），不得发送进程/路径/PID/端口或私网信息；私有、回环、链路本地、CGNAT、组播与保留地址必须在本地判定 `LocalOnly` 且不出网；查询不得阻塞 UI。
+  - 违反代价：默认外连或发送内网地址会泄露主机拓扑；UI 阻塞会卡死界面。
+  - 强制点：`crates/ui/src/app.rs:UiSettings` 默认 `ip_ownership_enabled=false` 且设置页需确认；`crates/ui/src/ip_ownership.rs:is_queryable` 过滤非公网地址、`build_request` 仅 IP、`IpOwnershipService` 后台 worker 与 2000 条缓存；`ownership_tooltip` 关闭时直接返回 None。
+  - 代码索引：见 [features/IP归属查询/README.md](features/IP归属查询/README.md)
+  - 修订缘由：由用户选择“默认关闭、用户显式开启”。
+
+- **INV-030** 局域网主动扫描必须后台单飞执行并可停止，按每适配器最多 1024 主机枚举、250ms 探测/并发 32；扫描与抓包必须排除虚拟网卡（Hyper-V/vEthernet/VMware/VirtualBox/WSL/Docker/loopback/Bluetooth/Npcap Loopback，VPN 保留）；网关/DHCP 快照只读采集，不修改系统网络配置；设备/网关/DHCP 的 trusted 标记由信任列表计算，受信任 MAC 抑制 DHCP 告警/自动封禁。
+  - 违反代价：同步扫描阻塞控制面/界面；无界枚举或抓虚拟网卡造成资源消耗与重复发现；自动修改网络配置会断网。
+  - 强制点：`crates/lan/src/environment.rs:is_virtual_adapter`、`snapshot_environment`；`crates/lan/src/scan.rs:scan_lan`/`enumerate_hosts`；`crates/svc/src/lan.rs:LanService::scan/scan_stop/stop` 及 `scanning` 状态、单飞线程；`set_scan_provider_for_test` 供测试注入。
+  - 代码索引：见 [features/局域网安全/README.md](features/局域网安全/README.md)
+  - 修订缘由：补齐 C# 6.x 局域网简化点并避免阻塞。
+

@@ -55,3 +55,12 @@
 | 高PPS采样估算 | 「流量采样」「sampled」 | `crates/svc/src/traffic.rs:sample_factor_for_pps` | 采样前 PPS 超过 20 万时按 2/4/8/16 因子仅解析部分包并放大字节，界面标注估算 | 精确流量统计 |
 | 审计迁移状态 | 「audit_jsonl_migrated」「审计迁移」 | `crates/history/src/lib.rs:HistoryDb::audit_migration_state` | SQLite meta 中记录旧 JSONL 审计迁移完成/坏行/备份挂起状态的幂等标记 | 审计业务记录 |
 | 运行时修剪 | 「PruneRuntimeState」「局域网TTL」 | `crates/lan/src/analyzer.rs:LanAnalyzer::prune_runtime_state` | 按 30 分钟 TTL 与上限清理局域网运行时观察字典与冷却 | 显式重置基线 |
+| DNS 绕过 | 「DNS bypass」 | `crates/dnsmon/src/bypass.rs:BypassDetector` | 出站端口 53/853 且远端不在本机系统 DNS 列表的元数据观测，只计数不阻断 | 系统 DNS 正常查询 |
+| DNS TTL 追踪 | 「TTL tracker」「short/suspicious」 | `crates/dnsmon/src/ttl.rs:TtlTracker` | UDP/53 DNS 响应域名最小 TTL 聚合；短 <=60s，suspicious=短且 IP 变化或 TTL 差 >=60 | 缓存命中本身 |
+| 独立 DNS 监控 | 「独立可选 DNS 监控」 | `crates/svc/src/dns_monitor.rs:DnsMonitorService` | 默认关闭的独立 Npcap 会话，统计 DNS 绕过与 TTL，仅保存开关、不落原始报文 | 流量统计/审计 DNS 记录 |
+| IP 归属 | 「Team Cymru」「whois.cymru.com」 | `crates/ui/src/ip_ownership.rs:IpOwnershipService` | 默认关闭的界面后台 WHOIS 查询，仅发送公网 IP，结果缓存后用于远端 IP tooltip | 本地地址判定/未开启 |
+| 健康度 | 「health page」 | `crates/ui/src/app.rs:health_page` | 只读汇总进程监控、DNS 绕过/TTL、检测摘要与模块健康 | 程序画像/设置页 |
+| 程序画像 | 「Program profile」 | `crates/processmon/src/profile.rs:ProgramProfile` | 记录程序路径/首次最近时间/运行次数/子进程/端口/域名/LOLBin 规则 | 进程表快照 |
+| 虚拟网卡过滤 | 「virtual adapter filter」 | `crates/lan/src/environment.rs:is_virtual_adapter` | 按名称/描述关键词排除虚拟适配器（VPN 保留），用于局域网抓包与主动扫描 | 流量统计网卡选择 |
+| 主动扫描 | 「Scan now」 | `crates/lan/src/scan.rs:scan_lan` | 按适配器掩码有界枚举（<=1024）并 ICMP 探测+读 ARP 表，服务后台单飞执行可停止 | 被动抓包设备发现 |
+| 网关/DHCP 快照 | 「gateways」「dhcp_servers」 | `crates/lan/src/environment.rs:snapshot_environment` | 只读枚举适配器网关、DHCP 服务器、DNS 与租期并在界面展示 | 修改系统网络配置 |

@@ -1,8 +1,8 @@
 use crate::builtin::{
     AntiScanModule, AuditModule, ConfigIntegrityModule, ControlPlaneModule, DnsModule,
-    FirstRequestGuardModule, IdsModule, IncidentModule, LanModule, NetworkBlockModule,
-    NetworkDetectionModule, NewProgramGuardModule, ProcessModule, RulesModule, StorageModule,
-    TrafficModule, WfpModule,
+    DnsMonitorModule, FirstRequestGuardModule, IdsModule, IncidentModule, LanModule,
+    NetworkBlockModule, NetworkDetectionModule, NewProgramGuardModule, ProcessModule, RulesModule,
+    StorageModule, TrafficModule, WfpModule,
 };
 use crate::module::{HostConfig, ModuleHost, ServiceModule, ServiceShared};
 use crate::router::CommandRouter;
@@ -88,6 +88,7 @@ impl ServiceRuntime {
             Arc::new(RulesModule::new()),
             Arc::new(AuditModule::new()),
             Arc::new(DnsModule::new()),
+            Arc::new(DnsMonitorModule::with_service(shared.dns_monitor.clone())),
             Arc::new(ConfigIntegrityModule::new()),
             Arc::new(TrafficModule::new()),
             Arc::new(NewProgramGuardModule::new()),

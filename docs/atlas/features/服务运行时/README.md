@@ -20,7 +20,7 @@
 - WFP 模块：`crates/svc/src/builtin.rs:WfpModule::start` 打开 WFP 引擎并调用 `ensure_sublayer(true)`，成功后持有引擎句柄，失败只返回错误给宿主标记降级，不阻塞控制面。
 - 规则模块：`crates/svc/src/builtin.rs:RulesModule::start` 调用 `RuleManager::load_and_apply` 将 rules-state.json 中的规则同步到 WFP 并启动每 500ms 检查一次的维护线程，负责到期规则清理与临时锁网撤销；失败不阻止控制面启动。
 - 记录与配置模块：`AuditModule` 启动审计轮询/WFP 拦截事件订阅与保留期裁剪；`DnsModule` 启动 DNS ETW 会话与 30 秒看门狗；`ConfigIntegrityModule` 启动只读配置采集基线检查；`TrafficModule` 启动 Npcap 多网卡抓包、1 秒维护与 5 秒持久化；失败或权限不足只按模块 detail/日志反映，不阻塞控制面。
-- 安全检测模块：`NewProgramGuardModule` 启停动态 WFP 临时阻止服务（停止释放动态会话）；`AntiScanModule`/`LanModule` 默认关闭，启用时各自检查 Npcap、打开独立网卡抓包线程与维护线程、恢复未到期动态封禁并在停止时释放动态引擎；Npcap/WFP 不可用时记录状态/日志降级，不阻止控制面启动。
+- 安全检测模块：`NewProgramGuardModule` 启停动态 WFP 临时阻止服务（停止释放动态会话）；`AntiScanModule`/`LanModule`/`DnsMonitorModule`（独立 DNS 监控，order 45）默认关闭，启用时各自检查 Npcap、打开独立网卡抓包线程与维护线程、恢复未到期动态封禁并在停止时释放动态引擎；Npcap/WFP 不可用时记录状态/日志降级，不阻止控制面启动。
 - 历史仓储：`crates/svc/src/module.rs:ServiceShared` 在服务进程打开 `winappguard.db`（失败退回内存库并记录警告），界面通过 IPC 查询，不直接打开数据库。
 - 写权限判定：`crates/svc/src/control_plane.rs:authorize_and_dispatch` 读取管道客户端 PID 与令牌 `TokenElevation`，未提权或读取失败时只授予交互用户权限，提权后授予写权限并置 `owner`；`handle_connection` 把权限传给 `CommandRouter::dispatch_with_permissions`。
 - 自检：`crates/svc/src/selftest.rs:run_selftest` 使用系统临时目录与独立管道启动运行时，依次检查 status（含 `new-program-guard`/`antiscan`/`lan` 模块 running）、ping、未知命令、版本不匹配、`auth.challenge` 和停止，输出 `SELFTEST PASSED` 或失败列表。
@@ -30,12 +30,13 @@
 | 文件 | 角色 | 关键符号 | 依赖与备注 |
 |---|---|---|---|
 | `crates/svc/src/main.rs` | CLI 入口与参数分发 | `main`、`run_default` | 依赖 `svc::scm`、`run_console`、`selftest` |
-| `crates/svc/src/builtin.rs` | 内置模块适配 | `StorageModule`、`WfpModule`、`RulesModule`、`AuditModule`、`DnsModule`、`ConfigIntegrityModule`、`TrafficModule`、`NewProgramGuardModule`、`AntiScanModule`、`LanModule`、`ControlPlaneModule` | 依赖 `wfp`、`rules`、`history`、`configguard`、`corelib`、`traffic`、`antiscan`、`lan` |
+| `crates/svc/src/builtin.rs` | 内置模块适配 | `StorageModule`、`WfpModule`、`RulesModule`、`AuditModule`、`DnsModule`、`DnsMonitorModule`、`ConfigIntegrityModule`、`TrafficModule`、`NewProgramGuardModule`、`AntiScanModule`、`LanModule`、`ProcessModule`、`IdsModule`、`NetworkDetectionModule`、`IncidentModule`、`FirstRequestGuardModule`、`NetworkBlockModule`、`ControlPlaneModule` | 依赖 `wfp`、`rules`、`history`、`configguard`、`corelib`、`traffic`、`antiscan`、`lan`、`dnsmon` |
 | `crates/svc/src/records.rs` | 审计/DNS 服务与设置存储 | `SettingsStore`、`DomainIndex`、`AuditService`、`DnsService` | 依赖 `HistoryDb`、`corelib`、`wfp` |
 | `crates/svc/src/config_integrity.rs` | 本机配置完整性服务 | `ConfigIntegrityService` | 依赖 `configguard`、`JsonStateFile`、`JsonlEventLog` |
 | `crates/svc/src/traffic.rs` | 流量统计服务与持久化 | `TrafficService`、`TrafficSettingsState` | 依赖 `npcap`、`traffic`、`HistoryDb` |
 | `crates/svc/src/new_programs.rs` | 新程序临时阻止服务 | `NewProgramGuardService`、`block`、`release` | 动态 WFP 会话，非持久程序过滤器 |
-| `crates/svc/src/antiscan.rs` | 反扫描服务与入站封禁 | `AntiScanService`、`AntiScanState`、`ingest_syn_for_test` | 依赖 `antiscan`、`npcap`、`wfp`、`JsonStateFile` |
+| `crates/svc/src/antiscan.rs` | 反扫描服务与入站封禁 | `AntiScanService`、`AntiScanState`、`ingest_probe_for_test` | 依赖 `antiscan`、`npcap`、`wfp`、`JsonStateFile` |
+| `crates/svc/src/dns_monitor.rs` | 独立 DNS 监控服务/模块 | `DnsMonitorService`、`DnsMonitorModule` | 默认关闭、独立 Npcap 会话、order 45 |
 | `crates/svc/src/lan.rs` | 局域网安全服务与分类视图 | `LanService`、`LanState`、`security_view` | 依赖 `lan`、`npcap`、`wfp`、`JsonStateFile` |
 | `crates/svc/src/rules.rs` | 服务端规则权威状态与严格模式状态机 | `RuleManager`、`FirewallBackend` | 依赖 `rules`、`wfp` 与 `JsonStateFile` |
 | `crates/svc/src/elevated_ipc.rs` | 提权助手请求转发 | `run_elevated_ipc` | 复用 `PipeClient` 默认管道 |
@@ -68,12 +69,13 @@
 
 ## 7. 已知限制与注意事项
 
-- 内置模块为 storage、wfp、rules、audit、dns、config-integrity、traffic、new-program-guard、antiscan、lan、control-plane（共 11 个）；`wfp` 在无管理员权限时允许降级为 `failed`，审计 WFP 事件订阅/DNS ETW/流量/反扫描/局域网抓包失败只影响对应来源/采集状态，配置完整性只告警不修改系统，反扫描/局域网默认关闭不启动线程。
+- 内置模块为 storage、wfp、process、rules、audit、dns、dns-monitor、config-integrity、traffic、new-program-guard、antiscan、lan、network-block、first-request-guard、ids、network、incidents、control-plane（共 18 个）；`wfp` 在无管理员权限时允许降级为 `failed`，审计 WFP 事件订阅/DNS ETW/流量/反扫描/局域网抓包失败只影响对应来源/采集状态，配置完整性只告警不修改系统，反扫描/局域网默认关闭不启动线程。
 - `--elevated-ipc` 是 P1 提权助手入口，需要界面提供请求/响应临时文件路径；受保护模式所有者签名仍在 P9 实现，当前 `client_permissions` 将提权客户端映射为 owner 以执行新程序 guard 命令。
 - `crates/svc/src/scm.rs` 中的安装/启动/停止/卸载没有自动化测试，因为会修改真实 SCM；需管理员验收机验证。
 - 规则权威状态文件、WFP 过滤器与严格模式会话见 [规则管理与严格模式](../规则管理与严格模式/README.md)；记录层语义见 [审计与DNS记录](../审计与DNS记录/README.md)；配置完整性见 [本机配置完整性](../本机配置完整性/README.md)；流量服务语义见 [流量统计](../流量统计/README.md)；新程序守卫/反扫描/局域网服务语义见 [新程序联网提醒](../新程序联网提醒/README.md)、[反扫描](../反扫描/README.md)、[局域网安全](../局域网安全/README.md)。修改内置模块名称或 order 会影响 `status` 输出、自检和界面模块摘要，见 [map.md](../../map.md)。
 
-- P7–P9 更新：模块共 17 个（新增 process 15、network-block 95、first-request-guard 97、ids 100、network 110、incidents 115）；`ServiceShared` 新增进程/网络封禁/首次请求/IDS/网络检测/事件链接口与受保护运行时/nonce；受保护配置损坏使 control-plane 失败关闭；`svc` 新增安装受保护模式、修复、轮换/重置、卸载清理、迁移与恢复命令，`selftest` 检查全部新模块 running。
+- 6.x 更新：新增 `dns-monitor`（order 45，独立 DNS 监控默认关闭），模块共 18 个；`DnsMonitorModule` 与 `ServiceShared.dns_monitor` 同步注册，`selftest` 检查其 running。
+- P7–P9 更新：模块曾扩至 17 个（新增 process 15、network-block 95、first-request-guard 97、ids 100、network 110、incidents 115）；`ServiceShared` 新增进程/网络封禁/首次请求/IDS/网络检测/事件链接口与受保护运行时/nonce；受保护配置损坏使 control-plane 失败关闭；`svc` 新增安装受保护模式、修复、轮换/重置、卸载清理、迁移与恢复命令，`selftest` 检查全部新模块 running。
 - 本轮维护增强：`RulesModule` 维护线程每 10 秒调用 `RuleManager::check_tamper` 重建被外部删除的 WFP 过滤器/子层；`AuditService::new_with_audit_dirs` 在服务构造时注入 audit/backup 目录并自动迁移旧审计 JSONL 到 SQLite；`LanService` 维护线程每 60 秒清理过期运行时字典；流量服务每秒按抓包前 PPS 调整采样因子并输出 `sampled`。
 ## 8. 业务规则
 

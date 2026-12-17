@@ -2,7 +2,7 @@
 
 - 最后校验：2026-12-17
 
-> 覆盖度：✅ 已有功能正文与代码；⚠️ 部分覆盖；❌ 尚未实现或未纳入本轮。当前完成 P9 收口与首次联网拦截询问；旧 C# 文件信誉/IP 归属/健康度/程序画像页等仍未覆盖（见 tech-debt）。
+> 覆盖度：✅ 已有功能正文与代码；⚠️ 部分覆盖；❌ 尚未实现或未纳入本轮。当前已覆盖 P0–P9、首次联网拦截询问，以及独立 DNS 监控、IP 归属查询、健康度/程序画像、UDP/ICMP 反扫描与局域网简化点；旧 C# 文件信誉/规则范围 UI/CSV 导出等仍未覆盖（见 tech-debt）。
 
 | 功能 | 覆盖度 | 说明 |
 |---|---|---|
@@ -16,11 +16,14 @@
 | [本机配置完整性](本机配置完整性/README.md) | ✅ | hosts/代理/PAC/WinHTTP/策略/DNS 只读采集、基线、变化事件与重新基线 |
 | [流量统计](流量统计/README.md) | ✅ | Npcap 动态封装、多网卡 TCP/UDP 计数、按程序聚合、累计持久化与 5 分钟曲线 |
 | [新程序联网提醒](新程序联网提醒/README.md) | ✅ | 首次联网记录、基线、提醒队列、临时阻止/释放与白名单操作 |
-| [反扫描](反扫描/README.md) | ✅ | Npcap SYN 抓包、滑动窗口阈值、事件与动态 WFP 入站临时封禁 |
-| [局域网安全](局域网安全/README.md) | ✅ | ARP/DHCP、IPv6 邻接/DHCPv6、DNS 安全、名称解析、设备表与主动扫描 |
+| [反扫描](反扫描/README.md) | ✅ | Npcap TCP SYN/UDP/ICMP 抓包、UDP 监听过滤/安全阀、滑动窗口阈值、事件与动态 WFP 入站临时封禁 |
+| [局域网安全](局域网安全/README.md) | ✅ | ARP/DHCP、IPv6 邻接/DHCPv6、DNS 安全、名称解析、网关/DHCP 快照、虚拟网卡过滤与后台主动扫描 |
 | [IDS](IDS检测/README.md) | ✅ | 流/DNS 规则引擎、ThreatFox IOC、告警确认/抑制/清空与临时封禁 |
 | [网络检测](网络检测/README.md) | ✅ | eve.json 解析、规则分类/拼接、可选 Suricata 子进程、告警与动态封禁 |
 | [事件链](事件链/README.md) | ✅ | TelemetryBus、三条 Story、SQLite v2、裁决与 JSON/Markdown 导出 |
 | [受保护模式与交付](受保护模式与交付/README.md) | ✅ | ECDSA+DPAPI+nonce 签名、所有者管道、安装/卸载/迁移、CLI/doctor/诊断包 |
 | [首次联网拦截询问](首次联网拦截询问/README.md) | ✅ | 动态首次请求守卫、四选一弹窗决策与目标 IP 规则 |
-| 文件信誉 / IP 归属 / 健康度 / 程序画像页 | ❌ | 旧 C# 6.x 已有功能，当前 Rust 尚未覆盖（登记 tech-debt） |
+| [独立DNS监控](独立DNS监控/README.md) | ✅ | 独立可选 Npcap 会话（默认关闭）：DNS 绕过计数与 UDP/53 DNS TTL 追踪，不保存原始报文 |
+| [IP归属查询](IP归属查询/README.md) | ✅ | 界面 Team Cymru WHOIS 归属 tooltip，默认关闭、仅发送公网 IP |
+| [健康度与程序画像](健康度与程序画像/README.md) | ✅ | 健康度只读页、程序画像只读页与 LOLBin 画像规则 |
+| 文件信誉 / 规则范围 UI / CSV 导出 / 帮助页 | ❌ | 旧 C# 6.x 仍有未覆盖项（登记 tech-debt） |

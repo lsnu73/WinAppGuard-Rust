@@ -5,11 +5,13 @@
 
 pub mod client;
 pub mod commands;
+pub mod dnsmon;
 pub mod error;
 pub mod ids;
 pub mod incidents;
 pub mod network;
 pub mod policy;
+pub mod process;
 pub mod prompt;
 pub mod protected;
 pub mod protocol;
@@ -19,11 +21,13 @@ pub mod security;
 pub mod traffic;
 
 pub use client::{ClientError, PipeClient};
+pub use dnsmon::*;
 pub use error::ErrorCode;
 pub use ids::*;
 pub use incidents::*;
 pub use network::*;
 pub use policy::{AccessLevel, CatalogError, CommandDecl, CommandPolicyTable, RegisteredCommand};
+pub use process::*;
 pub use prompt::*;
 pub use protected::{
     global_signer, request_signing_bytes, set_global_signer, AuthChallengeResponse,

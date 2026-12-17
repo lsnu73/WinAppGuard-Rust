@@ -29,10 +29,11 @@ svc (Windows 服务/模块宿主/控制面/规则管理/记录层/配置完整�
   ├─ configguard (只读本机配置完整性采集与分析)
   ├─ npcap (动态加载 wpcap、设备枚举、可复用抓包会话、报文头解析)
   ├─ traffic (本地端口归属、流量聚合、速率与 5 分钟曲线)
-  ├─ antiscan (SYN 解析、本机地址枚举、扫描阈值分析)
-  └─ lan (Ethernet/VLAN/ARP/DHCP/IPv6/DNS/名称解析分析、设备表、OUI 厂商)
+  ├─ antiscan (TCP SYN/UDP/ICMP 解析、本机地址枚举、监听表/去重、扫描阈值分析)
+  ├─ dnsmon (独立 DNS 绕过计数与 UDP/53 DNS TTL 追踪纯逻辑)
+  └─ lan (Ethernet/VLAN/ARP/DHCP/IPv6/DNS/名称解析分析、设备表、网关/DHCP 快照、主动扫描、OUI 厂商)
 
-corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、lan、ids、netdetect、processmon、incidents、protected 不依赖 svc/ui；contracts 不依赖其他业务 crate；rules 依赖 contracts 与 wfp 做路径与目标规则校验；ids/netdetect/processmon/incidents 为纯领域/轮询库，不直接打开 WFP；protected 提供密码学/DPAPI/ACL/密钥存储；只有 svc 打开 SQLite 历史库、编排抓包/轮询线程、受保护验证与动态 WFP 封禁。
+corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、dnsmon、lan、ids、netdetect、processmon、incidents、protected 不依赖 svc/ui；contracts 不依赖其他业务 crate；rules 依赖 contracts 与 wfp 做路径与目标规则校验；ids/netdetect/processmon/incidents 为纯领域/轮询库，不直接打开 WFP；protected 提供密码学/DPAPI/ACL/密钥存储；只有 svc 打开 SQLite 历史库、编排抓包/轮询线程、受保护验证与动态 WFP 封禁。
 ```
 
 ## 目录结构
@@ -46,16 +47,17 @@ corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、lan
 | `crates/npcap/` | Npcap 定位与版本、动态加载 wpcap、设备枚举、可复用抓包会话、TCP/UDP 报文头解析 | 静态链接驱动、读取载荷、解析业务协议、UI 状态 |
 | `crates/traffic/` | 本地端口归属表、程序/网卡流量聚合、速率与 5 分钟曲线 | Npcap 会话管理、SQLite 持久化、UI 绘制 |
 | `crates/configguard/` | 只读本机配置采集、hosts 归一化、基线与变化比较、告警冷却 | 自动回滚/写系统配置、服务生命周期、UI 渲染 |
-| `crates/antiscan/` | SYN 报文头解析、本机地址枚举、60 秒/10 秒滑动窗口阈值分析、敏感度与冷却 | Npcap/WFP 会话、服务线程、UI 渲染 |
-| `crates/lan/` | Ethernet/VLAN/ARP/DHCP/DHCPv6/ICMPv6/DNS/LLMNR/NBNS/mDNS 解析、四类分析器、有界设备表、OUI 厂商、ARP 缓存读取 | Npcap/WFP 会话、服务线程、UI 渲染 |
+| `crates/antiscan/` | TCP SYN/UDP/ICMP 报文头解析、本机地址枚举、UDP 监听表/去重、滑动窗口阈值分析、敏感度与冷却 | Npcap/WFP 会话、服务线程、UI 渲染 |
+| `crates/dnsmon/` | 系统 DNS 枚举缓存、DNS 绕过计数、UDP/53 DNS 响应元数据解析与 TTL 追踪（512 域/30min） | Npcap/WFP 会话、服务线程、原始报文落盘、UI 渲染 |
+| `crates/lan/` | Ethernet/VLAN/ARP/DHCP/DHCPv6/ICMPv6/DNS/LLMNR/NBNS/mDNS 解析、四类分析器、有界设备表、OUI 厂商、ARP 缓存读取、虚拟网卡过滤、网关/DHCP 快照与主动扫描 | Npcap/WFP 会话、服务线程、UI 渲染 |
 | `crates/ids/` | FlowCollector、beaconing/scan/lateral/DNS 规则、保守/标准敏感度、抑制匹配、ThreatFox CSV 解析与 IP/域名匹配 | Windows API、线程、UI 渲染 |
 | `crates/netdetect/` | Suricata eve.json 解析/增量读取、规则分类与拼接、yaml 渲染、封禁目标校验 | 启动 Suricata、WFP 调用、状态持久化 |
 | `crates/processmon/` | Toolhelp32 进程快照表、进程轮询监视器、LOLBin 匹配、程序画像存储与原子保存、进程路径查询 | ETW、服务模块、UI 渲染 |
 | `crates/incidents/` | TelemetryBus 有界双队列、三条 Story IncidentEngine、节点/边/裁决、JSON/Markdown 导出 | SQLite 访问、事件采集、UI 渲染 |
 | `crates/protected/` | ECDSA P-256 CNG 密钥/签名/验签、DPAPI、所有者 ACL/SDDL、ProtectedStore 生命周期与旧版配置/PKCS#8 兼容 | 服务管道、SCM、规则/检测业务 |
 | `crates/rules/` | 程序/IP 规则模型、规则名、到期与作用域编码、分组清理、导入导出文档、文件夹 `.exe` 快照扫描、严格模式放行名单规划 | WFP 会话调用、服务持久化、UI 控件状态 |
-| `crates/svc/` | 服务入口与 SCM 集成、模块宿主（17 模块）、控制面管道服务器（含受保护签名）、命令路由、规则/审计/DNS/配置/流量/新程序/反扫描/局域网/进程/网络封禁/首次请求/IDS/网络检测/事件链服务、受保护运行时、迁移、提权助手、自检 | UI 渲染、规则展示、界面直连数据库 |
-| `crates/ui/` | egui 应用外壳（12 页）、刷新调度、连接页筛选/汇总/签名/表头三角排序/铺满宽度、规则页、严格模式页、记录页、DNS 页、流量页、新程序提醒页与首次请求弹窗、防护配置完整性/反扫描/局域网安全子页、IDS/网络检测/事件链页、CLI/doctor/诊断包、受保护签名器初始化、提权调用、开机自启、托盘（原版 app.ico）、主题三档跟随系统、本地化、设置持久化 | 直接调用 WFP、直接打开 SQLite 或服务端数据文件、直接加载 Npcap、收集 protected-mode 私钥 |
+| `crates/svc/` | 服务入口与 SCM 集成、模块宿主（18 模块，含 order 45 dns-monitor）、控制面管道服务器（含受保护签名）、命令路由、规则/审计/DNS/独立 DNS 监控/配置/流量/新程序/反扫描/局域网/进程/网络封禁/首次请求/IDS/网络检测/事件链服务、受保护运行时、迁移、提权助手、自检 | UI 渲染、规则展示、界面直连数据库 |
+| `crates/ui/` | egui 应用外壳（14 页，含健康度/程序画像）、刷新调度、连接页筛选/汇总/签名/表头三角排序/铺满宽度、规则页、严格模式页、记录页、DNS 页、流量页、新程序提醒页与首次请求弹窗、防护配置完整性/反扫描/局域网安全子页、IDS/网络检测/事件链页、IP 归属后台查询与设置、CLI/doctor/诊断包、受保护签名器初始化、提权调用、开机自启、托盘（原版 app.ico）、主题三档跟随系统、本地化、设置持久化 | 直接调用 WFP、直接打开 SQLite 或服务端数据文件、直接加载 Npcap（IP 归属固定只连 whois.cymru.com:43 且默认关闭）、收集 protected-mode 私钥 |
 | `docs/` | 重写分析与基线文档、本 atlas 项目地图 | 生成的 API 文档或临时草稿 |
 | `tools/` | PowerShell 内存测量脚本 | 业务运行时逻辑 |
 
@@ -70,7 +72,7 @@ corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、lan
 | `thiserror` 2 | 错误类型派生 | 统一错误展示与来源转换 | crate 不能命名为 `core`，否则 `::core` 解析被遮蔽 |
 | `sha2` 0.10 | 生成确定性 WFP FilterKey 与规则名短哈希 | 复刻原版 .NET 的 GUID 字节布局并保持规则名稳定 | 种子去空白规则和字节序变更会导致既有过滤器失联 |
 | `rusqlite` 0.32（bundled） | SQLite 审计/DNS/流量累计仓储 | 无需系统预装 SQLite，事务/索引/迁移可控 | 仅服务进程打开；bundled 需要本机 C 编译器构建 |
-| Npcap（运行时 DLL） | 网卡抓包与包头解析 | 唯一字节/包流量口径，并复用于反扫描 SYN、局域网帧抓包与网络检测设备枚举 | 需用户安装 Npcap；通过 `LoadLibraryW` 动态加载，不做静态链接；各服务使用独立会话 |
+| Npcap（运行时 DLL） | 网卡抓包与包头解析 | 唯一字节/包流量口径，并复用于反扫描 TCP/UDP/ICMP、局域网帧抓包、可选独立 DNS 监控与网络检测设备枚举 | 需用户安装 Npcap；通过 `LoadLibraryW` 动态加载，不做静态链接；各服务使用独立会话 |
 | Suricata（可选外部 exe） | 网络被动检测告警 | 复用规则生态；不随仓库分发 | 默认关闭，按 settings/`WAG_SURICATA_EXE` 查找，缺失只记录 last_error；不自动更新规则 |
 | `chrono` 0.4 | 本地时间与日志时间戳 | 日志和备份文件名按本地时间展示 | 状态文件 schema 与时间格式不混用 |
 | Windows CNG/DPAPI | ECDSA P-256、DPAPI 用户级加密 | 受保护模式避免引入第三方密码学依赖 | 旧 C# PKCS#8 私钥需 DER 解析转换；私钥不落日志/诊断包 |

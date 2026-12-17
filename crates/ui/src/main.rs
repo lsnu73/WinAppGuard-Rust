@@ -4,6 +4,7 @@ mod cli;
 mod elevation;
 mod i18n;
 mod icon;
+mod ip_ownership;
 mod new_programs;
 mod p1;
 mod refresh;

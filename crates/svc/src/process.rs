@@ -1,6 +1,7 @@
 //! P7 进程服务：进程表、程序画像、进程生命周期事件与 TCP 流轮询。
 
 use crate::module::{ServiceModule, ServiceShared};
+use contracts::{ProcessHealthDto, ProcessProfileDto, ProcessProfilesView};
 use corelib::{
     clock, scan_tcp_connections_with_cache, AppPaths, FileLog, ProcessPathCache, TcpState,
 };
@@ -9,7 +10,7 @@ use incidents::{ProcessIdentity, TelemetryEvent};
 use processmon::{ProcessEvent, ProcessMonitor, ProcessTable, ProgramProfileStore};
 use rules::paths_equal;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -30,6 +31,9 @@ pub struct ProcessService {
     threads: Mutex<Vec<JoinHandle<()>>>,
     shared: OnceLock<Weak<ServiceShared>>,
     started: AtomicBool,
+    events_seen: Arc<AtomicU64>,
+    events_lost: AtomicU64,
+    lolbin_matches: Arc<AtomicU64>,
 }
 
 impl ProcessService {
@@ -48,6 +52,9 @@ impl ProcessService {
             threads: Mutex::new(Vec::new()),
             shared: OnceLock::new(),
             started: AtomicBool::new(false),
+            events_seen: Arc::new(AtomicU64::new(0)),
+            events_lost: AtomicU64::new(0),
+            lolbin_matches: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -72,6 +79,9 @@ impl ProcessService {
         let _ = shared.paths.ensure_service_dirs();
         self.stop.store(false, Ordering::SeqCst);
         let _ = self.shared.set(Arc::downgrade(shared));
+        self.events_seen.store(0, Ordering::SeqCst);
+        self.events_lost.store(0, Ordering::SeqCst);
+        self.lolbin_matches.store(0, Ordering::SeqCst);
 
         {
             let mut profiles = self.lock_profiles();
@@ -88,80 +98,20 @@ impl ProcessService {
             let _ = table.refresh(clock::now_unix_ms());
         }
 
+        let recorder = EventRecorder {
+            events_seen: Arc::clone(&self.events_seen),
+            lolbin_matches: Arc::clone(&self.lolbin_matches),
+        };
         let weak_shared = Arc::downgrade(shared);
         let profiles = self.profiles.clone();
         let mut monitor = ProcessMonitor::new(Duration::from_secs(1));
         monitor
             .start(move |event| {
+                recorder.record(&event);
                 let Some(shared) = weak_shared.upgrade() else {
                     return;
                 };
-                match event {
-                    ProcessEvent::Start {
-                        observed_unix_ms,
-                        pid,
-                        parent_pid,
-                        parent_start_unix_ms,
-                        process_start_unix_ms,
-                        name,
-                        path,
-                        command_line,
-                        lolbin_rule,
-                        is_seeded,
-                    } => {
-                        let parent_path = if parent_pid > 0 {
-                            shared.process.parent_path(parent_pid)
-                        } else {
-                            None
-                        };
-                        {
-                            let mut store = profiles.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(process_path) = path.as_deref() {
-                                store.observe_process(process_path, &name, observed_unix_ms);
-                                if let Some(parent) = parent_path.as_deref() {
-                                    store.observe_child(parent, &name, observed_unix_ms);
-                                }
-                            }
-                        }
-                        let image_path = path.unwrap_or_default();
-                        if !image_path.trim().is_empty() {
-                            shared.incidents.publish(TelemetryEvent::ProcessStart {
-                                observed_unix_ms,
-                                source_time_unix_ms: None,
-                                source: "processmon".to_string(),
-                                identity: ProcessIdentity {
-                                    pid,
-                                    start_unix_ms: process_start_unix_ms,
-                                },
-                                parent: parent_start_unix_ms.map(|start_unix_ms| ProcessIdentity {
-                                    pid: parent_pid,
-                                    start_unix_ms,
-                                }),
-                                parent_pid,
-                                image_path,
-                                command_line,
-                                lolbin_rule,
-                                is_seeded,
-                            });
-                        }
-                    }
-                    ProcessEvent::Stop {
-                        observed_unix_ms,
-                        pid,
-                        process_start_unix_ms,
-                        stop_unix_ms,
-                    } => {
-                        shared.incidents.publish(TelemetryEvent::ProcessStop {
-                            observed_unix_ms,
-                            source: "processmon".to_string(),
-                            identity: ProcessIdentity {
-                                pid,
-                                start_unix_ms: process_start_unix_ms,
-                            },
-                            stop_unix_ms,
-                        });
-                    }
-                }
+                handle_process_event(&shared, &profiles, event);
             })
             .map_err(|err| format!("启动进程监控失败: {err}"))?;
         *self.monitor.lock().unwrap_or_else(|e| e.into_inner()) = Some(monitor);
@@ -230,6 +180,10 @@ impl ProcessService {
             .unwrap_or_else(|e| e.into_inner())
             .take()
         {
+            let dropped = monitor.dropped_events();
+            if dropped > 0 {
+                self.events_lost.fetch_add(dropped, Ordering::Relaxed);
+            }
             monitor.stop();
         }
         let handles = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
@@ -301,6 +255,159 @@ impl ProcessService {
     /// 当前程序画像数量（测试/诊断用）。
     pub fn profile_count(&self) -> usize {
         self.lock_profiles().len()
+    }
+
+    /// 进程监控健康与统计快照。
+    pub fn health(&self) -> ProcessHealthDto {
+        let (monitor_running, live_lost) = {
+            let guard = self.monitor.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                Some(monitor) => (
+                    self.started.load(Ordering::SeqCst) && monitor.is_running(),
+                    monitor.dropped_events(),
+                ),
+                None => (false, 0),
+            }
+        };
+        let table_entries = self
+            .table
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .list()
+            .len();
+        let profile_count = self.lock_profiles().len();
+        let events_lost = self
+            .events_lost
+            .load(Ordering::Relaxed)
+            .saturating_add(live_lost);
+        ProcessHealthDto {
+            monitor_running,
+            table_entries,
+            events_seen: self.events_seen.load(Ordering::Relaxed),
+            events_lost,
+            lolbin_matches: self.lolbin_matches.load(Ordering::Relaxed),
+            profile_count,
+        }
+    }
+
+    /// 查询全部程序画像（按 last_seen 降序、路径升序确定性排序）。
+    pub fn query_profiles(&self) -> ProcessProfilesView {
+        let store = self.lock_profiles();
+        let profiles: Vec<ProcessProfileDto> = store
+            .profiles()
+            .into_iter()
+            .map(|profile| ProcessProfileDto {
+                path: profile.path,
+                name: profile.name,
+                first_seen_unix_ms: profile.first_seen_unix_ms,
+                last_seen_unix_ms: profile.last_seen_unix_ms,
+                run_count: profile.run_count,
+                child_names: profile.child_names,
+                observed_ports: profile.observed_ports,
+                domains: profile.domains,
+                lolbin_rule: profile.lolbin_rule,
+            })
+            .collect();
+        let total = profiles.len();
+        ProcessProfilesView { profiles, total }
+    }
+}
+
+/// 进程事件计数器：只做单调递增，回调线程无锁。
+struct EventRecorder {
+    events_seen: Arc<AtomicU64>,
+    lolbin_matches: Arc<AtomicU64>,
+}
+
+impl EventRecorder {
+    fn record(&self, event: &ProcessEvent) {
+        self.events_seen.fetch_add(1, Ordering::Relaxed);
+        if matches!(
+            event,
+            ProcessEvent::Start {
+                lolbin_rule: Some(_),
+                ..
+            }
+        ) {
+            self.lolbin_matches.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// 处理单条进程事件：更新程序画像（含 LOLBin 规则）并发布遥测。
+fn handle_process_event(
+    shared: &ServiceShared,
+    profiles: &Arc<Mutex<ProgramProfileStore>>,
+    event: ProcessEvent,
+) {
+    match event {
+        ProcessEvent::Start {
+            observed_unix_ms,
+            pid,
+            parent_pid,
+            parent_start_unix_ms,
+            process_start_unix_ms,
+            name,
+            path,
+            command_line,
+            lolbin_rule,
+            is_seeded,
+        } => {
+            let parent_path = if parent_pid > 0 {
+                shared.process.parent_path(parent_pid)
+            } else {
+                None
+            };
+            {
+                let mut store = profiles.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(process_path) = path.as_deref() {
+                    store.observe_process(process_path, &name, observed_unix_ms);
+                    if let Some(rule) = lolbin_rule.as_deref() {
+                        store.set_lolbin_rule(process_path, rule, observed_unix_ms);
+                    }
+                    if let Some(parent) = parent_path.as_deref() {
+                        store.observe_child(parent, &name, observed_unix_ms);
+                    }
+                }
+            }
+            let image_path = path.unwrap_or_default();
+            if !image_path.trim().is_empty() {
+                shared.incidents.publish(TelemetryEvent::ProcessStart {
+                    observed_unix_ms,
+                    source_time_unix_ms: None,
+                    source: "processmon".to_string(),
+                    identity: ProcessIdentity {
+                        pid,
+                        start_unix_ms: process_start_unix_ms,
+                    },
+                    parent: parent_start_unix_ms.map(|start_unix_ms| ProcessIdentity {
+                        pid: parent_pid,
+                        start_unix_ms,
+                    }),
+                    parent_pid,
+                    image_path,
+                    command_line,
+                    lolbin_rule,
+                    is_seeded,
+                });
+            }
+        }
+        ProcessEvent::Stop {
+            observed_unix_ms,
+            pid,
+            process_start_unix_ms,
+            stop_unix_ms,
+        } => {
+            shared.incidents.publish(TelemetryEvent::ProcessStop {
+                observed_unix_ms,
+                source: "processmon".to_string(),
+                identity: ProcessIdentity {
+                    pid,
+                    start_unix_ms: process_start_unix_ms,
+                },
+                stop_unix_ms,
+            });
+        }
     }
 }
 
@@ -527,6 +634,156 @@ mod tests {
         assert!(map.contains_key(&pid), "应能查询到当前进程路径: {map:?}");
         let all = service.query_process_paths(&[]);
         assert!(!all.is_empty());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    fn start_event(path: &str, name: &str, lolbin_rule: Option<&str>) -> ProcessEvent {
+        ProcessEvent::Start {
+            observed_unix_ms: 5000,
+            pid: 4321,
+            parent_pid: 0,
+            parent_start_unix_ms: None,
+            process_start_unix_ms: 4000,
+            name: name.to_string(),
+            path: Some(path.to_string()),
+            command_line: None,
+            lolbin_rule: lolbin_rule.map(str::to_string),
+            is_seeded: false,
+        }
+    }
+
+    fn stop_event() -> ProcessEvent {
+        ProcessEvent::Stop {
+            observed_unix_ms: 6000,
+            pid: 4321,
+            process_start_unix_ms: 4000,
+            stop_unix_ms: 6000,
+        }
+    }
+
+    #[test]
+    fn health_reflects_profiles_and_event_counters() {
+        let (base, paths, log) = temp_paths("health");
+        let service = ProcessService::new(&paths, log);
+        let initial = service.health();
+        assert!(!initial.monitor_running);
+        assert_eq!(initial.events_seen, 0);
+        assert_eq!(initial.events_lost, 0);
+        assert_eq!(initial.lolbin_matches, 0);
+        assert_eq!(initial.profile_count, 0);
+        assert_eq!(initial.table_entries, service.table_snapshot().len());
+
+        {
+            let mut store = service.lock_profiles();
+            store.observe_process(r"C:\Apps\Shell.exe", "Shell.exe", 1000);
+            store.set_lolbin_rule(r"C:\Apps\Shell.exe", "lolbin:cmd", 1000);
+        }
+        let recorder = EventRecorder {
+            events_seen: service.events_seen.clone(),
+            lolbin_matches: service.lolbin_matches.clone(),
+        };
+        recorder.record(&start_event(
+            r"C:\Apps\Shell.exe",
+            "Shell.exe",
+            Some("lolbin:cmd"),
+        ));
+        recorder.record(&start_event(r"C:\Apps\Plain.exe", "Plain.exe", None));
+        recorder.record(&stop_event());
+
+        let health = service.health();
+        assert!(!health.monitor_running);
+        assert_eq!(health.events_seen, 3);
+        assert_eq!(health.events_lost, 0);
+        assert_eq!(health.lolbin_matches, 1);
+        assert_eq!(health.profile_count, 1);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn query_profiles_maps_fields_and_sorts_deterministically() {
+        let (base, paths, log) = temp_paths("profiles");
+        let service = ProcessService::new(&paths, log);
+        {
+            let mut store = service.lock_profiles();
+            store.observe_process(r"C:\C\Old.exe", "Old.exe", 1000);
+            store.observe_process(r"C:\B\App.exe", "App.exe", 2000);
+            store.observe_process(r"C:\A\Tool.exe", "Tool.exe", 2000);
+            store.observe_child(r"C:\B\App.exe", "cmd.exe", 2100);
+            store.observe_network(r"C:\B\App.exe", 2200, Some(443), Some("example.com"));
+            store.set_lolbin_rule(r"C:\B\App.exe", "lolbin:cmd", 2200);
+        }
+        let view = service.query_profiles();
+        assert_eq!(view.total, 3);
+        assert_eq!(view.profiles.len(), 3);
+        let order: Vec<&str> = view.profiles.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(
+            order,
+            vec![r"C:\B\App.exe", r"C:\A\Tool.exe", r"C:\C\Old.exe"]
+        );
+        let app = &view.profiles[0];
+        assert_eq!(app.name, "App.exe");
+        assert_eq!(app.first_seen_unix_ms, 2000);
+        assert_eq!(app.last_seen_unix_ms, 2200);
+        assert_eq!(app.run_count, 1);
+        assert_eq!(app.child_names, vec!["cmd.exe".to_string()]);
+        assert_eq!(app.observed_ports, vec![443]);
+        assert_eq!(app.domains, vec!["example.com".to_string()]);
+        assert_eq!(app.lolbin_rule.as_deref(), Some("lolbin:cmd"));
+        assert_eq!(view.profiles[1].lolbin_rule, None);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn process_start_event_records_lolbin_rule_on_profile() {
+        let (base, paths, log) = temp_paths("event");
+        let shared = ServiceShared::new(paths, log);
+        let profiles = shared.process.profiles.clone();
+        handle_process_event(
+            &shared,
+            &profiles,
+            start_event(
+                r"C:\Windows\System32\cmd.exe",
+                "cmd.exe",
+                Some("lolbin:cmd"),
+            ),
+        );
+        handle_process_event(
+            &shared,
+            &profiles,
+            start_event(r"C:\Windows\notepad.exe", "notepad.exe", None),
+        );
+        let view = shared.process.query_profiles();
+        assert_eq!(view.total, 2);
+        let cmd = view
+            .profiles
+            .iter()
+            .find(|profile| profile.path == r"C:\Windows\System32\cmd.exe")
+            .expect("cmd profile");
+        assert_eq!(cmd.lolbin_rule.as_deref(), Some("lolbin:cmd"));
+        assert_eq!(cmd.run_count, 1);
+        let notepad = view
+            .profiles
+            .iter()
+            .find(|profile| profile.path == r"C:\Windows\notepad.exe")
+            .expect("notepad profile");
+        assert_eq!(notepad.lolbin_rule, None);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn health_reports_monitor_lifecycle_start_and_stop() {
+        let (base, paths, log) = temp_paths("health-monitor");
+        let shared = ServiceShared::new(paths, log);
+        assert!(!shared.process.health().monitor_running);
+        shared.process.start(&shared).expect("process start");
+        let running = shared.process.health();
+        assert!(running.monitor_running);
+        assert!(running.table_entries > 0);
+        assert_eq!(running.events_lost, 0);
+        shared.process.stop();
+        let stopped = shared.process.health();
+        assert!(!stopped.monitor_running);
+        assert_eq!(stopped.events_lost, 0);
         let _ = std::fs::remove_dir_all(base);
     }
 

@@ -1,16 +1,20 @@
-//! 反扫描服务（P5）：Npcap SYN 抓包、端口扫描分析、自动临时封禁与状态持久化。
+//! 反扫描服务（P5）：Npcap 入站探测抓包（TCP SYN / UDP / ICMP Echo）、
+//! 端口/UDP/ICMP 扫描分析、自动临时封禁与状态持久化。
 
-use antiscan::{Alert, AntiScanAnalyzer, Sensitivity};
+use antiscan::{
+    parse_probe_packet, Alert, AntiScanAnalyzer, InboundProbe, ProbeDeduplicator, ProbeProtocol,
+    Sensitivity, UdpListenerTable,
+};
 use contracts::{
     AntiScanBlockDto, AntiScanConfigureRequest, AntiScanEventDto, AntiScanSettingsDto,
     AntiScanStatusDto, AntiScanView,
 };
 use corelib::{AppPaths, FileLog, JsonStateFile};
-use npcap::{npcap_info, NpcapLibrary, NpcapSession};
+use npcap::{npcap_info, NpcapLibrary, NpcapSession, PcapStats};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -23,12 +27,19 @@ const MAX_BLOCKS: usize = 32;
 const FEATURE: &str = "AntiScan";
 const CAPTURE_SNAPLEN: i32 = 128;
 const CAPTURE_TIMEOUT_MS: i32 = 100;
-const CAPTURE_FILTER: &str =
-    "tcp and (tcp[tcpflags] & tcp-syn) != 0 and (tcp[tcpflags] & tcp-ack) == 0";
+/// 与 C# 4.5 相同的 BPF：TCP SYN、ICMP Echo、ICMPv6 Echo、全部 UDP。
+const CAPTURE_FILTER: &str = "((tcp and (tcp[tcpflags] & tcp-syn) != 0 and \
+    (tcp[tcpflags] & tcp-ack) == 0) or (icmp and icmp[icmptype] == 8) or \
+    (ip6 proto 58 and ip6[40] == 128) or udp)";
 const LOCAL_IP_REFRESH: Duration = Duration::from_secs(30);
 const SLEEP_CHUNK: Duration = Duration::from_millis(100);
+const CAPTURE_STATS_POLL: Duration = Duration::from_millis(500);
 const NPCAP_MISSING_MESSAGE: &str = "未找到 Npcap（wpcap.dll），无法进行反扫描检测";
 const DEFAULT_TTL_MINUTES: u32 = 10;
+/// UDP 全量抓包安全阀：每 30 秒检查一次丢包率。
+const UDP_STATS_INTERVAL_MS: i64 = 30_000;
+/// 丢包率超过 1% 时暂停 UDP 检测 10 分钟。
+const UDP_PAUSE_MS: i64 = 10 * 60_000;
 
 /// `antiscan/state.json`（schema 1）持久化内容。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -51,6 +62,12 @@ struct AntiScanRuntime {
     collecting: bool,
     last_error: Option<String>,
     event_seq: u64,
+    /// 4.5 UDP 安全阀状态。
+    udp_paused: bool,
+    udp_paused_until_ms: i64,
+    udp_next_stats_ms: i64,
+    udp_last_dropped: u64,
+    udp_last_captured: u64,
 }
 
 struct ThreadGroup {
@@ -70,6 +87,10 @@ struct AntiScanInner {
     engine: Mutex<Option<WfpEngine>>,
     capture: Mutex<Option<ThreadGroup>>,
     maintenance: Mutex<Option<MaintenanceHandle>>,
+    udp_listeners: Arc<UdpListenerTable>,
+    dedup: Mutex<ProbeDeduplicator>,
+    events_seen: AtomicU64,
+    dropped_packets: AtomicU64,
     workers_alive: AtomicUsize,
     activated: AtomicBool,
     maintenance_interval: Duration,
@@ -318,14 +339,35 @@ impl AntiScanInner {
     }
 
     fn observe(&self, source_ip: IpAddr, local_ip: IpAddr, local_port: u16, now_ms: i64) {
+        self.observe_probe(
+            InboundProbe {
+                protocol: ProbeProtocol::Tcp,
+                source_ip,
+                source_port: 1,
+                local_ip,
+                local_port,
+            },
+            now_ms,
+        );
+    }
+
+    fn observe_probe(&self, probe: InboundProbe, now_ms: i64) {
         let alert = {
             let mut runtime = self.lock();
-            if allow_list_contains(&runtime.settings.allow_list, source_ip) {
+            if allow_list_contains(&runtime.settings.allow_list, probe.source_ip) {
                 return;
             }
-            runtime
-                .analyzer
-                .observe(source_ip, local_ip, local_port, now_ms)
+            if probe.protocol == ProbeProtocol::Udp {
+                // UDP 安全阀暂停期间丢弃 UDP 探测（TCP / ICMP 不受影响）。
+                if runtime.udp_paused && now_ms >= runtime.udp_paused_until_ms {
+                    runtime.udp_paused = false;
+                    runtime.udp_paused_until_ms = 0;
+                }
+                if runtime.udp_paused {
+                    return;
+                }
+            }
+            runtime.analyzer.observe_probe(probe, now_ms)
         };
         if let Some(alert) = alert {
             self.handle_alert(alert, now_ms);
@@ -335,9 +377,11 @@ impl AntiScanInner {
     fn handle_alert(&self, alert: Alert, now_ms: i64) {
         let Alert {
             source_ip,
+            protocol,
             severity,
             unique_ports,
             unique_local_ips,
+            probe_count,
             summary,
         } = alert;
         let source_parsed = source_ip.trim().parse::<IpAddr>().ok();
@@ -350,9 +394,15 @@ impl AntiScanInner {
                 id: format!("as-{}-{}", now_ms, runtime.event_seq),
                 time_unix_ms: now_ms,
                 source_ip: source_ip.clone(),
+                protocol: if protocol.trim().is_empty() {
+                    "tcp".to_string()
+                } else {
+                    protocol
+                },
                 severity: severity.clone(),
                 unique_ports: unique_ports.min(u32::MAX as usize) as u32,
                 unique_local_ips: unique_local_ips.min(u32::MAX as usize) as u32,
+                probe_count: probe_count.min(u32::MAX as usize) as u32,
                 summary: summary.clone(),
             };
             runtime.events.push(event);
@@ -400,6 +450,69 @@ impl AntiScanInner {
                 format!("自动封禁扫描源 {ip}: {block_summary}"),
             );
             self.add_inbound_filter(ip, &block_summary);
+        }
+    }
+
+    /// 4.5：记录一次 UDP 抓包统计并执行安全阀逻辑（丢包率 >1% 时暂停 UDP 10 分钟）。
+    /// 返回执行后是否处于 UDP 暂停状态。`dropped`/`captured` 为累计值（与 pcap_stats 一致）。
+    fn note_udp_stats_at(&self, now_ms: i64, dropped: u64, captured: u64) -> bool {
+        let mut pause_log = false;
+        let paused = {
+            let mut runtime = self.lock();
+            if runtime.udp_paused && now_ms >= runtime.udp_paused_until_ms {
+                runtime.udp_paused = false;
+                runtime.udp_paused_until_ms = 0;
+            }
+            if !runtime.settings.detect_udp {
+                runtime.udp_last_dropped = dropped;
+                runtime.udp_last_captured = captured;
+                runtime.udp_paused
+            } else {
+                let dropped_delta = dropped.saturating_sub(runtime.udp_last_dropped);
+                let captured_delta = captured as i128 - runtime.udp_last_captured as i128;
+                runtime.udp_last_dropped = dropped;
+                runtime.udp_last_captured = captured;
+                if dropped_delta > 0 && captured_delta >= 0 {
+                    let total = dropped_delta as i128 + captured_delta;
+                    if total > 0 && dropped_delta as i128 * 100 > total {
+                        runtime.udp_paused = true;
+                        runtime.udp_paused_until_ms = now_ms.saturating_add(UDP_PAUSE_MS);
+                        pause_log = true;
+                    }
+                }
+                runtime.udp_paused
+            }
+        };
+        if pause_log {
+            self.log.info(
+                "WAG-ANTISCAN-018",
+                format!(
+                    "UDP 扫描检测已暂停 10 分钟（丢包率超过 1%）：dropped={dropped}, captured={captured}"
+                ),
+            );
+        }
+        paused
+    }
+
+    /// 维护线程每 tick 调用：到期解除 UDP 暂停；每 30 秒检查一次抓包统计。
+    fn tick_udp_safety(&self, now_ms: i64) {
+        let due = {
+            let mut runtime = self.lock();
+            if runtime.udp_paused && now_ms >= runtime.udp_paused_until_ms {
+                runtime.udp_paused = false;
+                runtime.udp_paused_until_ms = 0;
+            }
+            if now_ms >= runtime.udp_next_stats_ms {
+                runtime.udp_next_stats_ms = now_ms.saturating_add(UDP_STATS_INTERVAL_MS);
+                true
+            } else {
+                false
+            }
+        };
+        if due {
+            let dropped = self.dropped_packets.load(Ordering::Relaxed);
+            let captured = self.events_seen.load(Ordering::Relaxed);
+            self.note_udp_stats_at(now_ms, dropped, captured);
         }
     }
 
@@ -597,6 +710,9 @@ impl AntiScanInner {
         }
 
         let stop = Arc::new(AtomicBool::new(false));
+        self.dedup.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.events_seen.store(0, Ordering::Relaxed);
+        self.dropped_packets.store(0, Ordering::Relaxed);
         let mut handles = Vec::new();
         let mut opened_count = 0usize;
         for session in opened {
@@ -655,6 +771,9 @@ fn capture_loop(inner: Arc<AntiScanInner>, mut session: NpcapSession, stop: Arc<
     let mut buffer: Vec<u8> = Vec::new();
     let mut local_ips: HashSet<IpAddr> = antiscan::local_ip_addresses().into_iter().collect();
     let mut last_refresh = Instant::now();
+    let link_type = session.datalink();
+    let mut last_stats = PcapStats::default();
+    let mut last_stats_poll = Instant::now();
 
     while !stop.load(Ordering::SeqCst) {
         match session.next_packet(&mut buffer) {
@@ -665,9 +784,20 @@ fn capture_loop(inner: Arc<AntiScanInner>, mut session: NpcapSession, stop: Arc<
                 } else {
                     corelib::clock::now_unix_ms()
                 };
-                if let Some(syn) = antiscan::parse_syn_packet(&buffer[..cap_len]) {
-                    if local_ips.contains(&syn.local_ip) && !local_ips.contains(&syn.source_ip) {
-                        inner.observe(syn.source_ip, syn.local_ip, syn.local_port, now_ms);
+                inner.events_seen.fetch_add(1, Ordering::Relaxed);
+                if let Some(parsed) = parse_probe_packet(&buffer[..cap_len], link_type) {
+                    let probe = parsed.probe;
+                    let inbound = !probe.local_ip.is_loopback()
+                        && local_ips.contains(&probe.local_ip)
+                        && !local_ips.contains(&probe.source_ip);
+                    if inbound {
+                        let accepted = {
+                            let mut dedup = inner.dedup.lock().unwrap_or_else(|e| e.into_inner());
+                            dedup.accept(&parsed, now_ms)
+                        };
+                        if accepted {
+                            inner.observe_probe(probe, now_ms);
+                        }
                     }
                 }
             }
@@ -677,6 +807,18 @@ fn capture_loop(inner: Arc<AntiScanInner>, mut session: NpcapSession, stop: Arc<
                     .log
                     .warn("WAG-ANTISCAN-113", format!("反扫描抓包会话异常退出: {err}"));
                 break;
+            }
+        }
+        if last_stats_poll.elapsed() >= CAPTURE_STATS_POLL {
+            last_stats_poll = Instant::now();
+            if let Some(stats) = session.stats() {
+                let dropped_now = stats.dropped.saturating_add(stats.if_dropped);
+                let dropped_prev = last_stats.dropped.saturating_add(last_stats.if_dropped);
+                let delta = dropped_now.saturating_sub(dropped_prev);
+                if delta > 0 {
+                    inner.dropped_packets.fetch_add(delta, Ordering::Relaxed);
+                }
+                last_stats = stats;
             }
         }
         if last_refresh.elapsed() >= LOCAL_IP_REFRESH {
@@ -691,6 +833,7 @@ fn maintenance_loop(inner: Arc<AntiScanInner>, stop: Arc<AtomicBool>) {
     while sleep_interruptible(&stop, inner.maintenance_interval) {
         let now_ms = corelib::clock::now_unix_ms();
         inner.release_expired_at(now_ms);
+        inner.tick_udp_safety(now_ms);
         if inner.collecting_check_workers() {
             let mut runtime = inner.lock();
             runtime.collecting = false;
@@ -758,9 +901,16 @@ impl AntiScanService {
         let blocks = state.blocks;
         trim_events(&mut events);
         let event_seq = events.len() as u64;
+        let npcap_available = npcap_info().available;
+        let udp_listeners = Arc::new(UdpListenerTable::new());
         let mut analyzer = AntiScanAnalyzer::new();
         analyzer.set_sensitivity(parse_sensitivity(&settings.sensitivity));
-        let npcap_available = npcap_info().available;
+        analyzer.set_detect_udp(settings.detect_udp);
+        analyzer.set_detect_icmp(settings.detect_icmp);
+        {
+            let listeners = udp_listeners.clone();
+            analyzer.set_udp_port_filter(Some(Arc::new(move |port| listeners.is_listening(port))));
+        }
         let service = Self {
             inner: Arc::new(AntiScanInner {
                 log,
@@ -774,10 +924,19 @@ impl AntiScanService {
                     collecting: false,
                     last_error: None,
                     event_seq,
+                    udp_paused: false,
+                    udp_paused_until_ms: 0,
+                    udp_next_stats_ms: 0,
+                    udp_last_dropped: 0,
+                    udp_last_captured: 0,
                 }),
                 engine: Mutex::new(None),
                 capture: Mutex::new(None),
                 maintenance: Mutex::new(None),
+                udp_listeners,
+                dedup: Mutex::new(ProbeDeduplicator::new()),
+                events_seen: AtomicU64::new(0),
+                dropped_packets: AtomicU64::new(0),
                 workers_alive: AtomicUsize::new(0),
                 activated: AtomicBool::new(false),
                 maintenance_interval,
@@ -832,6 +991,9 @@ impl AntiScanService {
             enabled: runtime.settings.enabled,
             collecting: runtime.collecting,
             npcap_available: runtime.npcap_available,
+            detect_udp: runtime.settings.detect_udp,
+            detect_icmp: runtime.settings.detect_icmp,
+            udp_paused: runtime.udp_paused,
             blocked_count: runtime.blocks.len(),
             event_count: runtime.events.len(),
             last_error: runtime.last_error.clone(),
@@ -846,7 +1008,7 @@ impl AntiScanService {
 
     /// 更新设置并持久化；若启用状态、灵敏度或白名单改变则重启抓包线程。
     pub fn configure(&self, request: &AntiScanConfigureRequest) -> AntiScanView {
-        let (sensitivity_changed, allow_changed, enabled_changed, enabled_now) = {
+        let (sensitivity_changed, allow_changed, enabled_changed, detect_changed, enabled_now) = {
             let mut runtime = self.inner.lock();
             let old = runtime.settings.clone();
             if let Some(enabled) = request.enabled {
@@ -854,6 +1016,12 @@ impl AntiScanService {
             }
             if let Some(sensitivity) = request.sensitivity.as_deref() {
                 runtime.settings.sensitivity = normalize_sensitivity(sensitivity);
+            }
+            if let Some(detect_udp) = request.detect_udp {
+                runtime.settings.detect_udp = detect_udp;
+            }
+            if let Some(detect_icmp) = request.detect_icmp {
+                runtime.settings.detect_icmp = detect_icmp;
             }
             if let Some(auto_block) = request.auto_block {
                 runtime.settings.auto_block = auto_block;
@@ -867,21 +1035,30 @@ impl AntiScanService {
             let sensitivity_changed = old.sensitivity != runtime.settings.sensitivity;
             let allow_changed = old.allow_list != runtime.settings.allow_list;
             let enabled_changed = old.enabled != runtime.settings.enabled;
+            let detect_changed = old.detect_udp != runtime.settings.detect_udp
+                || old.detect_icmp != runtime.settings.detect_icmp;
             if sensitivity_changed {
                 let sensitivity = parse_sensitivity(&runtime.settings.sensitivity);
                 runtime.analyzer.set_sensitivity(sensitivity);
+            }
+            if detect_changed {
+                let detect_udp = runtime.settings.detect_udp;
+                let detect_icmp = runtime.settings.detect_icmp;
+                runtime.analyzer.set_detect_udp(detect_udp);
+                runtime.analyzer.set_detect_icmp(detect_icmp);
             }
             (
                 sensitivity_changed,
                 allow_changed,
                 enabled_changed,
+                detect_changed,
                 runtime.settings.enabled,
             )
         };
         self.inner.persist();
 
         if self.inner.activated.load(Ordering::SeqCst)
-            && (enabled_changed || sensitivity_changed || allow_changed)
+            && (enabled_changed || sensitivity_changed || allow_changed || detect_changed)
         {
             if enabled_now {
                 if enabled_changed {
@@ -993,6 +1170,56 @@ impl AntiScanService {
         self.inner.observe(source_ip, local_ip, local_port, now_ms);
     }
 
+    /// 测试入口：注入任意协议的入站探测（绕过 Npcap 与去重）。
+    pub fn ingest_probe_for_test(&self, probe: InboundProbe, now_ms: i64) {
+        self.inner.observe_probe(probe, now_ms);
+    }
+
+    /// 测试入口：注入一次入站 UDP 探测。
+    pub fn ingest_udp_for_test(
+        &self,
+        source_ip: IpAddr,
+        local_ip: IpAddr,
+        local_port: u16,
+        now_ms: i64,
+    ) {
+        self.inner.observe_probe(
+            InboundProbe {
+                protocol: ProbeProtocol::Udp,
+                source_ip,
+                source_port: 40_000,
+                local_ip,
+                local_port,
+            },
+            now_ms,
+        );
+    }
+
+    /// 测试入口：注入一次入站 ICMP/ICMPv6 Echo 探测。
+    pub fn ingest_icmp_for_test(&self, source_ip: IpAddr, local_ip: IpAddr, now_ms: i64) {
+        self.inner.observe_probe(
+            InboundProbe {
+                protocol: ProbeProtocol::Icmp,
+                source_ip,
+                source_port: 0,
+                local_ip,
+                local_port: 0,
+            },
+            now_ms,
+        );
+    }
+
+    /// 测试入口：设置本机 UDP 监听端口快照（防止真实系统端口影响测试）。
+    pub fn set_udp_listeners_for_test(&self, ports: impl IntoIterator<Item = u16>) {
+        self.inner.udp_listeners.set_ports_for_test(ports);
+    }
+
+    /// 测试入口：注入累计抓包统计（dropped/captured）并执行 UDP 安全阀逻辑。
+    /// 返回执行后 `udp_paused` 状态。
+    pub fn note_udp_stats(&self, now_ms: i64, dropped: u64, captured: u64) -> bool {
+        self.inner.note_udp_stats_at(now_ms, dropped, captured)
+    }
+
     pub fn observe_alert_for_test(&self, alert: Alert, now_ms: i64) {
         self.inner.handle_alert(alert, now_ms);
     }
@@ -1049,9 +1276,11 @@ mod tests {
     fn alert(source: &str, severity: &str) -> Alert {
         Alert {
             source_ip: source.to_string(),
+            protocol: "tcp".to_string(),
             severity: severity.to_string(),
             unique_ports: 24,
             unique_local_ips: 1,
+            probe_count: 24,
             summary: format!("{source} 端口扫描"),
         }
     }
@@ -1108,6 +1337,8 @@ mod tests {
         service.configure(&AntiScanConfigureRequest {
             enabled: Some(false),
             sensitivity: None,
+            detect_udp: None,
+            detect_icmp: None,
             auto_block: Some(true),
             block_ttl_minutes: Some(5),
             allow_list: Some(vec![" 198.51.100.7 ".to_string(), "".to_string()]),
@@ -1169,6 +1400,8 @@ mod tests {
         service.configure(&AntiScanConfigureRequest {
             enabled: Some(false),
             sensitivity: None,
+            detect_udp: None,
+            detect_icmp: None,
             auto_block: Some(true),
             block_ttl_minutes: Some(1),
             allow_list: None,
@@ -1201,6 +1434,8 @@ mod tests {
         let view = service.configure(&AntiScanConfigureRequest {
             enabled: Some(false),
             sensitivity: Some("Conservative".to_string()),
+            detect_udp: None,
+            detect_icmp: None,
             auto_block: Some(true),
             block_ttl_minutes: Some(30),
             allow_list: Some(vec![
@@ -1223,6 +1458,8 @@ mod tests {
         let view = service.configure(&AntiScanConfigureRequest {
             enabled: None,
             sensitivity: Some("aggressive".to_string()),
+            detect_udp: None,
+            detect_icmp: None,
             auto_block: None,
             block_ttl_minutes: Some(0),
             allow_list: None,
@@ -1233,6 +1470,8 @@ mod tests {
         service.configure(&AntiScanConfigureRequest {
             enabled: None,
             sensitivity: Some("conservative".to_string()),
+            detect_udp: None,
+            detect_icmp: None,
             auto_block: None,
             block_ttl_minutes: Some(30),
             allow_list: None,
@@ -1270,6 +1509,8 @@ mod tests {
         service.configure(&AntiScanConfigureRequest {
             enabled: Some(false),
             sensitivity: None,
+            detect_udp: None,
+            detect_icmp: None,
             auto_block: Some(true),
             block_ttl_minutes: Some(10),
             allow_list: None,
@@ -1301,6 +1542,273 @@ mod tests {
         assert!(view.events.is_empty());
         assert!(view.settings.auto_block);
         drop(reloaded);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    fn configure_defaults(
+        service: &AntiScanService,
+        enabled: Option<bool>,
+        detect_udp: Option<bool>,
+        detect_icmp: Option<bool>,
+    ) -> AntiScanView {
+        service.configure(&AntiScanConfigureRequest {
+            enabled,
+            sensitivity: None,
+            detect_udp,
+            detect_icmp,
+            auto_block: None,
+            block_ttl_minutes: None,
+            allow_list: None,
+        })
+    }
+
+    #[test]
+    fn default_status_reports_new_detection_fields() {
+        let (paths, base) = temp_paths("defaults45");
+        let service = new_service(&paths);
+        let view = service.query();
+        assert!(view.settings.detect_udp);
+        assert!(view.settings.detect_icmp);
+        assert!(view.status.detect_udp);
+        assert!(view.status.detect_icmp);
+        assert!(!view.status.udp_paused);
+        service.stop();
+        drop(service);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn udp_scan_produces_protocol_event_and_respects_listener_filter_and_toggle() {
+        let (paths, base) = temp_paths("udp");
+        let service = new_service(&paths);
+        configure_defaults(&service, Some(false), Some(true), Some(true));
+        service.set_udp_listeners_for_test(Vec::<u16>::new());
+
+        let source: IpAddr = "203.0.113.60".parse().unwrap();
+        let local: IpAddr = "192.168.1.10".parse().unwrap();
+        // 每秒 1 个端口：10 秒窗口内 10 个 < 12，60 秒内 15 个 => medium。
+        for index in 0..15u32 {
+            service.ingest_udp_for_test(
+                source,
+                local,
+                30_000 + index as u16,
+                BASE_MS + i64::from(index) * 1_000,
+            );
+        }
+        let view = service.query();
+        assert_eq!(view.events.len(), 1, "{:?}", view.events);
+        let event = &view.events[0];
+        assert_eq!(event.source_ip, "203.0.113.60");
+        assert_eq!(event.protocol, "udp");
+        assert_eq!(event.severity, "medium");
+        assert_eq!(event.unique_ports, 15);
+        assert_eq!(event.unique_local_ips, 1);
+        assert_eq!(event.probe_count, 15);
+
+        // 12 个不同目标端口在 10 秒内 => high。
+        let fast_source: IpAddr = "203.0.113.61".parse().unwrap();
+        for port in 0..12u16 {
+            service.ingest_udp_for_test(fast_source, local, 40_000 + port, BASE_MS + 100_000);
+        }
+        let view = service.query();
+        assert_eq!(view.events.len(), 2);
+        let fast_event = view
+            .events
+            .iter()
+            .find(|event| event.source_ip == "203.0.113.61")
+            .expect("fast udp event");
+        assert_eq!(fast_event.protocol, "udp");
+        assert_eq!(fast_event.severity, "high");
+        assert_eq!(fast_event.unique_ports, 12);
+        assert_eq!(fast_event.probe_count, 12);
+
+        // 有人监听的端口（53）不计入 UDP 扫描。
+        service.set_udp_listeners_for_test([53]);
+        let listener_source: IpAddr = "203.0.113.62".parse().unwrap();
+        for index in 0..50u32 {
+            service.ingest_udp_for_test(
+                listener_source,
+                local,
+                53,
+                BASE_MS + 200_000 + i64::from(index) * 500,
+            );
+        }
+        assert_eq!(service.query().events.len(), 2);
+
+        // 关闭 detect_udp 后 UDP 不再产生事件。
+        service.set_udp_listeners_for_test(Vec::<u16>::new());
+        let view = configure_defaults(&service, None, Some(false), None);
+        assert!(!view.status.detect_udp);
+        assert!(!view.settings.detect_udp);
+        assert!(view.status.detect_icmp);
+        let disabled_source: IpAddr = "203.0.113.63".parse().unwrap();
+        for port in 0..60u16 {
+            service.ingest_udp_for_test(disabled_source, local, 50_000 + port, BASE_MS + 300_000);
+        }
+        assert_eq!(service.query().events.len(), 2);
+
+        service.stop();
+        drop(service);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn icmp_detection_honors_setting_and_produces_event() {
+        let (paths, base) = temp_paths("icmp");
+        let service = new_service(&paths);
+        configure_defaults(&service, Some(false), Some(true), Some(true));
+
+        let source: IpAddr = "203.0.113.70".parse().unwrap();
+        let local: IpAddr = "192.168.1.10".parse().unwrap();
+        // 每秒 1 个 Echo Request：20 个 => medium。
+        for index in 0..20u32 {
+            service.ingest_icmp_for_test(source, local, BASE_MS + i64::from(index) * 1_000);
+        }
+        let view = service.query();
+        assert_eq!(view.events.len(), 1, "{:?}", view.events);
+        let event = &view.events[0];
+        assert_eq!(event.protocol, "icmp");
+        assert_eq!(event.severity, "medium");
+        assert_eq!(event.probe_count, 20);
+        assert_eq!(event.unique_ports, 0);
+        assert_eq!(event.unique_local_ips, 1);
+
+        // 关闭 detect_icmp 后不再产生 ICMP 事件。
+        let view = configure_defaults(&service, None, None, Some(false));
+        assert!(!view.status.detect_icmp);
+        assert!(!view.settings.detect_icmp);
+        let disabled_source: IpAddr = "203.0.113.71".parse().unwrap();
+        for index in 0..60u32 {
+            service.ingest_icmp_for_test(
+                disabled_source,
+                local,
+                BASE_MS + 100_000 + i64::from(index) * 100,
+            );
+        }
+        assert_eq!(service.query().events.len(), 1);
+
+        service.stop();
+        drop(service);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn udp_safety_valve_pauses_and_recovers() {
+        let (paths, base) = temp_paths("udpvalve");
+        let service = new_service(&paths);
+        configure_defaults(&service, Some(false), Some(true), Some(true));
+        service.set_udp_listeners_for_test(Vec::<u16>::new());
+
+        // 基线。
+        assert!(!service.note_udp_stats(BASE_MS, 0, 0));
+        // 恰好 1% 丢包不触发暂停。
+        assert!(!service.note_udp_stats(BASE_MS + 30_000, 10, 990));
+        assert!(!service.query().status.udp_paused);
+
+        // 丢包率 20 / (20 + 990) > 1% => 暂停 10 分钟。
+        assert!(service.note_udp_stats(BASE_MS + 60_000, 30, 1_980));
+        let view = service.query();
+        assert!(view.status.udp_paused);
+        let paused_until = BASE_MS + 60_000 + 10 * 60_000;
+
+        // 暂停期间 UDP 探测被忽略。
+        let source: IpAddr = "203.0.113.80".parse().unwrap();
+        let local: IpAddr = "192.168.1.10".parse().unwrap();
+        for port in 0..60u16 {
+            service.ingest_udp_for_test(source, local, 60_000 + port, BASE_MS + 60_001);
+        }
+        assert!(service.query().events.is_empty());
+
+        // 暂停期间 TCP 检测不受影响。
+        let tcp_source: IpAddr = "203.0.113.81".parse().unwrap();
+        for port in 0..20u16 {
+            service.ingest_syn_for_test(tcp_source, local, 1_000 + port, BASE_MS + 61_000);
+        }
+        let view = service.query();
+        assert_eq!(view.events.len(), 1);
+        assert_eq!(view.events[0].protocol, "tcp");
+        assert!(view.status.udp_paused);
+
+        // 暂停期间再次统计（丢包未增加）不会提前解除。
+        assert!(service.note_udp_stats(BASE_MS + 90_000, 30, 3_000));
+
+        // 到期后恢复（drop delta 0），UDP 重新产生事件。
+        assert!(!service.note_udp_stats(paused_until, 30, 4_000));
+        let view = service.query();
+        assert!(!view.status.udp_paused);
+        let recovered_source: IpAddr = "203.0.113.82".parse().unwrap();
+        for index in 0..15u32 {
+            service.ingest_udp_for_test(
+                recovered_source,
+                local,
+                50_000 + index as u16,
+                paused_until + 1_000 + i64::from(index) * 1_000,
+            );
+        }
+        let view = service.query();
+        let udp_event = view
+            .events
+            .iter()
+            .find(|event| event.source_ip == "203.0.113.82")
+            .expect("udp event after recovery");
+        assert_eq!(udp_event.protocol, "udp");
+        assert_eq!(udp_event.severity, "medium");
+
+        service.stop();
+        drop(service);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn configure_persists_detect_flags_and_event_protocol_fields() {
+        let (paths, base) = temp_paths("detectflags");
+        let service = new_service(&paths);
+        let view = configure_defaults(&service, Some(false), Some(false), Some(false));
+        assert!(!view.settings.detect_udp);
+        assert!(!view.settings.detect_icmp);
+        assert!(!view.status.detect_udp);
+        assert!(!view.status.detect_icmp);
+
+        let alert_now = corelib::clock::now_unix_ms();
+        service.observe_alert_for_test(
+            Alert {
+                source_ip: "203.0.113.90".to_string(),
+                protocol: "udp".to_string(),
+                severity: "medium".to_string(),
+                unique_ports: 15,
+                unique_local_ips: 1,
+                probe_count: 17,
+                summary: "UDP 扫描".to_string(),
+            },
+            alert_now,
+        );
+        service.persist_now();
+        drop(service);
+
+        let reloaded = new_service(&paths);
+        let view = reloaded.query();
+        assert!(!view.settings.detect_udp);
+        assert!(!view.settings.detect_icmp);
+        assert!(!view.status.detect_udp);
+        assert!(!view.status.detect_icmp);
+        assert_eq!(view.events.len(), 1);
+        assert_eq!(view.events[0].protocol, "udp");
+        assert_eq!(view.events[0].probe_count, 17);
+
+        // 部分更新只改指定开关。
+        let view = configure_defaults(&reloaded, None, Some(true), None);
+        assert!(view.settings.detect_udp);
+        assert!(view.status.detect_udp);
+        assert!(!view.settings.detect_icmp);
+        assert!(!view.status.detect_icmp);
+        reloaded.stop();
+        drop(reloaded);
+
+        let reloaded2 = new_service(&paths);
+        let view = reloaded2.query();
+        assert!(view.settings.detect_udp);
+        assert!(!view.settings.detect_icmp);
+        drop(reloaded2);
         let _ = fs::remove_dir_all(base);
     }
 }

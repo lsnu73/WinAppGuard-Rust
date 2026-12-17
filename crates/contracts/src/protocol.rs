@@ -158,6 +158,32 @@ pub struct StatusPayload {
     pub network_alerts_new: u32,
     #[serde(default)]
     pub incidents_active: u32,
+    #[serde(default)]
+    pub process_monitor_running: bool,
+    #[serde(default)]
+    pub process_table_entries: usize,
+    #[serde(default)]
+    pub process_events_seen: u64,
+    #[serde(default)]
+    pub process_events_lost: u64,
+    #[serde(default)]
+    pub process_lolbin_matches: u64,
+    #[serde(default)]
+    pub dns_bypass_count: u64,
+    #[serde(default)]
+    pub dns_bypass_last_remote: Option<String>,
+    #[serde(default)]
+    pub dns_bypass_last_unix_ms: Option<i64>,
+    #[serde(default)]
+    pub dns_ttl_domains: usize,
+    #[serde(default)]
+    pub dns_ttl_short_domains: usize,
+    #[serde(default)]
+    pub dns_ttl_suspicious_domains: usize,
+    #[serde(default)]
+    pub dns_monitor_enabled: bool,
+    #[serde(default)]
+    pub dns_monitor_collecting: bool,
 }
 
 #[derive(Debug, Error)]
