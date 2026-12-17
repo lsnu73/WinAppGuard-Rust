@@ -16,7 +16,7 @@ pub use engine::{
     FilterAction, FilterInfo, FilterSpec, SublayerInfo, WfpEngine, INBOUND_LAYERS, OUTBOUND_LAYERS,
 };
 pub use error::{describe_error_code, WfpError, WfpResult};
-pub use first_request::FirstRequestSession;
+pub use first_request::{is_lan_address, lan_ipv4_ranges, lan_ipv6_ranges, FirstRequestSession};
 pub use guid::{
     build_filter_key, format_guid, format_guid_braced, guid_eq, guid_is_zero, SUBLAYER_KEY,
     SUBLAYER_WEIGHT, WEIGHT_ALLOW, WEIGHT_ALLOW_TARGET, WEIGHT_BLOCK, WEIGHT_BLOCK_ALL,

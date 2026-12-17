@@ -6,7 +6,7 @@ use contracts::{
     FirstRequestPromptConfigureRequest, FirstRequestPromptDecisionRequest, FirstRequestPromptDto,
     FirstRequestPromptView,
 };
-use corelib::{clock, scan_tcp_connections, AppPaths, FileLog, JsonStateFile};
+use corelib::{clock, AppPaths, FileLog, JsonStateFile};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +14,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use wfp::{subscribe_block_events, BlockEvent, BlockSubscription, FirstRequestSession};
+use wfp::{
+    is_lan_address, subscribe_block_events, BlockEvent, BlockSubscription, FirstRequestSession,
+};
 
 const STATE_SCHEMA: u32 = 1;
 const STATE_FILE_NAME: &str = "first-request-prompts.json";
@@ -31,6 +33,9 @@ struct PromptState {
     #[serde(default = "default_enabled")]
     enabled: bool,
     #[serde(default)]
+    allow_lan: bool,
+    /// 旧版本自动基线字段，仅保留兼容旧状态文件，不再作为放行依据。
+    #[serde(default)]
     baseline_paths: Vec<String>,
     #[serde(default)]
     pending: Vec<FirstRequestPromptDto>,
@@ -44,6 +49,7 @@ impl Default for PromptState {
     fn default() -> Self {
         Self {
             enabled: true,
+            allow_lan: false,
             baseline_paths: Vec::new(),
             pending: Vec::new(),
             history: Vec::new(),
@@ -173,67 +179,18 @@ impl FirstRequestGuardService {
         extras
     }
 
-    fn allowed_paths(&self, baseline: &[String]) -> Vec<String> {
-        let mut allowed = baseline.to_vec();
-        allowed.extend(Self::extras());
-        dedup_paths(allowed)
-    }
-
-    fn baseline_from_current_connections() -> Vec<String> {
-        let mut paths = Vec::new();
-        if let Ok(connections) = scan_tcp_connections() {
-            for conn in connections {
-                let path = conn.process.path.trim();
-                if !path.is_empty() {
-                    paths.push(path.to_string());
-                }
-            }
-        }
-        dedup_paths(paths)
-    }
-
-    fn ensure_baseline(&self, shared: Option<&Arc<ServiceShared>>) {
-        let need = {
-            let state = self.lock_state();
-            state.baseline_paths.is_empty()
-        };
-        if !need {
-            return;
-        }
-        let baseline = match shared {
-            Some(shared) => {
-                let mut paths: Vec<String> = Self::baseline_from_current_connections();
-                // 也把当前进程本身和已知进程表路径作为基线，减少首次误报。
-                if let Ok(exe) = std::env::current_exe() {
-                    paths.push(exe.to_string_lossy().into_owned());
-                }
-                paths.extend(
-                    shared
-                        .process
-                        .table_snapshot()
-                        .into_iter()
-                        .filter_map(|p| p.path),
-                );
-                dedup_paths(paths)
-            }
-            None => Self::baseline_from_current_connections(),
-        };
-        let mut state = self.lock_state();
-        if state.baseline_paths.is_empty() {
-            state.baseline_paths = baseline;
-        }
-        drop(state);
-        self.persist();
+    fn allowed_paths(&self) -> Vec<String> {
+        dedup_paths(Self::extras())
     }
 
     fn refresh_session(&self) -> Result<(), String> {
-        let allowed = {
-            let state = self.lock_state();
-            self.allowed_paths(&state.baseline_paths)
-        };
+        let allowed = self.allowed_paths();
+        let allow_lan = self.lock_state().allow_lan;
         let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(session) = guard.as_mut() {
-            session.refresh(&allowed).map_err(|e| e.to_string())?;
+            session
+                .refresh(&allowed, allow_lan)
+                .map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -263,10 +220,8 @@ impl FirstRequestGuardService {
 
     fn start_runtime(&self, shared: Option<&Arc<ServiceShared>>) -> String {
         self.stop_runtime();
-        let allowed = {
-            let state = self.lock_state();
-            self.allowed_paths(&state.baseline_paths)
-        };
+        let allowed = self.allowed_paths();
+        let allow_lan = self.lock_state().allow_lan;
         let (tx, rx) = mpsc::channel::<BlockEvent>();
         let subscription = match subscribe_block_events(move |event| {
             let _ = tx.send(event);
@@ -276,17 +231,17 @@ impl FirstRequestGuardService {
                 let message = format!("订阅 WFP 拦截事件失败: {err}");
                 self.set_last_error(Some(message.clone()));
                 self.log.warn("WAG-FIRSTREQ-001", &message);
-                return format!("首次请求守卫未激活：{message}");
+                return format!("白名单防火墙未激活：{message}");
             }
         };
-        let session = match FirstRequestSession::start(&allowed) {
+        let session = match FirstRequestSession::start(&allowed, allow_lan) {
             Ok(session) => session,
             Err(err) => {
                 drop(subscription);
-                let message = format!("启动首次请求 WFP 会话失败: {err}");
+                let message = format!("启动白名单防火墙 WFP 会话失败: {err}");
                 self.set_last_error(Some(message.clone()));
                 self.log.warn("WAG-FIRSTREQ-002", &message);
-                return format!("首次请求守卫未激活：{message}");
+                return format!("白名单防火墙未激活：{message}");
             }
         };
         *self.subscription.lock().unwrap_or_else(|e| e.into_inner()) = Some(subscription);
@@ -327,18 +282,21 @@ impl FirstRequestGuardService {
             }
         }
         let _ = shared;
-        format!("首次请求守卫运行中（放行基线 {} 个程序）", allowed.len())
+        format!(
+            "白名单防火墙运行中（内置放行 {} 个程序，局域网放行 {}）",
+            allowed.len(),
+            allow_lan
+        )
     }
 
-    /// 启动首次请求守卫：加载状态、准备基线、订阅 WFP 拦截事件并启动会话。
+    /// 启动白名单防火墙：加载状态、订阅 WFP 拦截事件并启动默认阻止会话。
     pub fn start(&self, shared: &Arc<ServiceShared>) -> Result<String, String> {
         let _ = self.shared.set(Arc::downgrade(shared));
         let enabled = self.lock_state().enabled;
         if !enabled {
             self.active.store(false, Ordering::SeqCst);
-            return Ok("首次请求提示未启用（enabled=false）".to_string());
+            return Ok("白名单防火墙未启用（enabled=false）".to_string());
         }
-        self.ensure_baseline(Some(shared));
         let detail = self.start_runtime(Some(shared));
         Ok(detail)
     }
@@ -358,9 +316,10 @@ impl FirstRequestGuardService {
         FirstRequestPromptView {
             enabled: state.enabled,
             active: self.active.load(Ordering::SeqCst),
+            allow_lan: state.allow_lan,
             pending: state.pending.clone(),
             history: state.history.clone(),
-            baseline_count: state.baseline_paths.len(),
+            baseline_count: 0,
             last_error: self.last_error(),
         }
     }
@@ -373,6 +332,7 @@ impl FirstRequestGuardService {
         let mut changed = false;
         let mut need_start = false;
         let mut need_stop = false;
+        let mut need_refresh = false;
         {
             let mut state = self.lock_state();
             if let Some(enabled) = request.enabled {
@@ -383,9 +343,16 @@ impl FirstRequestGuardService {
                         need_start = true;
                     } else {
                         need_stop = true;
-                        // 关闭时清空待处理提示（不追加历史）。
+                        // 关闭防火墙时清空待处理提示（不追加历史）。
                         state.pending.clear();
                     }
+                }
+            }
+            if let Some(allow_lan) = request.allow_lan {
+                if state.allow_lan != allow_lan {
+                    state.allow_lan = allow_lan;
+                    changed = true;
+                    need_refresh = true;
                 }
             }
             if request.reset_baseline == Some(true) {
@@ -400,14 +367,10 @@ impl FirstRequestGuardService {
             self.persist();
         }
         if need_start {
-            self.ensure_baseline(shared.as_ref());
             let _ = self.start_runtime(shared.as_ref());
-        } else if request.reset_baseline == Some(true) {
-            self.ensure_baseline(shared.as_ref());
-            if self.active.load(Ordering::SeqCst) {
-                if let Err(err) = self.refresh_session() {
-                    self.set_last_error(Some(format!("刷新首次请求会话失败: {err}")));
-                }
+        } else if need_refresh && self.active.load(Ordering::SeqCst) {
+            if let Err(err) = self.refresh_session() {
+                self.set_last_error(Some(format!("刷新白名单防火墙会话失败: {err}")));
             }
         }
         self.persist();
@@ -514,14 +477,20 @@ impl FirstRequestGuardService {
         let normalized = std::path::absolute(Path::new(raw_path))
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| raw_path.to_string());
-        let allowed = {
+        let (allowed, allow_lan) = {
             let state = self.lock_state();
-            self.allowed_paths(&state.baseline_paths)
+            (self.allowed_paths(), state.allow_lan)
         };
+        if allow_lan && is_lan_address(&event.remote_address) {
+            return;
+        }
         if allowed
             .iter()
             .any(|candidate| candidate.eq_ignore_ascii_case(&normalized))
         {
+            return;
+        }
+        if self.rules.allows_program_any(&normalized) {
             return;
         }
         // 若已有规则覆盖该路径且当前会话已放行，也跳过。
@@ -685,6 +654,7 @@ mod tests {
     use super::*;
     use crate::rules::{MemoryBackend, RuleManager};
     use contracts::{FirstRequestPromptConfigureRequest, FirstRequestPromptDecisionRequest};
+    use rules::{RuleAction, RuleExpiry, RuleScope};
     use std::sync::atomic::AtomicU32;
 
     fn temp_setup(
@@ -775,7 +745,7 @@ mod tests {
     }
 
     #[test]
-    fn baseline_paths_are_skipped_when_loaded_from_state() {
+    fn legacy_baseline_paths_do_not_bypass_whitelist() {
         let (base, paths, log, rules, _backend) = temp_setup("state-baseline");
         let (dir, exe) = temp_exe("state");
         let state = serde_json::json!({
@@ -795,9 +765,9 @@ mod tests {
         )
         .unwrap();
         let service = FirstRequestGuardService::new(&paths, log, rules);
-        assert_eq!(service.query().baseline_count, 1);
+        assert_eq!(service.query().baseline_count, 0);
         service.ingest_block_event_for_test(block_event(&exe, 80), 1000);
-        assert!(service.query().pending.is_empty());
+        assert_eq!(service.query().pending.len(), 1);
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(base);
     }
@@ -836,11 +806,14 @@ mod tests {
                 target_ip: None,
             })
             .unwrap();
-        assert!(rules
-            .list()
-            .rules
-            .iter()
-            .any(|r| r.value.eq_ignore_ascii_case(&exe2) && r.action == "block"));
+        assert!(
+            !rules
+                .list()
+                .rules
+                .iter()
+                .any(|r| r.value.eq_ignore_ascii_case(&exe2)),
+            "白名单模式拒绝不创建黑名单规则"
+        );
 
         let (dir3, exe3) = temp_exe("allow_target");
         service.ingest_block_event_for_test(block_event(&exe3, 443), 3000);
@@ -874,13 +847,7 @@ mod tests {
             .into_iter()
             .filter(|r| r.value.eq_ignore_ascii_case(&exe4))
             .collect();
-        assert_eq!(rules4.len(), 2, "block_target 应生成 allow + target block");
-        assert!(rules4
-            .iter()
-            .any(|r| r.action == "allow" && r.remote_ip.is_none()));
-        assert!(rules4
-            .iter()
-            .any(|r| { r.action == "block" && r.remote_ip.as_deref() == Some("203.0.113.9") }));
+        assert!(rules4.is_empty(), "白名单模式不创建黑名单规则");
 
         let (dir5, exe5) = temp_exe("ignore");
         service.ingest_block_event_for_test(block_event(&exe5, 443), 5000);
@@ -923,7 +890,7 @@ mod tests {
     }
 
     #[test]
-    fn decisions_clear_old_rules_for_same_program() {
+    fn decisions_replace_old_rules_for_same_program() {
         let (base, paths, log, rules, _backend) = temp_setup("replace");
         let service = FirstRequestGuardService::new(&paths, log, rules.clone());
         let (dir, exe) = temp_exe("replace");
@@ -932,18 +899,7 @@ mod tests {
         service
             .decide(&FirstRequestPromptDecisionRequest {
                 prompt_id: id,
-                action: "allow".to_string(),
-                target_ip: None,
-            })
-            .unwrap();
-        assert_eq!(rules.list().rules.len(), 1);
-
-        service.ingest_block_event_for_test(block_event(&exe, 443), 2000);
-        let id = service.query().pending[0].id.clone();
-        service
-            .decide(&FirstRequestPromptDecisionRequest {
-                prompt_id: id,
-                action: "block_target".to_string(),
+                action: "allow_target".to_string(),
                 target_ip: Some("198.51.100.8".to_string()),
             })
             .unwrap();
@@ -953,14 +909,95 @@ mod tests {
             .into_iter()
             .filter(|r| r.value.eq_ignore_ascii_case(&exe))
             .collect();
-        assert_eq!(rules_for_exe.len(), 2);
-        assert!(rules_for_exe
-            .iter()
-            .any(|r| r.action == "allow" && r.remote_ip.is_none()));
-        assert!(rules_for_exe
-            .iter()
-            .any(|r| r.action == "block" && r.remote_ip.as_deref() == Some("198.51.100.8")));
+        assert_eq!(rules_for_exe.len(), 1);
+        assert_eq!(rules_for_exe[0].remote_ip.as_deref(), Some("198.51.100.8"));
+
+        // 仅目标放行不跳过该程序其他目标的拦截提示；改为整程序允许应替换旧规则。
+        service.ingest_block_event_for_test(block_event(&exe, 443), 2000);
+        let id = service.query().pending[0].id.clone();
+        service
+            .decide(&FirstRequestPromptDecisionRequest {
+                prompt_id: id,
+                action: "allow".to_string(),
+                target_ip: None,
+            })
+            .unwrap();
+        let rules_for_exe: Vec<_> = rules
+            .list()
+            .rules
+            .into_iter()
+            .filter(|r| r.value.eq_ignore_ascii_case(&exe))
+            .collect();
+        assert_eq!(rules_for_exe.len(), 1);
+        assert_eq!(rules_for_exe[0].action, "allow");
+        assert!(rules_for_exe[0].remote_ip.is_none());
         let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn allow_lan_setting_controls_lan_prompts_and_persists() {
+        let (base, paths, log, rules, _backend) = temp_setup("allow-lan");
+        let service = FirstRequestGuardService::new(&paths, log.clone(), rules.clone());
+        let (dir1, exe1) = temp_exe("lan-deny");
+        service.ingest_block_event_for_test(
+            BlockEvent {
+                remote_address: "192.168.1.20".to_string(),
+                ..block_event(&exe1, 443)
+            },
+            1000,
+        );
+        assert_eq!(service.query().pending.len(), 1);
+        assert!(!service.query().allow_lan);
+
+        let view = service.configure(&FirstRequestPromptConfigureRequest {
+            enabled: None,
+            allow_lan: Some(true),
+            reset_baseline: None,
+        });
+        assert!(view.allow_lan);
+
+        let (dir2, exe2) = temp_exe("lan-allow");
+        service.ingest_block_event_for_test(
+            BlockEvent {
+                remote_address: "192.168.1.21".to_string(),
+                ..block_event(&exe2, 443)
+            },
+            2000,
+        );
+        assert_eq!(
+            service.query().pending.len(),
+            1,
+            "allow_lan 开启后局域网请求不弹窗"
+        );
+
+        let (dir3, exe3) = temp_exe("public");
+        service.ingest_block_event_for_test(block_event(&exe3, 443), 3000);
+        assert_eq!(service.query().pending.len(), 2, "公网请求仍需弹窗");
+
+        let reloaded = FirstRequestGuardService::new(&paths, log.clone(), rules.clone());
+        assert!(reloaded.query().allow_lan);
+
+        let (dir4, exe4) = temp_exe("allow-rule");
+        rules
+            .add_program(
+                &exe4,
+                RuleAction::Allow,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+        service.ingest_block_event_for_test(block_event(&exe4, 443), 4000);
+        assert_eq!(
+            service.query().pending.len(),
+            2,
+            "已有整程序放行规则的程序不弹窗"
+        );
+
+        for dir in [dir1, dir2, dir3, dir4] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -981,6 +1018,7 @@ mod tests {
             // 禁用时清空 pending
             let view = reloaded.configure(&FirstRequestPromptConfigureRequest {
                 enabled: Some(false),
+                allow_lan: None,
                 reset_baseline: None,
             });
             assert!(!view.enabled);
@@ -993,6 +1031,7 @@ mod tests {
             let service = FirstRequestGuardService::new(&paths, log.clone(), rules.clone());
             service.configure(&FirstRequestPromptConfigureRequest {
                 enabled: Some(true),
+                allow_lan: None,
                 reset_baseline: None,
             });
             let mut dirs = Vec::new();
@@ -1068,6 +1107,7 @@ mod tests {
             .first_request
             .configure(&FirstRequestPromptConfigureRequest {
                 enabled: Some(false),
+                allow_lan: None,
                 reset_baseline: None,
             });
         let module = FirstRequestGuardModule::new();

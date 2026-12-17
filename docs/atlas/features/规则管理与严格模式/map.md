@@ -13,7 +13,7 @@
 ### 规则篡改巡检链路  `crates/svc/src/rules.rs`、`crates/wfp/src/engine.rs`
 
 - 职责：定期核对 WFP 中规则过滤器是否被删除并在必要时重建与刷新严格模式。
-- 隐性牵连：`FirewallBackend` 新增 `rule_present/sublayer_present/ensure_sublayer_present`，WFP 后端过滤器 key 规则变化（如 `RuleAllowOnlyBlock`/`RuleAllowTarget`）必须同步 `rule_present` 期望 key，否则会把正常规则误判缺失并反复重建；`RulesModule` 每 10 秒调用 `check_tamper`。
+- 隐性牵连：`FirewallBackend` 提供 `rule_present/sublayer_present/ensure_sublayer_present`，WFP 后端过滤器 key 规则变化必须同步 `rule_present` 期望 key：`Allow+remote_ip` 仅要求 `RuleAllowTarget` 存在，旧 `RuleAllowOnlyBlock` 由应用/删除路径尽力清理而不再由巡检重建，否则会把正常规则误判缺失并反复重建；`RulesModule` 每 10 秒调用 `check_tamper`；`RuleManager::allows_program_any` 与 `apply_first_request_decision` 语义会同时影响白名单防火墙提示去重与目标放行。
 - 相关约束：[INV-022](../../invariants.md)
 - 代码索引：见 [README.md](README.md)
 - 决策依据：见 [decisions/严格模式范围放行与规则篡改自愈.md](decisions/严格模式范围放行与规则篡改自愈.md)

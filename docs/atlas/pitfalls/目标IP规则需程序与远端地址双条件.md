@@ -9,11 +9,11 @@
 
 ## 根因
 
-WFP 过滤器条件构建本身可以同时写入 ALE_APP_ID 与远端地址条件，限制来自校验层的旧假设；规则原有 `program_filter_key(feature,path,layer)` 不含远端 IP，不同目标规则会生成相同 key；权重上 `WEIGHT_BLOCK(0x2000) > WEIGHT_ALLOW(0x1000)`，因此“仅允许目标”必须显式写“其余 block-all + 目标高权重 allow”。
+WFP 过滤器条件构建本身可以同时写入 ALE_APP_ID 与远端地址条件，限制来自校验层的旧假设；规则原有 `program_filter_key(feature,path,layer)` 不含远端 IP，不同目标规则会生成相同 key；权重上 `WEIGHT_BLOCK(0x2000) > WEIGHT_ALLOW(0x1000)`。白名单默认拦截模式下其余流量已由动态 block-all（权重 0）拦截，不再需要为每个目标规则额外写内部阻止过滤器。
 
 ## 已采用的修复
 
-`crates/wfp/src/engine.rs` 允许 `FilterSpec` 同时携带 app_path/ip_address，新增 `program_target_filter_key(feature,path,remote_ip,layer)`、`add_program_target_filter_scoped`（仅写目标协议族对应层，拒绝 loopback/组播/未指定）与 `delete_program_target_filter`；guid.rs 新增 `WEIGHT_ALLOW_TARGET=0x3000`。`crates/svc/src/rules.rs` 对 `Allow+remote_ip` 写 `RuleAllowOnlyBlock`（两层 Block 权重 `WEIGHT_BLOCK`）+ `RuleAllowTarget`（Permit 权重 `WEIGHT_ALLOW_TARGET`），删除时对称清理；`Block+remote_ip` 只写 `RuleBlock` 目标过滤器。
+`crates/wfp/src/engine.rs` 允许 `FilterSpec` 同时携带 app_path/ip_address，新增 `program_target_filter_key(feature,path,remote_ip,layer)`、`add_program_target_filter_scoped`（仅写目标协议族对应层，拒绝 loopback/组播/未指定）与 `delete_program_target_filter`；guid.rs 新增 `WEIGHT_ALLOW_TARGET=0x3000`。`crates/svc/src/rules.rs` 对 `Allow+remote_ip` 只写 `RuleAllowTarget`（Permit 权重 `WEIGHT_ALLOW_TARGET`），并在应用/删除时尽力清理旧版本 `RuleAllowOnlyBlock` 遗留 key；`Block+remote_ip` 写 `RuleBlock` 目标阻止过滤器供手动禁止目标 IP 使用。
 
 ## 复发防护
 
@@ -21,7 +21,7 @@ WFP 过滤器条件构建本身可以同时写入 ALE_APP_ID 与远端地址条�
 
 ## 修订缘由
 
-空 —— 未修订。 本轮旧版修复复核：已同步严格模式范围放行/篡改巡检、局域网运行时 TTL/上限、高 PPS 采样标注、审计 SQLite 迁移、ThreatFox IOC 运维/dataset、受保护安装回滚与服务 DACL、状态文件路径锁/唯一临时文件及对应 DTO/测试，当前描述仍有效。
+白名单防火墙改造：`allow_target` 不再写 `RuleAllowOnlyBlock`，`rule_present` 篡改巡检只要求 `RuleAllowTarget` 存在，旧 key 由应用/删除路径清理；`block_target` 不再是首次请求提示的规则动作。
 
 ## 相关功能代码
 

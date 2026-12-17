@@ -117,11 +117,11 @@
   - 代码索引：见 [features/事件链/README.md](features/事件链/README.md)
   - 修订缘由：空 —— 未修订
 
-- **INV-020** 首次联网提示决策命令只允许提权客户端或受保护模式所有者（`AccessLevel::Alert`）；目标 IP 规则必须同时约束程序路径与合法非 loopback/组播/未指定远端地址；`allow_target` 必须同时配置“其余阻止 + 目标高权重放行”，`block_target` 必须允许其余并仅阻止目标；守卫会话必须在 block 事件订阅成功后才启用，停止/关闭时必须撤销且不得遗留无提示拦截。
-  - 违反代价：权限过宽会让任意本地进程静默改规则；“仅允许目标”如果只放行目标而程序其余仍默认放行会让策略失效；先启用会话再订阅失败会造成断网且无弹窗；错误目标或权重会让程序全通/全断。
-  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `DECIDE_FIRST_REQUEST_PROMPT` 声明为 `AccessLevel::Alert`；`crates/svc/src/rules.rs:RuleManager::apply_first_request_decision` 替换该程序既有规则并映射四种动作；`crates/wfp/src/engine.rs:add_program_target_filter_scoped` 拒绝非法目标且只写目标协议族层；`crates/wfp/src/first_request.rs:FirstRequestSession` 使用 `WEIGHT_BLOCK_ALL` 与 `WEIGHT_ALLOW`；`crates/svc/src/first_request.rs:FirstRequestGuardService::start_runtime` 先订阅后启动会话，失败清理并置 `active=false`。
+- **INV-020** 首次联网提示决策命令只允许提权客户端或受保护模式所有者（`AccessLevel::Alert`）；目标 IP 规则必须同时约束程序路径与合法非 loopback/组播/未指定远端地址；`allow_target` 只写入目标高权重放行并由默认拦截阻止其余流量，`block`/`block_target` 仅移除已有规则且不得创建黑名单规则；守卫会话必须在 block 事件订阅成功后才启用，停止/关闭时必须撤销且不得遗留无提示拦截。
+  - 违反代价：权限过宽会让任意本地进程静默改规则；“仅允许目标”若改为放行整程序会让策略失效；拒绝联网写成黑名单规则会偏离白名单语义并在解除后仍残留拦截；先启用会话再订阅失败会造成断网且无弹窗；错误目标或权重会让程序全通/全断。
+  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `DECIDE_FIRST_REQUEST_PROMPT` 声明为 `AccessLevel::Alert`；`crates/svc/src/rules.rs:RuleManager::apply_first_request_decision` 替换该程序既有规则并映射决策（拒绝不写黑名单）；`crates/wfp/src/engine.rs:add_program_target_filter_scoped` 拒绝非法目标且只写目标协议族层；`crates/wfp/src/first_request.rs:FirstRequestSession` 使用 `WEIGHT_BLOCK_ALL`、`WEIGHT_ALLOW` 与 `WEIGHT_ALLOW_TARGET`；`crates/svc/src/first_request.rs:FirstRequestGuardService::start_runtime` 先订阅后启动会话，失败清理并置 `active=false`。
   - 代码索引：见 [features/首次联网拦截询问/README.md](features/首次联网拦截询问/README.md)
-  - 修订缘由：空 —— 未修订
+  - 修订缘由：白名单防火墙改造后 `allow_target` 不再写 `RuleAllowOnlyBlock`，拒绝决策只移除程序规则；`subscribe_block_events` 需先启用网络事件收集。
 
 - **INV-021** IDS 与网络被动检测默认关闭，外部分析引擎/规则缺失或无权限时必须降级为状态与日志而不阻断控制面；检测只处理协议元数据/告警记录，不读取或保存载荷；告警仅提供手动封禁入口，不得自动创建持久拦截。
   - 违反代价：默认开启会常驻占用内存/句柄/子进程并违背低内存目标；缺组件崩溃会拖垮防火墙核心；保存载荷侵犯隐私；自动封禁会造成误断网且无用户确认。
@@ -182,4 +182,10 @@
   - 强制点：`crates/lan/src/environment.rs:is_virtual_adapter`、`snapshot_environment`；`crates/lan/src/scan.rs:scan_lan`/`enumerate_hosts`；`crates/svc/src/lan.rs:LanService::scan/scan_stop/stop` 及 `scanning` 状态、单飞线程；`set_scan_provider_for_test` 供测试注入。
   - 代码索引：见 [features/局域网安全/README.md](features/局域网安全/README.md)
   - 修订缘由：补齐 C# 6.x 局域网简化点并避免阻塞。
+
+- **INV-031** 白名单防火墙必须默认开启并默认拦截除内置系统进程与持久 Allow 规则外的全部出站；不自动将在线程序基线化；局域网流量由 `allow_lan` 设置决定（默认关闭），开启时仅额外放行定义的局域网/本机范围；关闭防火墙开关必须停止动态 block-all 会话与事件订阅使白名单失效，停止/关闭不得遗留动态过滤器。
+  - 违反代价：基线自动放行或默认关闭会违背白名单策略；LAN 无条件放行会绕过用户设置；开关语义反转会在关闭后仍断网或开启后不拦截；动态过滤器未撤销会在服务停止/崩溃后留下不可见网络阻断。
+  - 强制点：`crates/svc/src/first_request.rs:FirstRequestGuardService::start_runtime/configure`；`crates/wfp/src/first_request.rs:FirstRequestSession::start/refresh`、`lan_ipv4_ranges`、`lan_ipv6_ranges`；`crates/contracts/src/prompt.rs:FirstRequestPromptConfigureRequest.allow_lan`；`crates/svc/src/first_request.rs:FirstRequestGuardService::handle_block_event_inner` 对 `allow_lan` 与内置路径的跳过判断。
+  - 代码索引：见 [features/首次联网拦截询问/README.md](features/首次联网拦截询问/README.md)
+  - 修订缘由：由用户要求防火墙改为白名单默认拦截、支持开关与局域网策略。
 

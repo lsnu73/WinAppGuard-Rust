@@ -61,7 +61,7 @@
 - 修改命令名、错误码字符串、DTO 字段或协议版本会同时影响 `svc` 路由、控制面测试、自检和 `ui` 状态展示，见 [map.md](../../map.md)。
 
 - P7–P9 扩展：新增 IDS/网络检测/事件链/首次请求/受保护 DTO 文件与命令；`auth.challenge` 在受保护模式返回一次性 nonce，其余命令带 `AuthEnvelope` 验签，`auth.check` 返回认证状态；`StatusPayload` 新增受保护/IDS/网络检测/事件链摘要字段；首次请求决策为 `AccessLevel::Alert`。
-- 本轮 DTO 增量：`TrafficStatusDto` 新增 `sampled`（serde default）；`IdsStatusDto` 新增 `ioc_bad_lines`、`ioc_last_attempt_unix_ms`、`ioc_dataset_generated_unix_ms`、`ioc_dataset_ip_count`、`ioc_dataset_domain_count`、`ioc_dataset_min_confidence`（均 serde default 兼容旧客户端）。
+- 本轮 DTO 增量：`TrafficStatusDto` 新增 `sampled`（serde default）；`IdsStatusDto` 新增 `ioc_bad_lines`、`ioc_last_attempt_unix_ms`、`ioc_dataset_generated_unix_ms`、`ioc_dataset_ip_count`、`ioc_dataset_domain_count`、`ioc_dataset_min_confidence`（均 serde default 兼容旧客户端）；`FirstRequestPromptView` 新增 `allow_lan`（serde default），`FirstRequestPromptConfigureRequest` 新增 `allow_lan`/`allowLan`（serde default 兼容旧客户端），`FirstRequestPromptDecisionRequest` 注释约定为 allow/block/allow_target/ignore 且兼容 block_target。
 ## 8. 业务规则
 
 - [INV-001](../../invariants.md) —— 命令声明、模块归属与 Handler 必须精确对账，未声明命令不得执行。

@@ -46,7 +46,7 @@
 | %ProgramData%\WinAppGuard\ids\state.json | IDS 设置、告警（上限 1000）与抑制列表，schema 1 | IDS 服务配置/告警变化或维护保存时创建 | 是 | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\network-detection\ | 网络检测 state.json、suricata.yaml、rules/ 与 eve.json | NetworkDetectionService 启用/配置/运行或用户放置规则时创建 | 是（配置/告警/规则） | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\incident-settings.json | 事件链三条 Story 开关，schema 1 | IncidentService 首次配置或初始化保存 | 是 | 否，当前需手动清理 |
-| %ProgramData%\WinAppGuard\first-request-prompts.json | 首次联网询问 enabled/baseline_paths/pending/history/seq，schema 1 | FirstRequestGuardService 配置/提示/决策/停止时保存 | 是 | 否，界面或手动清理 |
+| %ProgramData%\WinAppGuard\first-request-prompts.json | 首次联网询问 enabled/allow_lan/pending/history/seq（兼容旧 baseline_paths 字段但不再作为放行依据），schema 1 | FirstRequestGuardService 配置/提示/决策/停止时保存 | 是 | 否，界面或手动清理 |
 | %ProgramData%\WinAppGuard\protected-mode\config.json 与 client-key.dpapi | 受保护模式公开配置（所有者 SID/公钥/entropy/指纹）与 DPAPI 用户级加密私钥 | `svc --install-service --protected-mode` 或 init/rotate/reset | 密钥为运行必需，但卸载始终删除（含 --keep-data） | 是，卸载/恢复命令删除；诊断包永不收集 |
 | %LOCALAPPDATA%\WinAppGuard\diagnostics\bundle-<timestamp>\ | CLI 诊断包：status/doctor/environment/日志副本 | `ui --diagnostic-bundle` | 否 | 手动清理；不含私钥或 protected-mode |
 | %LOCALAPPDATA%\WinAppGuard\exports\ | 事件链 JSON/Markdown 导出文件 | 事件链页导出按钮 | 否 | 手动清理 |
@@ -56,7 +56,7 @@
 | %ProgramData%\WinAppGuard\ids\state.json | IDS 设置、告警（上限 1000）与抑制列表，schema 1 | IDS 服务配置/告警变化或维护保存时创建 | 是 | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\network-detection\ | 网络检测 state.json、suricata.yaml、rules/ 与 eve.json | NetworkDetectionService 启用/配置/运行或用户放置规则时创建 | 是（配置/告警/规则） | 否，当前需手动清理 |
 | %ProgramData%\WinAppGuard\incident-settings.json | 事件链三条 Story 开关，schema 1 | IncidentService 首次配置或初始化保存 | 是 | 否，当前需手动清理 |
-| %ProgramData%\WinAppGuard\first-request-prompts.json | 首次联网询问 enabled/baseline_paths/pending/history/seq，schema 1 | FirstRequestGuardService 配置/提示/决策/停止时保存 | 是 | 否，界面或手动清理 |
+| %ProgramData%\WinAppGuard\first-request-prompts.json | 首次联网询问 enabled/allow_lan/pending/history/seq（兼容旧 baseline_paths 字段但不再作为放行依据），schema 1 | FirstRequestGuardService 配置/提示/决策/停止时保存 | 是 | 否，界面或手动清理 |
 | %ProgramData%\WinAppGuard\protected-mode\config.json 与 client-key.dpapi | 受保护模式公开配置（所有者 SID/公钥/entropy/指纹）与 DPAPI 用户级加密私钥 | `svc --install-service --protected-mode` 或 init/rotate/reset | 密钥为运行必需，但卸载始终删除（含 --keep-data） | 是，卸载/恢复命令删除；诊断包永不收集 |
 | %LOCALAPPDATA%\WinAppGuard\diagnostics\bundle-<timestamp>\ | CLI 诊断包：status/doctor/environment/日志副本 | `ui --diagnostic-bundle` | 否 | 手动清理；不含私钥或 protected-mode |
 | %LOCALAPPDATA%\WinAppGuard\exports\ | 事件链 JSON/Markdown 导出文件 | 事件链页导出按钮 | 否 | 手动清理 |
@@ -127,7 +127,7 @@
 - 控制面管道与单实例互斥体名称固定为 v5 / 当前常量，修改需同步协议版本与文档；提权助手复用默认管道，不新增监听端口。
 - WFP 持久对象不是文件资源，卸载服务不会自动删除，需通过 `WfpEngine::delete_all_our_filters` / `delete_sublayer` 或后续安装器清理；新程序守卫、反扫描与局域网临时封禁使用动态会话，服务停止自动清除，不在系统残留。
 - 反扫描、局域网检测与独立 DNS 监控默认关闭，仅开启后占用 Npcap 抓包会话；它们与服务日志共用 `%ProgramData%\WinAppGuard\logs\`，反扫描/局域网事件与封禁保存在各自 state.json 中，DNS 监控仅保存开关、计数驻留内存，不写入 SQLite。
-- IDS 与网络检测默认关闭；IDS 状态存 ids/state.json，网络检测存 network-detection/state.json、规则与 eve.json，事件链存 SQLite v2 + incident-settings.json；首次请求提示存 first-request-prompts.json，基线/规则随动态会话与 rules-state.json 生效。
+- IDS 与网络检测默认关闭；IDS 状态存 ids/state.json，网络检测存 network-detection/state.json、规则与 eve.json，事件链存 SQLite v2 + incident-settings.json；首次请求提示存 first-request-prompts.json（enabled/allow_lan/pending/history/seq）；白名单防火墙内置放行与默认拦截随动态会话生效，用户 Allow/Block 规则随 rules-state.json 生效。
 - `svc --uninstall-service` 默认清理 WFP 全部本程序过滤器/子层与 ProgramData/LocalAppData 数据；`--keep-data` 保留业务数据但仍删除 `protected-mode` 密钥与配置。服务 DACL/文件 ACL 在受保护模式下收紧为 SYSTEM+所有者。
 - 状态文件并发保护：`JsonStateFile` 使用进程内按路径互斥锁与 `.tmp-<pid>-<序号>` 唯一临时文件；临时残留仅在进程异常时可能出现；受保护模式目录/文件 ACL 仍为 SYSTEM+所有者，服务 DACL 为 SYSTEM/所有者完全控制、Administrators 仅查询/启动/读控制（0x20014）。
 - 审计迁移 meta：`winappguard.db` 的 `meta` 表保存 `audit_jsonl_migrated`、`audit_bad_rows`、`audit_migrated_unix_ms`、`audit_backup_pending`；不产生额外文件。

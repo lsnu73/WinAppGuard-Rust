@@ -39,6 +39,7 @@ pub fn describe_error_code(code: u32) -> String {
         0x8032_0003 => "FWP_E_FILTER_NOT_FOUND".to_string(),
         0x8032_0007 => "FWP_E_SUBLAYER_NOT_FOUND".to_string(),
         0x8032_000A => "FWP_E_IN_USE（仍有过滤器引用该子层）".to_string(),
+        0x8032_0013 => "FWP_E_NET_EVENTS_DISABLED（网络诊断事件收集未启用）".to_string(),
         0x8032_0016 => "FWP_E_INCOMPATIBLE_TXN（持久/非持久生存期不兼容）".to_string(),
         0x8032_0023 => "FWP_E_NULL_DISPLAY_NAME".to_string(),
         other => format!("未知错误 0x{other:08X}"),

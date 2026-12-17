@@ -35,6 +35,8 @@ pub struct FirstRequestPromptView {
     #[serde(default)]
     pub active: bool,
     #[serde(default)]
+    pub allow_lan: bool,
+    #[serde(default)]
     pub pending: Vec<FirstRequestPromptDto>,
     #[serde(default)]
     pub history: Vec<FirstRequestPromptDto>,
@@ -50,6 +52,8 @@ pub struct FirstRequestPromptConfigureRequest {
     #[serde(default)]
     pub enabled: Option<bool>,
     #[serde(default)]
+    pub allow_lan: Option<bool>,
+    #[serde(default)]
     pub reset_baseline: Option<bool>,
 }
 
@@ -58,7 +62,7 @@ pub struct FirstRequestPromptConfigureRequest {
 pub struct FirstRequestPromptDecisionRequest {
     #[serde(default)]
     pub prompt_id: String,
-    /// allow / block / allow_target / block_target / ignore
+    /// allow / block / allow_target / ignore
     #[serde(default)]
     pub action: String,
     #[serde(default)]
@@ -80,11 +84,19 @@ mod tests {
         let view = FirstRequestPromptView {
             enabled: true,
             active: true,
+            allow_lan: true,
             pending: vec![FirstRequestPromptDto::default()],
             ..Default::default()
         };
         let back: FirstRequestPromptView =
             serde_json::from_str(&serde_json::to_string(&view).unwrap()).unwrap();
         assert_eq!(back, view);
+        let legacy: FirstRequestPromptView =
+            serde_json::from_str(r#"{"enabled":true,"active":false}"#).unwrap();
+        assert!(!legacy.allow_lan);
+        let configure: FirstRequestPromptConfigureRequest =
+            serde_json::from_str(r#"{"enabled":false,"allowLan":true}"#).unwrap();
+        assert_eq!(configure.enabled, Some(false));
+        assert_eq!(configure.allow_lan, Some(true));
     }
 }

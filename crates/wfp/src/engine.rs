@@ -80,6 +80,7 @@ pub struct FilterSpec {
     pub persistent: bool,
     pub app_path: Option<String>,
     pub ip_address: Option<IpAddr>,
+    pub ip_range: Option<(IpAddr, IpAddr)>,
     pub protocol: Option<u8>,
     pub port_range: Option<(u16, u16)>,
 }
@@ -102,6 +103,7 @@ impl FilterSpec {
             persistent: false,
             app_path: None,
             ip_address: None,
+            ip_range: None,
             protocol: None,
             port_range: None,
         }
@@ -124,6 +126,11 @@ impl FilterSpec {
 
     pub fn with_ip_address(mut self, ip_address: IpAddr) -> Self {
         self.ip_address = Some(ip_address);
+        self
+    }
+
+    pub fn with_ip_range(mut self, low: IpAddr, high: IpAddr) -> Self {
+        self.ip_range = Some((low, high));
         self
     }
 
@@ -413,8 +420,8 @@ impl WfpEngine {
             None
         };
 
-        let mut byte_arrays: Vec<FWP_BYTE_ARRAY16> = Vec::new();
-        let mut range_values: Vec<FWP_RANGE0> = Vec::new();
+        let mut byte_arrays: Vec<FWP_BYTE_ARRAY16> = Vec::with_capacity(4);
+        let mut range_values: Vec<FWP_RANGE0> = Vec::with_capacity(4);
 
         if let Some(ip) = spec.ip_address {
             match ip {
@@ -449,6 +456,67 @@ impl WfpEngine {
                     });
                 }
             }
+        }
+
+        if let Some((low, high)) = spec.ip_range {
+            match (low, high) {
+                (IpAddr::V4(low), IpAddr::V4(high)) => {
+                    range_values.push(FWP_RANGE0 {
+                        valueLow: FWP_VALUE0 {
+                            r#type: FWP_UINT32,
+                            Anonymous: FWP_VALUE0_0 {
+                                uint32: u32::from_ne_bytes(low.octets()),
+                            },
+                        },
+                        valueHigh: FWP_VALUE0 {
+                            r#type: FWP_UINT32,
+                            Anonymous: FWP_VALUE0_0 {
+                                uint32: u32::from_ne_bytes(high.octets()),
+                            },
+                        },
+                    });
+                }
+                (IpAddr::V6(low), IpAddr::V6(high)) => {
+                    byte_arrays.push(FWP_BYTE_ARRAY16 {
+                        byteArray16: low.octets(),
+                    });
+                    let low_ptr = byte_arrays.last_mut().unwrap() as *mut FWP_BYTE_ARRAY16;
+                    byte_arrays.push(FWP_BYTE_ARRAY16 {
+                        byteArray16: high.octets(),
+                    });
+                    let high_ptr = byte_arrays.last_mut().unwrap() as *mut FWP_BYTE_ARRAY16;
+                    range_values.push(FWP_RANGE0 {
+                        valueLow: FWP_VALUE0 {
+                            r#type: FWP_BYTE_ARRAY16_TYPE,
+                            Anonymous: FWP_VALUE0_0 {
+                                byteArray16: low_ptr,
+                            },
+                        },
+                        valueHigh: FWP_VALUE0 {
+                            r#type: FWP_BYTE_ARRAY16_TYPE,
+                            Anonymous: FWP_VALUE0_0 {
+                                byteArray16: high_ptr,
+                            },
+                        },
+                    });
+                }
+                _ => {
+                    return Err(WfpError::InvalidFilter(
+                        "IP 范围两端地址族必须一致".to_string(),
+                    ));
+                }
+            }
+            let last = range_values.last_mut().unwrap();
+            conditions.push(FWPM_FILTER_CONDITION0 {
+                fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                matchType: FWP_MATCH_RANGE,
+                conditionValue: FWP_CONDITION_VALUE0 {
+                    r#type: FWP_RANGE_TYPE,
+                    Anonymous: FWP_CONDITION_VALUE0_0 {
+                        rangeValue: last as *mut FWP_RANGE0,
+                    },
+                },
+            });
         }
 
         if let Some(protocol) = spec.protocol {
@@ -1059,6 +1127,32 @@ fn validate_spec_fields(spec: &FilterSpec) -> WfpResult<()> {
         if !ip_layer_matches_family(ip, &spec.layer_key) {
             return Err(WfpError::InvalidFilter(
                 "IP 地址与过滤器层协议族不匹配".to_string(),
+            ));
+        }
+    }
+    if let Some((low, high)) = spec.ip_range {
+        if spec.ip_address.is_some() {
+            return Err(WfpError::InvalidFilter(
+                "不能同时指定单一远端 IP 与远端 IP 范围".to_string(),
+            ));
+        }
+        if low.is_ipv4() != high.is_ipv4() {
+            return Err(WfpError::InvalidFilter(
+                "IP 范围两端地址族必须一致".to_string(),
+            ));
+        }
+        let numeric = |ip: IpAddr| match ip {
+            IpAddr::V4(v4) => u32::from(v4) as u128,
+            IpAddr::V6(v6) => u128::from(v6),
+        };
+        if numeric(low) > numeric(high) {
+            return Err(WfpError::InvalidFilter(
+                "IP 范围起点不能大于终点".to_string(),
+            ));
+        }
+        if !ip_layer_matches_family(low, &spec.layer_key) {
+            return Err(WfpError::InvalidFilter(
+                "IP 范围与过滤器层协议族不匹配".to_string(),
             ));
         }
     }
@@ -1722,6 +1816,88 @@ mod tests {
             ),
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn validate_spec_fields_checks_ip_range_family_and_order() {
+        let low = IpAddr::V4(Ipv4Addr::new(192, 168, 0, 0));
+        let high = IpAddr::V4(Ipv4Addr::new(192, 168, 255, 255));
+        let ok = FilterSpec::new(
+            build_filter_key("lan-range-ok"),
+            "AppGuard_Lan",
+            OUTBOUND_LAYERS[0],
+            FilterAction::Permit,
+            WEIGHT_ALLOW,
+        )
+        .with_ip_range(low, high);
+        assert!(validate_spec_fields(&ok).is_ok());
+
+        let wrong_layer = FilterSpec::new(
+            build_filter_key("lan-range-layer"),
+            "AppGuard_Lan",
+            OUTBOUND_LAYERS[1],
+            FilterAction::Permit,
+            WEIGHT_ALLOW,
+        )
+        .with_ip_range(low, high);
+        assert!(matches!(
+            validate_spec_fields(&wrong_layer),
+            Err(WfpError::InvalidFilter(_))
+        ));
+
+        let reversed = FilterSpec::new(
+            build_filter_key("lan-range-reversed"),
+            "AppGuard_Lan",
+            OUTBOUND_LAYERS[0],
+            FilterAction::Permit,
+            WEIGHT_ALLOW,
+        )
+        .with_ip_range(high, low);
+        assert!(matches!(
+            validate_spec_fields(&reversed),
+            Err(WfpError::InvalidFilter(_))
+        ));
+
+        let mixed_family = FilterSpec::new(
+            build_filter_key("lan-range-mixed"),
+            "AppGuard_Lan",
+            OUTBOUND_LAYERS[0],
+            FilterAction::Permit,
+            WEIGHT_ALLOW,
+        )
+        .with_ip_range(low, IpAddr::V6(Ipv6Addr::LOCALHOST));
+        assert!(matches!(
+            validate_spec_fields(&mixed_family),
+            Err(WfpError::InvalidFilter(_))
+        ));
+
+        let both = FilterSpec::new(
+            build_filter_key("lan-range-both"),
+            "AppGuard_Lan",
+            OUTBOUND_LAYERS[0],
+            FilterAction::Permit,
+            WEIGHT_ALLOW,
+        )
+        .with_ip_address(low)
+        .with_ip_range(low, high);
+        assert!(matches!(
+            validate_spec_fields(&both),
+            Err(WfpError::InvalidFilter(_))
+        ));
+
+        let v6_low = IpAddr::V6(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0));
+        let v6_high = IpAddr::V6(Ipv6Addr::new(
+            0xfdff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+        ));
+        let v6_ok = FilterSpec::new(
+            build_filter_key("lan-range-v6"),
+            "AppGuard_Lan",
+            OUTBOUND_LAYERS[1],
+            FilterAction::Permit,
+            WEIGHT_ALLOW,
+        )
+        .with_ip_range(v6_low, v6_high);
+        assert!(validate_spec_fields(&v6_ok).is_ok());
     }
 
     #[test]

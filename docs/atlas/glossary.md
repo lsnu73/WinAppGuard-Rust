@@ -42,7 +42,8 @@
 | IDS | 「Flow IDS」「行为检测」 | `crates/ids/src/analyzer.rs:IdsAnalyzer` | 基于 flow/DNS 滑动窗口的 beaconing/scan/lateral/dns/IOC 告警分析器 | Suricata 网络检测 |
 | ThreatFox IOC | 「IOC 库」「ThreatFox」 | `crates/ids/src/ioc.rs:ThreatFoxIocStore` | 本地 CSV 解析与 IP/域名 IOC 匹配、置信度过滤与旧库保留 | 在线威胁情报查询 |
 | 网络检测 | 「Suricata 检测」「eve.json 告警」 | `crates/svc/src/network_detect.rs:NetworkDetectionService` | 管理可选 Suricata 子进程、规则拼接、eve 增量读取与手动封禁的服务 | IDS 行为分析 |
-| 首次联网拦截询问 | 「首次请求弹窗」「first-request prompt」 | `crates/svc/src/first_request.rs:FirstRequestGuardService` | 拦截未知程序首次出站并生成四选一决策提示的动态守卫服务 | 新程序联网提醒（仅提醒/临时阻止） |
+| 首次联网拦截询问 | 「首次请求弹窗」「first-request prompt」 | `crates/svc/src/first_request.rs:FirstRequestGuardService` | 白名单防火墙服务：默认拦截未放行程序出站并生成联网申请提示，支持开关、局域网放行与决策规则 | 新程序联网提醒（仅提醒/临时阻止） |
+| 白名单防火墙 | 「防火墙开关」「默认拦截」「局域网流量」 | `crates/wfp/src/first_request.rs:FirstRequestSession` | 默认拦截全部出站，仅放行内置系统进程、持久 Allow 规则与用户开启的局域网范围的动态 WFP 会话 | 严格模式、普通 Allow/Block 规则 |
 | 目标IP规则 | 「仅允许目标」「remote_ip 规则」 | `crates/rules/src/model.rs:Rule::new_program_target` | 同时匹配程序路径与远端 IP 的规则；Allow 表示仅允许该目标，Block 表示仅阻止该目标 | 程序整规则、IP 黑名单 |
 | 主题模式 | 「跟随系统」「浅色/深色主题」 | `crates/ui/src/theme.rs:ThemeMode` | 界面主题三档（Auto/Light/Dark），Auto 读取系统 AppsUseLightTheme | 仅深色切换 |
 | 事件链裁决 | 「误报/已解决/允许/阻断」 | `crates/incidents/src/export.rs:verdict_incident` | 对事件链追加 verdict 节点/边并更新状态的显式裁决 | 告警已读/抑制 |

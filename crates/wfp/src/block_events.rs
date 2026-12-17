@@ -8,9 +8,10 @@ use std::slice;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
-    FwpmEngineClose0, FwpmEngineOpen0, FwpmNetEventSubscribe4, FwpmNetEventUnsubscribe0,
-    FWPM_NET_EVENT5, FWPM_NET_EVENT_SUBSCRIPTION0, FWPM_NET_EVENT_TYPE_CLASSIFY_DROP,
-    FWPM_SESSION0, FWP_IP_VERSION_V4,
+    FwpmEngineClose0, FwpmEngineOpen0, FwpmEngineSetOption0, FwpmNetEventSubscribe4,
+    FwpmNetEventUnsubscribe0, FWPM_ENGINE_COLLECT_NET_EVENTS, FWPM_NET_EVENT5,
+    FWPM_NET_EVENT_SUBSCRIPTION0, FWPM_NET_EVENT_TYPE_CLASSIFY_DROP, FWPM_SESSION0,
+    FWP_IP_VERSION_V4, FWP_UINT32, FWP_VALUE0, FWP_VALUE0_0,
 };
 
 const RPC_C_AUTHN_WINNT: u32 = 10;
@@ -81,6 +82,17 @@ where
     };
     if rc != 0 {
         return Err(map_error("FwpmEngineOpen0", rc));
+    }
+
+    let collect = collect_net_events_value();
+    // SAFETY: engine 有效，collect 在调用期间有效。
+    let rc = unsafe { FwpmEngineSetOption0(engine, FWPM_ENGINE_COLLECT_NET_EVENTS, &collect) };
+    if rc != 0 {
+        // SAFETY: 设置选项失败，关闭引擎会话。
+        unsafe {
+            FwpmEngineClose0(engine);
+        }
+        return Err(map_error("FwpmEngineSetOption0", rc));
     }
 
     let context = Box::into_raw(Box::new(CallbackHolder {
@@ -181,6 +193,13 @@ pub(crate) fn filetime_to_unix_ms(filetime: u64) -> i64 {
     (filetime / 10_000) as i64 - EPOCH_DIFF_MS
 }
 
+fn collect_net_events_value() -> FWP_VALUE0 {
+    FWP_VALUE0 {
+        r#type: FWP_UINT32,
+        Anonymous: FWP_VALUE0_0 { uint32: 1 },
+    }
+}
+
 fn session_key() -> GUID {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -208,6 +227,14 @@ mod tests {
     #[test]
     fn session_keys_are_nonzero() {
         assert!(!crate::guid::guid_is_zero(&session_key()));
+    }
+
+    #[test]
+    fn collect_net_events_value_enables_collection() {
+        let value = collect_net_events_value();
+        assert_eq!(value.r#type, FWP_UINT32);
+        // SAFETY: 刚刚构造的值类型为 FWP_UINT32。
+        assert_eq!(unsafe { value.Anonymous.uint32 }, 1);
     }
 
     #[test]

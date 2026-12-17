@@ -2291,7 +2291,7 @@ mod tests {
         // configure 是 Write：交互用户 NotElevated，提权可调用
         let configure = ServiceRequest::new(
             CONFIGURE_FIRST_REQUEST_PROMPTS,
-            json!({"enabled": true, "resetBaseline": false}),
+            json!({"enabled": true, "allowLan": true, "resetBaseline": false}),
         );
         let denied = router.dispatch(&configure);
         assert_eq!(
@@ -2300,6 +2300,9 @@ mod tests {
         );
         let allowed = router.dispatch_with_permissions(&configure, elevated);
         assert!(allowed.ok, "{allowed:?}");
+        let configured: contracts::FirstRequestPromptView =
+            serde_json::from_value(allowed.data).unwrap();
+        assert!(configured.allow_lan);
 
         // 注入待处理提示
         let (dir, exe) = temp_exe("firstreq");
@@ -2326,7 +2329,7 @@ mod tests {
         // decide 是 Alert：交互用户拒绝；owner 免提权允许
         let decide = ServiceRequest::new(
             DECIDE_FIRST_REQUEST_PROMPT,
-            json!({"promptId": prompt_id, "action": "block_target", "targetIp": "198.51.100.9"}),
+            json!({"promptId": prompt_id, "action": "allow"}),
         );
         let denied = router.dispatch(&decide);
         assert!(!denied.ok);
@@ -2338,21 +2341,18 @@ mod tests {
         assert!(allowed.ok, "{allowed:?}");
         let view: contracts::FirstRequestPromptView = serde_json::from_value(allowed.data).unwrap();
         assert!(view.pending.is_empty());
-        assert_eq!(view.history.last().unwrap().status, "blocked_target");
-        assert_eq!(
-            view.history.last().unwrap().decision_target.as_deref(),
-            Some("198.51.100.9")
-        );
+        assert_eq!(view.history.last().unwrap().status, "allowed");
+        assert!(view.history.last().unwrap().decision_target.is_none());
         assert!(backend
             .state()
             .applied
             .iter()
             .any(|name| name.contains("Allow")));
-        assert!(backend
+        assert!(!backend
             .state()
             .applied
             .iter()
-            .any(|name| name.contains("Block") && name.contains("198.51.100.9")));
+            .any(|name| name.contains("Block")));
 
         // 未知提示 → not_found
         let missing = router.dispatch_with_permissions(

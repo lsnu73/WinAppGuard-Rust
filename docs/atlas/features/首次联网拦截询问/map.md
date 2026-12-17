@@ -1,0 +1,21 @@
+# 隐性依赖与模块拓扑
+
+## 模块
+
+### 白名单防火墙链路  `crates/wfp/src/first_request.rs`、`crates/svc/src/first_request.rs`、`crates/svc/src/rules.rs`
+
+- 职责：把内置系统进程、持久 Allow 规则与可选局域网范围转换为动态 WFP 放行/默认阻止过滤器，并在 block 事件上生成申请提示与决策规则。
+- 隐性牵连：修改 `FirstRequestSession::start/refresh` 的 `allow_lan` 参数或 LAN 范围列表会同时影响 WFP 规格生成、`svc::first_request::refresh_session` 与局域网事件跳过判断；修改 `RuleManager::allows_program_any` 或 Allow 规则语义会影响提示去重；修改 `apply_first_request_decision` 的 allow/deny 语义会同时影响 `WfpBackend` 目标放行与前端弹窗按钮；事件订阅必须先启用 `FWPM_ENGINE_COLLECT_NET_EVENTS` 再启动动态会话，否则出现“阻断无提示”或 `0x80320013`。
+- 相关约束：[INV-016](../../invariants.md)、[INV-020](../../invariants.md)、[INV-031](../../invariants.md)
+- 代码索引：见 [README.md](README.md)
+- 易错点：见 [pitfalls/首次请求拦截必须先订阅阻断事件再启用会话.md](pitfalls/首次请求拦截必须先订阅阻断事件再启用会话.md)、[../../pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md](../../pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md)
+- 决策依据：见 [decisions/白名单防火墙默认拦截与局域网放行.md](decisions/白名单防火墙默认拦截与局域网放行.md)
+
+### 联网申请弹窗链路  `crates/ui/src/app.rs`、`crates/svc/src/first_request.rs`、`crates/contracts/src/prompt.rs`
+
+- 职责：服务端 pending 视图经由 IPC 轮询传递到界面，在独立视口窗口中展示并回传决策。
+- 隐性牵连：修改 `FirstRequestPromptView`/`FirstRequestPromptConfigureRequest` 字段（如 `allow_lan`/`allowLan`）必须同步 serde default 与 UI `firewall_controls`；主窗口关闭收进托盘依赖 `main_window_hidden`、`RequestPaintWhileHidden` 与 `App::logic` 200ms 重绘，改变隐藏/托盘逻辑或 1s 提示轮询会影响弹窗可见性；弹窗决策依赖 `DECIDE_FIRST_REQUEST_PROMPT` 的 Alert 权限与提权通道。
+- 相关约束：[INV-020](../../invariants.md)
+- 代码索引：见 [README.md](README.md)
+- 易错点：空 —— 暂无专属坑点
+- 决策依据：见 [decisions/联网申请弹窗使用独立视口.md](decisions/联网申请弹窗使用独立视口.md)
