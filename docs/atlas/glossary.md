@@ -46,6 +46,7 @@
 | 白名单防火墙 | 「防火墙开关」「默认拦截」「局域网流量」 | `crates/wfp/src/first_request.rs:FirstRequestSession` | 默认拦截全部出站，仅放行内置系统进程、持久 Allow 规则与用户开启的局域网范围的动态 WFP 会话 | 严格模式、普通 Allow/Block 规则 |
 | 目标IP规则 | 「仅允许目标」「remote_ip 规则」 | `crates/rules/src/model.rs:Rule::new_program_target` | 同时匹配程序路径与远端 IP 的规则；Allow 表示仅允许该目标，Block 表示仅阻止该目标 | 程序整规则、IP 黑名单 |
 | 主题模式 | 「跟随系统」「浅色/深色主题」 | `crates/ui/src/theme.rs:ThemeMode` | 界面主题三档（Auto/Light/Dark），Auto 读取系统 AppsUseLightTheme | 仅深色切换 |
+| 设计令牌 | 「design.rs」「色板」「design tokens」 | `crates/ui/src/design.rs:Palette` | 浅/深双色板与通用界面组件的唯一定义来源，所有页面经 `design::*` 取色与排版 | 页面内写死的颜色与布局 |
 | 事件链裁决 | 「误报/已解决/允许/阻断」 | `crates/incidents/src/export.rs:verdict_incident` | 对事件链追加 verdict 节点/边并更新状态的显式裁决 | 告警已读/抑制 |
 | 诊断包 | 「diagnostic bundle」「doctor」 | `crates/ui/src/cli.rs:run` | CLI 输出的状态/健康检查/环境/日志副本目录，不含私钥与受保护配置 | 服务数据备份 |
 | 严格模式范围放行 | 「按范围白名单」「StrictAllowEntry」 | `crates/rules/src/strict.rs:plan_strict_entries` | 将允许规则整理为(程序, RuleScope)条目，Any 覆盖窄范围、extras 强制 Any、跳过 remote_ip | 整程序放行 |

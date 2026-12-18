@@ -41,9 +41,10 @@
 | `crates/svc/src/selftest.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 控制面协议 | 临时管道端到端自检 |
 | `crates/ui/src/main.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 图形入口、单实例与 `--check` |
 | `crates/ui/src/app.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 联网权限、健康度与程序画像、反扫描、局域网安全、状态与日志存储 | 界面状态、各页面、通用表格、防护页子页签、设置与搜索 |
+| `crates/ui/src/design.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 设计令牌与通用组件（色板、面板、状态条、表单行、徽标、按钮、表格/控件视觉安装、标题粗体角色） |
 | `crates/ui/src/refresh.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 反扫描、局域网安全 | 统一刷新调度（含 AntiScan/Lan 任务） |
 | `crates/ui/src/i18n.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 中英文文案表 |
-| `crates/ui/src/theme.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 主题切换与中文字体回退 |
+| `crates/ui/src/theme.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 主题切换、中文字体与标题粗体字族回退、调用 `design::install` |
 | `crates/contracts/src/rules.rs` | [控制面协议](features/控制面协议/控制面协议.md) | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | 规则与严格模式 IPC DTO |
 | `crates/corelib/src/signature.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | Authenticode 签名校验 |
 | `crates/rules/src/lib.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 规则领域库导出 |

@@ -14,7 +14,7 @@
 ### 联网申请弹窗链路  `crates/ui/src/app.rs`、`crates/svc/src/first_request.rs`、`crates/contracts/src/prompt.rs`
 
 - 职责：服务端 pending 视图经由 IPC 轮询传递到界面，在独立视口窗口中展示并回传决策。
-- 隐性牵连：修改 `FirstRequestPromptView`/`FirstRequestPromptConfigureRequest` 字段（如 `allow_lan`/`allowLan`）必须同步 serde default、UI `firewall_controls` 与 `query.network-permissions` 聚合；主窗口关闭收进托盘依赖 `main_window_hidden`、`RequestPaintWhileHidden` 与 `App::logic` 200ms 重绘，改变隐藏/托盘逻辑或 1s 提示轮询会影响弹窗可见性；弹窗决策依赖 `DECIDE_FIRST_REQUEST_PROMPT` 的 Alert 权限与提权通道。
+- 隐性牵连：修改 `FirstRequestPromptView`/`FirstRequestPromptConfigureRequest` 字段（如 `allow_lan`/`allowLan`）必须同步 serde default、联网权限页防火墙表单行（`profiles_page`）与 `query.network-permissions` 聚合；主窗口关闭收进托盘依赖 `main_window_hidden`、`RequestPaintWhileHidden` 与 `App::logic` 200ms 重绘，改变隐藏/托盘逻辑或 1s 提示轮询会影响弹窗可见性；弹窗决策依赖 `DECIDE_FIRST_REQUEST_PROMPT` 的 Alert 权限与提权通道。
 - 相关约束：[INV-020](../../invariants.md)
 - 代码索引：见 [首次联网拦截询问.md](首次联网拦截询问.md)
 - 易错点：空 —— 暂无专属坑点
