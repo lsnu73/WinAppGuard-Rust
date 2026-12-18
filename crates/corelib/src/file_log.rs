@@ -2,6 +2,7 @@ use crate::clock::now_local;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
@@ -13,7 +14,7 @@ struct Inner {
     name: String,
     dir: PathBuf,
     retain_days: i64,
-    echo_stderr: bool,
+    stderr_tx: Option<SyncSender<Vec<u8>>>,
     gate: Mutex<()>,
 }
 
@@ -41,7 +42,7 @@ impl FileLog {
             name: name.into(),
             dir: dir.into(),
             retain_days,
-            echo_stderr: false,
+            stderr_tx: None,
             gate: Mutex::new(()),
         };
         let _ = fs::create_dir_all(&inner.dir);
@@ -52,9 +53,23 @@ impl FileLog {
         log
     }
 
+    /// 额外把日志回显到 stderr；使用有界后台队列，控制台暂停/选中时不会阻塞业务线程。
     pub fn with_stderr(mut self) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
-            inner.echo_stderr = true;
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);
+            if std::thread::Builder::new()
+                .name("wag-log-stderr".to_string())
+                .spawn(move || {
+                    let mut stderr = std::io::stderr();
+                    while let Ok(chunk) = rx.recv() {
+                        let _ = stderr.write_all(&chunk);
+                        let _ = stderr.flush();
+                    }
+                })
+                .is_ok()
+            {
+                inner.stderr_tx = Some(tx);
+            }
         }
         self
     }
@@ -99,8 +114,8 @@ impl FileLog {
         {
             let _ = file.write_all(line.as_bytes());
         }
-        if self.inner.echo_stderr {
-            let _ = std::io::stderr().write_all(line.as_bytes());
+        if let Some(tx) = &self.inner.stderr_tx {
+            let _ = tx.try_send(line.into_bytes());
         }
     }
 

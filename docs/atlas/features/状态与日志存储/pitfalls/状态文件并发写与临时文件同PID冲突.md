@@ -25,5 +25,5 @@
 
 ## 相关功能代码
 
-- 功能文档：[../README.md](../README.md)
+- 功能文档：[../状态与日志存储.md](../状态与日志存储.md)
 - 触发位置：`crates/corelib/src/state_file.rs:JsonStateFile::save`、`crates/processmon/src/profile.rs:ProgramProfileStore::save`

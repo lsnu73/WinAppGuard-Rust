@@ -36,5 +36,5 @@ P5/P6 新增 `antiscan`、`lan` crate 继续遵守短名且不命名为 `core`�
 
 ## 相关功能代码
 
-- 功能文档：[../README.md](../README.md)
+- 功能文档：[../状态与日志存储.md](../状态与日志存储.md)
 - 触发位置：`Cargo.toml` 工作区成员与 `crates/corelib/Cargo.toml` 包名 `name = "corelib"`
