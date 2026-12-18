@@ -25,5 +25,5 @@
 
 ## 相关功能代码
 
-- 功能文档：[../README.md](../README.md)
+- 功能文档：[../界面外壳与连接扫描.md](../界面外壳与连接扫描.md)
 - 触发位置：`Cargo.toml` 的 `eframe` 特性清单、`crates/ui/src/app.rs:WagApp::ui`

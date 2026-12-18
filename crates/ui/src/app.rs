@@ -82,6 +82,14 @@ const INCIDENT_ALERT_CONFIDENCE: i32 = 80;
 const PROMPT_HISTORY_LIMIT: usize = 50;
 const TRAFFIC_OK_COLOR: egui::Color32 = egui::Color32::from_rgb(0x2e, 0xa0, 0x43);
 
+static UI_CONTEXT: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
+fn request_ui_repaint() {
+    if let Some(ctx) = UI_CONTEXT.get() {
+        ctx.request_repaint();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum UiPage {
     Connections,
@@ -1734,6 +1742,12 @@ impl WagApp {
                 }
                 Err(err) => {
                     self.op_status = Some((false, format!("{}: {err}", msg.label)));
+                    if self
+                        .scheduler
+                        .force_start(RefreshTask::FirstRequestPrompt, self.now_ms())
+                    {
+                        self.spawn_first_request_query();
+                    }
                 }
             }
         }
@@ -1785,7 +1799,7 @@ impl WagApp {
             if self.page == UiPage::Dns && self.scheduler.force_start(RefreshTask::Dns, now) {
                 self.spawn_dns_query();
             }
-            self.refresh_protection_visible(now, false);
+            self.refresh_protection_visible(now, true);
             self.refresh_aux_visible(now, true);
             if self.page == UiPage::Traffic && self.scheduler.force_start(RefreshTask::Traffic, now)
             {
@@ -1981,6 +1995,7 @@ impl WagApp {
                     .status(timeout)
                     .map_err(|err| err.to_string());
                 let _ = tx.send(StatusMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -1996,6 +2011,7 @@ impl WagApp {
             .spawn(move || {
                 let result = fetch_rules();
                 let _ = tx.send(RulesMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2037,6 +2053,7 @@ impl WagApp {
                     companies,
                     elapsed_ms,
                 });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2054,6 +2071,7 @@ impl WagApp {
             .spawn(move || {
                 let result = fetch_query::<AuditQueryResult>(QUERY_AUDIT, params);
                 let _ = tx.send(AuditMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2072,6 +2090,7 @@ impl WagApp {
             .spawn(move || {
                 let result = fetch_query::<DnsQueryResult>(QUERY_DNS, params);
                 let _ = tx.send(DnsMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2089,6 +2108,7 @@ impl WagApp {
                 let result =
                     fetch_query::<ConfigIntegrityView>(QUERY_CONFIG_INTEGRITY, Value::Null);
                 let _ = tx.send(ConfigMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2118,6 +2138,7 @@ impl WagApp {
                             .map_err(|err| err.to_string())
                     });
                 let _ = tx.send(TrafficMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2134,6 +2155,7 @@ impl WagApp {
             .spawn(move || {
                 let result = fetch_query::<AntiScanView>(QUERY_ANTISCAN, Value::Null);
                 let _ = tx.send(AntiScanMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2159,6 +2181,7 @@ impl WagApp {
             .spawn(move || {
                 let result = fetch_query::<LanView>(QUERY_LAN, Value::Null);
                 let _ = tx.send(LanMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2175,6 +2198,7 @@ impl WagApp {
             .spawn(move || {
                 let result = fetch_query::<SecurityView>(QUERY_IPV6_SECURITY, Value::Null);
                 let _ = tx.send(Ipv6SecurityMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2191,6 +2215,7 @@ impl WagApp {
             .spawn(move || {
                 let result = fetch_query::<SecurityView>(QUERY_DNS_SECURITY, Value::Null);
                 let _ = tx.send(DnsSecurityMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2207,6 +2232,7 @@ impl WagApp {
             .spawn(move || {
                 let result = fetch_query::<SecurityView>(QUERY_NAME_RESOLUTION, Value::Null);
                 let _ = tx.send(NameResolutionMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2223,6 +2249,7 @@ impl WagApp {
             .spawn(move || {
                 let result = fetch_query::<IdsView>(QUERY_IDS_ALERTS, Value::Null);
                 let _ = tx.send(IdsMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2239,6 +2266,7 @@ impl WagApp {
                 let result =
                     fetch_query::<NetworkDetectionView>(QUERY_NETWORK_DETECTION, Value::Null);
                 let _ = tx.send(NetworkMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2259,6 +2287,7 @@ impl WagApp {
             .spawn(move || {
                 let result = fetch_query::<IncidentsView>(QUERY_INCIDENTS, params);
                 let _ = tx.send(IncidentsMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2279,6 +2308,7 @@ impl WagApp {
                     result,
                     verdict_label: None,
                 });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2323,6 +2353,7 @@ impl WagApp {
                     result,
                     verdict_label: Some(label),
                 });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2338,6 +2369,7 @@ impl WagApp {
                 let result =
                     fetch_query::<NetworkPermissionsView>(QUERY_NETWORK_PERMISSIONS, Value::Null);
                 let _ = tx.send(ProfilesMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2353,6 +2385,7 @@ impl WagApp {
             .spawn(move || {
                 let result = fetch_query::<DnsMonitorView>(QUERY_DNS_MONITOR, Value::Null);
                 let _ = tx.send(DnsMonitorMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2369,6 +2402,7 @@ impl WagApp {
                 let result =
                     fetch_query::<FirstRequestPromptView>(QUERY_FIRST_REQUEST_PROMPTS, Value::Null);
                 let _ = tx.send(FirstRequestMsg { result });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2410,6 +2444,7 @@ impl WagApp {
                     label: thread_label,
                     decided_prompt_id,
                 });
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2547,6 +2582,7 @@ impl WagApp {
             .spawn(move || {
                 let msg = work();
                 let _ = tx.send(msg);
+                request_ui_repaint();
             })
             .is_ok();
         if !spawned {
@@ -2803,6 +2839,7 @@ impl WagApp {
         self.nt_confirm_clear = None;
         self.ids_confirm_clear = false;
         self.network_confirm_clear = false;
+        self.request_manual_refresh(self.now_ms());
     }
 
     fn central_panel(&mut self, ui: &mut egui::Ui) {
@@ -3311,6 +3348,17 @@ impl WagApp {
             }
         });
         if let Some((params, label)) = update {
+            if let Some(view) = self.first_request_view.as_mut() {
+                if let Some(enabled) = params.get("enabled").and_then(Value::as_bool) {
+                    view.enabled = enabled;
+                    if !enabled {
+                        view.active = false;
+                    }
+                }
+                if let Some(allow_lan) = params.get("allowLan").and_then(Value::as_bool) {
+                    view.allow_lan = allow_lan;
+                }
+            }
             self.spawn_first_request_op(CONFIGURE_FIRST_REQUEST_PROMPTS, params, label, None);
         }
         if let Some(view) = &view {
@@ -3857,7 +3905,84 @@ impl WagApp {
                 permission_row_context_menu(response, program, lang, &mut pending);
             },
         );
+        if !self.op_in_flight {
+            for action in &pending {
+                self.apply_optimistic_permission_action(action);
+            }
+        }
         self.flush_actions(pending);
+    }
+
+    fn apply_optimistic_permission_action(&mut self, action: &PendingAction) {
+        let raw_path = action
+            .params
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if raw_path.is_empty() {
+            return;
+        }
+        let path = raw_path.strip_prefix(r"\\?\").unwrap_or(raw_path);
+        let rule_action = action
+            .params
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let Some(view) = self.profiles_view.as_mut() else {
+            return;
+        };
+        let mut changed = false;
+        for program in &mut view.programs {
+            let candidate = program.path.strip_prefix(r"\\?\").unwrap_or(&program.path);
+            if !candidate.eq_ignore_ascii_case(path) {
+                continue;
+            }
+            match action.command {
+                RULES_ADD_PROGRAM if rule_action == "allow" => {
+                    program.allowed = true;
+                    program.blocked = false;
+                    program.state = "allowed".to_string();
+                    changed = true;
+                }
+                RULES_ADD_PROGRAM if rule_action == "block" => {
+                    program.allowed = false;
+                    program.blocked = true;
+                    program.state = "blocked".to_string();
+                    changed = true;
+                }
+                RULES_DELETE_FOR_PROGRAM if rule_action == "allow" => {
+                    program.allowed = false;
+                    program.state = if program.blocked || program.blocked_count > 0 {
+                        "blocked"
+                    } else {
+                        "observed"
+                    }
+                    .to_string();
+                    changed = true;
+                }
+                _ => {}
+            }
+            break;
+        }
+        if changed {
+            view.pending_count = view
+                .programs
+                .iter()
+                .filter(|p| p.state == "pending")
+                .count();
+            view.blocked_count = view
+                .programs
+                .iter()
+                .filter(|p| p.state == "pending" || p.state == "blocked")
+                .count();
+            view.allowed_count = view
+                .programs
+                .iter()
+                .filter(|p| p.state == "allowed")
+                .count();
+        }
     }
 
     fn protection_page(&mut self, ui: &mut egui::Ui) {
@@ -5427,6 +5552,11 @@ impl WagApp {
                             .pick("关闭独立 DNS 监控", "Disable independent DNS monitor")
                             .to_string(),
                     });
+                    if let Some(view) = self.dns_monitor_view.as_mut() {
+                        view.settings.enabled = false;
+                        view.status.enabled = false;
+                        view.status.collecting = false;
+                    }
                 }
             }
             if self.dns_monitor_confirm_enable {
@@ -5447,6 +5577,10 @@ impl WagApp {
                                 .to_string(),
                         });
                         self.dns_monitor_confirm_enable = false;
+                        if let Some(view) = self.dns_monitor_view.as_mut() {
+                            view.settings.enabled = true;
+                            view.status.enabled = true;
+                        }
                     }
                     if ui.button(lang.pick("取消", "Cancel")).clicked() {
                         self.dns_monitor_confirm_enable = false;
@@ -8913,6 +9047,7 @@ impl eframe::App for WagApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let _ = UI_CONTEXT.set(ui.ctx().clone());
         if let Some(tray) = &self.tray {
             for action in tray.poll() {
                 match action {
@@ -10123,7 +10258,7 @@ fn connection_row_context_menu(
     let path = path.trim();
     response.container_context_menu(|ui| {
         ui.set_min_width(180.0);
-        let block_app_label = lang.pick("禁止该软件联网", "Block this program");
+        let block_app_label = lang.pick("取消联网权限", "Revoke network permission");
         let can_block_app = !path.is_empty();
         if ui
             .add_enabled(can_block_app, egui::Button::new(block_app_label))
