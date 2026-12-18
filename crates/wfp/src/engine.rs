@@ -426,14 +426,13 @@ impl WfpEngine {
         if let Some(ip) = spec.ip_address {
             match ip {
                 IpAddr::V4(v4) => {
-                    let addr = Ipv4Addr::from(v4.octets());
                     conditions.push(FWPM_FILTER_CONDITION0 {
                         fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
                         matchType: FWP_MATCH_EQUAL,
                         conditionValue: FWP_CONDITION_VALUE0 {
                             r#type: FWP_UINT32,
                             Anonymous: FWP_CONDITION_VALUE0_0 {
-                                uint32: u32::from_ne_bytes(addr.octets()),
+                                uint32: ipv4_wfp_value(v4),
                             },
                         },
                     });
@@ -465,13 +464,13 @@ impl WfpEngine {
                         valueLow: FWP_VALUE0 {
                             r#type: FWP_UINT32,
                             Anonymous: FWP_VALUE0_0 {
-                                uint32: u32::from_ne_bytes(low.octets()),
+                                uint32: ipv4_wfp_value(low),
                             },
                         },
                         valueHigh: FWP_VALUE0 {
                             r#type: FWP_UINT32,
                             Anonymous: FWP_VALUE0_0 {
-                                uint32: u32::from_ne_bytes(high.octets()),
+                                uint32: ipv4_wfp_value(high),
                             },
                         },
                     });
@@ -1223,6 +1222,11 @@ fn program_filter_specs(
     Ok(specs)
 }
 
+/// WFP 的 FWP_UINT32 IPv4 条件值按网络序数值存放（如 192.168.0.0 -> 0xC0A80000）。
+fn ipv4_wfp_value(addr: Ipv4Addr) -> u32 {
+    u32::from_be_bytes(addr.octets())
+}
+
 fn fwp_weight(value: &FWP_VALUE0) -> u64 {
     // SAFETY: 仅在 type 指示有效时读取对应 union 字段。
     unsafe {
@@ -1816,6 +1820,21 @@ mod tests {
             ),
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ipv4_filter_values_use_network_order_numbers() {
+        assert_eq!(
+            ipv4_wfp_value(Ipv4Addr::new(192, 168, 0, 0)),
+            0xC0A8_0000
+        );
+        let low = ipv4_wfp_value(Ipv4Addr::new(10, 0, 0, 0));
+        let high = ipv4_wfp_value(Ipv4Addr::new(10, 255, 255, 255));
+        assert_eq!((low, high), (0x0A00_0000, 0x0AFF_FFFF));
+        let public = ipv4_wfp_value(Ipv4Addr::new(47, 102, 128, 206));
+        assert!(!(low..=high).contains(&public), "公网 IP 不应落入 10/8 范围");
+        let lan = ipv4_wfp_value(Ipv4Addr::new(192, 168, 30, 57));
+        assert!((0xC0A8_0000..=0xC0A8_FFFF).contains(&lan));
     }
 
     #[test]

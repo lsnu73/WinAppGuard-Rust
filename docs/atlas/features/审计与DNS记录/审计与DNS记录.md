@@ -51,7 +51,7 @@
 
 - 环境变量：沿用 `WAG_SERVICE_DATA_DIR` 覆盖服务数据目录；无新增环境变量。
 - 第三方：`rusqlite` 0.32（bundled SQLite）；Windows API 使用 `dnsapi` 缓存查询与 ETW/TDH 会话，均在本机执行，不发起外部网络请求。
-- 数据表：`audit_events`（时间、类型、进程路径、远端地址、完整 JSON payload）、`dns_events`（时间、PID、进程路径/名称、查询域名、状态、事件 ID）；同库还有流量累计表 `traffic_programs`/`traffic_adapters`，语义见 [流量统计](../流量统计/README.md)。
+- 数据表：`audit_events`（时间、类型、进程路径、远端地址、完整 JSON payload）、`dns_events`（时间、PID、进程路径/名称、查询域名、状态、事件 ID）；同库还有流量累计表 `traffic_programs`/`traffic_adapters`，语义见 [流量统计](../流量统计/流量统计.md)。
 
 ## 7. 已知限制与注意事项
 

@@ -15,7 +15,7 @@
 - 引擎入口：`crates/wfp/src/engine.rs:WfpEngine::open` 调 `FwpmEngineOpen0`，`dynamic` 为真时设置 `FWPM_SESSION_FLAG_DYNAMIC`；Drop 关闭引擎句柄。
 - 子层：`WfpEngine::ensure_sublayer` 先 `read_sublayer`，不存在时用固定 `SUBLAYER_KEY`、`SUBLAYER_WEIGHT`（0xFFFF）和持久标志调用 `FwpmSubLayerAdd0`，优先附带 `dacl::protective_security_descriptor`，失败时退回系统默认安全描述符再读取。
 - 程序过滤器：`WfpEngine::add_program_filter` / `add_program_filter_scoped` 调用 `program_filter_specs(_scoped)` 校验特性名与程序路径（阻止规则额外检查受保护进程），为 `OUTBOUND_LAYERS`（V4/V6）生成 `FilterSpec`，键由 `build_filter_key` 计算，描述由 `filter_description` 拼成 `AppGuard|1|<Feature>|<detail>|<path>`；持久请求先过 `ensure_persistent_allowed`，再在 `run_in_transaction` 中删同 key 旧过滤器并写入。
-- 条件与作用域：`FilterSpec` 支持 `ip_address` 单一远端地址、`ip_range` 起止地址范围、`protocol` 与 `port_range`；`add_filter_raw` 对 IPv4 使用 `u32`、IPv6 使用 `FWP_BYTE_ARRAY16`，范围条件使用 `FWP_RANGE0 + FWP_MATCH_RANGE`；`validate_spec_fields` 校验名称/路径非空、地址与层协议族匹配、范围两端同族且起点不大于终点、允许边界层、端口范围需协议，并拒绝同时设置单一地址与地址范围。
+- 条件与作用域：`FilterSpec` 支持 `ip_address` 单一远端地址、`ip_range` 起止地址范围、`protocol` 与 `port_range`；`add_filter_raw` 对 IPv4 条件值统一经 `ipv4_wfp_value` 按网络序数值编码（如 `192.168.0.0 -> 0xC0A80000`），IPv6 使用 `FWP_BYTE_ARRAY16`，范围条件使用 `FWP_RANGE0 + FWP_MATCH_RANGE`；`validate_spec_fields` 校验名称/路径非空、地址与层协议族匹配、范围两端同族且起点不大于终点、允许边界层、端口范围需协议，并拒绝同时设置单一地址与地址范围。
 - IP 与入站封禁：`add_ip_block` 按地址族选出站层写 `RuleIp` 阻止；`add_inbound_ip_block` 按地址族选 `INBOUND_LAYERS` 写非持久入站阻止，键由 `inbound_ip_filter_key(feature, address, layer)` 生成。
 - 目标 IP 过滤器：`add_program_target_filter_scoped` 仅写目标 IP 所属协议族一层，键由 `program_target_filter_key` 生成；`delete_program_target_filter` 按 key 清理。
 - 严格模式：`crates/wfp/src/strict.rs:StrictSession::start` 打开动态引擎、确保子层后写入白名单放行与两条阻止全部过滤器；`refresh` 用 `replace_filters` 在同一事务替换旧过滤器，Drop 关闭动态引擎撤销全部会话过滤器。
@@ -26,7 +26,7 @@
 
 | 文件 | 角色 | 关键符号 | 依赖与备注 |
 |---|---|---|---|
-| `crates/wfp/src/engine.rs` | WFP 会话、子层、过滤器与事务封装 | `WfpEngine`、`FilterSpec`、`with_ip_range`、`add_program_filter_scoped`、`add_program_target_filter_scoped`、`validate_spec_fields` | 依赖 Win32 WFP API、`guid`、`naming`、`protection`、`dacl` |
+| `crates/wfp/src/engine.rs` | WFP 会话、子层、过滤器与事务封装 | `WfpEngine`、`FilterSpec`、`with_ip_range`、`add_program_filter_scoped`、`add_program_target_filter_scoped`、`validate_spec_fields`、`ipv4_wfp_value` | 依赖 Win32 WFP API、`guid`、`naming`、`protection`、`dacl`；IPv4 条件值按网络序数值编码 |
 | `crates/wfp/src/first_request.rs` | 白名单防火墙动态会话 | `FirstRequestSession`、`build_specs`、`lan_ipv4_ranges`、`lan_ipv6_ranges`、`is_lan_address` | 放行内置程序与可选局域网范围 + 双栈 block-all |
 | `crates/wfp/src/block_events.rs` | WFP 拦截事件订阅与路径规范化 | `subscribe_block_events`、`collect_net_events_value`、`normalize_process_path`、`device_path_to_dos`、`BlockEvent`、`BlockSubscription` | 订阅前启用网络事件收集；独立引擎会话；盘符映射使用 OnceLock 缓存；需要管理员权限 |
 | `crates/wfp/src/error.rs` | WFP 错误映射 | `WfpError`、`map_error`、`describe_error_code` | 含 `FWP_E_NET_EVENTS_DISABLED` |
@@ -63,7 +63,7 @@
 - 非管理员下 `FwpmEngineOpen0` 可能成功，但枚举或写入返回 `AccessDenied`，调用方必须按操作结果处理而非只看 open。
 - 规则元数据与分组/到期由服务端 `RuleManager` 保存，WFP 只承载执行过滤器；旧 C# WFP 过滤器迁移与篡改自动重建尚未实现。
 - 修改子层 GUID、权重、描述前缀或过滤器键种子会导致既有持久过滤器无法识别和清理；新增 LAN 范围过滤器 key 使用 `first-request|lan-allow|...`，不得与程序放行 key 冲突，见 [map.md](../../map.md)。
-- 局域网范围放行覆盖 IPv4 私网/回环/链路本地/组播/广播与 IPv6 回环/ULA/链路本地/组播，范围列表变化需同步 `is_lan_address` 与规格生成测试。
+- 局域网范围放行覆盖 IPv4 私网/链路本地/组播/广播与 IPv6 ULA/链路本地/组播，回环 `127.0.0.0/8` 与 `::1` 不在放行范围；范围列表变化需同步 `is_lan_address` 与规格生成测试。
 
 ## 8. 业务规则
 
@@ -85,4 +85,5 @@
 - [入站IP封禁层与地址族校验](../../pitfalls/入站IP封禁层与地址族校验.md) —— 过滤规格校验必须允许同协议族的入站授权层，否则入站封禁写入被拒绝。
 - [WFP网络事件订阅未启用事件收集导致0x80320013](../../pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md) —— 订阅 CLASSIFY_DROP 前必须先调用 `FwpmEngineSetOption0` 启用 `FWPM_ENGINE_COLLECT_NET_EVENTS`。
 - [WFP事件进程路径为NT设备路径需先转盘符](../../pitfalls/WFP事件进程路径为NT设备路径需先转盘符.md) —— 事件 `appId` 为 `\Device\HarddiskVolumeN\...`，直接 `std::path::absolute` 会生成不存在的 `C:\device\...` 路径，解析时必须先经 `normalize_process_path`。
+- [IPv4过滤条件字节序颠倒导致局域网放行匹配公网](../../pitfalls/IPv4过滤条件字节序颠倒导致局域网放行匹配公网.md) —— IPv4 `FWP_UINT32` 条件必须按网络序数值编码，`from_ne_bytes` 会把 `10/8` 放大成几乎覆盖全部 IPv4 的放行范围。
 - [目标IP规则需程序与远端地址双条件](../../pitfalls/目标IP规则需程序与远端地址双条件.md) —— 程序+目标需双条件过滤器，并依赖默认拦截会话阻止其余流量。

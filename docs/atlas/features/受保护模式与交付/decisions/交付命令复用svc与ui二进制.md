@@ -26,5 +26,5 @@
 
 ## 相关功能代码
 
-- 功能文档：[../README.md](../README.md)、[../features/界面外壳与连接扫描/README.md](../../界面外壳与连接扫描/README.md)
+- 功能文档：[../受保护模式与交付.md](../受保护模式与交付.md)、[../features/界面外壳与连接扫描/界面外壳与连接扫描.md](../../界面外壳与连接扫描/界面外壳与连接扫描.md)
 - 核心文件：`crates/svc/src/main.rs:main`、`crates/svc/src/scm.rs:uninstall_service`、`crates/svc/src/migration.rs:run_legacy_migration`、`crates/ui/src/cli.rs:parse_args`、`crates/ui/src/cli.rs:run`

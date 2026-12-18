@@ -28,5 +28,5 @@
 
 ## 相关功能代码
 
-- 功能文档：[../README.md](../README.md)
+- 功能文档：[../IP归属查询.md](../IP归属查询.md)
 - 触发位置：`crates/ui/src/ip_ownership.rs:is_queryable`、`crates/ui/src/ip_ownership.rs:IpOwnershipService::lookup_or_enqueue`、`crates/ui/src/app.rs:ownership_tooltip`

@@ -122,12 +122,8 @@ pub(crate) fn build_specs(permitted: &[String], allow_lan: bool) -> Vec<FilterSp
     specs
 }
 
-pub fn lan_ipv4_ranges() -> [(Ipv4Addr, Ipv4Addr); 7] {
+pub fn lan_ipv4_ranges() -> [(Ipv4Addr, Ipv4Addr); 6] {
     [
-        (
-            Ipv4Addr::new(127, 0, 0, 0),
-            Ipv4Addr::new(127, 255, 255, 255),
-        ),
         (Ipv4Addr::new(10, 0, 0, 0), Ipv4Addr::new(10, 255, 255, 255)),
         (
             Ipv4Addr::new(172, 16, 0, 0),
@@ -152,9 +148,8 @@ pub fn lan_ipv4_ranges() -> [(Ipv4Addr, Ipv4Addr); 7] {
     ]
 }
 
-pub fn lan_ipv6_ranges() -> [(Ipv6Addr, Ipv6Addr); 4] {
+pub fn lan_ipv6_ranges() -> [(Ipv6Addr, Ipv6Addr); 3] {
     [
-        (Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST),
         (
             Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0),
             Ipv6Addr::new(
@@ -344,7 +339,7 @@ mod tests {
                     .unwrap_or(false)
             })
             .collect();
-        assert_eq!(lan_specs.len(), 11);
+        assert_eq!(lan_specs.len(), 9);
         for spec in lan_specs {
             assert_eq!(spec.action, FilterAction::Permit);
             assert_eq!(spec.weight, WEIGHT_ALLOW);
@@ -366,16 +361,14 @@ mod tests {
     }
 
     #[test]
-    fn lan_address_classification_covers_private_loopback_and_public() {
+    fn lan_address_classification_covers_private_and_excludes_loopback_and_public() {
         for address in [
-            "127.0.0.1",
             "10.1.2.3",
             "172.16.0.1",
             "172.31.255.254",
             "192.168.1.1",
             "169.254.1.2",
             "224.0.0.251",
-            "::1",
             "fc00::1",
             "fd12:3456::1",
             "fe80::1",
@@ -384,6 +377,8 @@ mod tests {
             assert!(is_lan_address(address), "{address} 应属于局域网");
         }
         for address in [
+            "127.0.0.1",
+            "::1",
             "8.8.8.8",
             "203.0.113.9",
             "172.32.0.1",
@@ -391,7 +386,7 @@ mod tests {
             "",
             "bad",
         ] {
-            assert!(!is_lan_address(address), "{address} 不应属于局域网");
+            assert!(!is_lan_address(address), "{address} 不应属于局域网放行范围");
         }
     }
 

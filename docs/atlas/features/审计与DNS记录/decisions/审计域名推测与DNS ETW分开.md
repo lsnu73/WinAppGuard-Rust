@@ -28,5 +28,5 @@ P7–P9 复核：`DnsService::add_query_observer` 允许 IDS/事件链只读订�
 
 ## 相关功能代码
 
-- 功能文档：[../README.md](../README.md)
+- 功能文档：[../审计与DNS记录.md](../审计与DNS记录.md)
 - 核心文件：`crates/svc/src/records.rs:DomainIndex`、`crates/corelib/src/dnscache.rs:read_dns_cache_snapshot`、`crates/corelib/src/dns_etw.rs:DnsEtwMonitor`

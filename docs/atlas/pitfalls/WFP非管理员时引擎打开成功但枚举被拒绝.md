@@ -37,5 +37,5 @@ P4–P6 复核降级语义，新安全服务沿用失败日志/状态降级而�
 
 ## 相关功能代码
 
-- 功能文档：[../features/WFP过滤封装/README.md](../features/WFP过滤封装/README.md)
+- 功能文档：[../features/WFP过滤封装/WFP过滤封装.md](../features/WFP过滤封装/WFP过滤封装.md)
 - 触发位置：`crates/wfp/src/engine.rs:WfpEngine::open`、`crates/wfp/src/engine.rs:WfpEngine::list_our_filters`、`crates/svc/src/rules.rs:WfpBackend`

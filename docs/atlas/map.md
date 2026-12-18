@@ -12,7 +12,7 @@
 - 关键依赖：`ui/svc` → `contracts`；`contracts` 不依赖其他业务 crate。
 - 隐性牵连：修改命令名、错误码字符串、`StatusPayload` 字段、规则/记录/流量/安全 DTO 参数名或 `PROTOCOL_VERSION` 必须同步 `crates/svc/src/router.rs`、`crates/svc/src/control_plane.rs`、`crates/svc/src/selftest.rs`、`crates/contracts/src/client.rs` 与 `crates/ui/src/app.rs`，否则管道握手、各功能反序列化或写操作命令校验会静默失败；`crates/contracts/src/security.rs` DTO 被 P4/P5/P6 页面与服务端共享；ids.rs/network.rs/incidents.rs/prompt.rs/protected.rs 被 P7–P9 服务与 UI 共享；dnsmon.rs 与 process.rs 分别被独立 DNS 监控、健康度/画像页与对应路由/状态字段共享。修改 `RuleDto.remote_ip`、`StatusPayload` 新字段、`AuthEnvelope` 或签名辅助 `request_signing_bytes` 必须同步服务端验签、UI 签名器、规则导入导出与 CLI。
 - 相关约束：[INV-001](invariants.md)、[INV-002](invariants.md)
-- 代码索引：见 [features/控制面协议/README.md](features/控制面协议/README.md)、[features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)、[features/审计与DNS记录/README.md](features/审计与DNS记录/README.md)、[features/流量统计/README.md](features/流量统计/README.md)、[features/独立DNS监控/README.md](features/独立DNS监控/README.md)
+- 代码索引：见 [features/控制面协议/控制面协议.md](features/控制面协议/控制面协议.md)、[features/规则管理与严格模式/规则管理与严格模式.md](features/规则管理与严格模式/规则管理与严格模式.md)、[features/审计与DNS记录/审计与DNS记录.md](features/审计与DNS记录/审计与DNS记录.md)、[features/流量统计/流量统计.md](features/流量统计/流量统计.md)、[features/独立DNS监控/独立DNS监控.md](features/独立DNS监控/独立DNS监控.md)
 - 易错点：无专属条目，协议权限失败关闭要求见 [invariants.md](invariants.md)
 - 决策依据：见 [decisions/协议采用v5并保留受保护模式签名位.md](decisions/协议采用v5并保留受保护模式签名位.md)
 
@@ -25,7 +25,7 @@
 - 隐性牵连：修改 `AppPaths` 默认目录或环境变量名会改变服务日志、界面设置、rules-state.json、winappguard.db、audit-settings.json、config/ 与基线文档位置，需同步 [system-resources.md](system-resources.md) 与 `crates/corelib/src/paths.rs`；修改 `port_from_raw`、进程路径缓存、`verify_authenticode` 或 `file_company_name` 语义会影响连接页展示与进程公司悬浮提示；修改 `DnsQueryEvent` 字段或 `DnsEtwMonitor` 订阅接口会影响 DNS 服务与审计；修改 `query_process_path` 公开导出会影响连接页与流量端口归属；修改 `JsonStateFile` 外壳格式会影响设置/规则/配置状态兼容；修改 `boot_time_unix_ms` 会影响「下次重启」规则到期判断。
 - 隐性牵连（兼容修复）：`JsonStateFile::load` 的 BOM 剥离与 envelope 防误读影响所有 JSON 状态；旧 C# SQLite 迁移只在 `history::HistoryDb::open` 内完成，新增旧表转换需同步 `legacy_table_names`/`migrate_legacy_csharp_schema` 与 `legacy_migration_tests.rs`；只读旧文件依赖各服务 `last_persisted` 比较跳过无效保存，见 [pitfalls/旧Csharp数据库与状态文件兼容.md](features/审计与DNS记录/pitfalls/旧Csharp数据库与状态文件兼容.md)。
 - 相关约束：[INV-007](invariants.md)
-- 代码索引：见 [features/状态与日志存储/README.md](features/状态与日志存储/README.md) 与 [features/界面外壳与连接扫描/README.md](features/界面外壳与连接扫描/README.md)
+- 代码索引：见 [features/状态与日志存储/状态与日志存储.md](features/状态与日志存储/状态与日志存储.md) 与 [features/界面外壳与连接扫描/界面外壳与连接扫描.md](features/界面外壳与连接扫描/界面外壳与连接扫描.md)
 - 易错点：见 [pitfalls/crate命名为core导致派生宏解析失败.md](features/状态与日志存储/pitfalls/crate命名为core导致派生宏解析失败.md)、[pitfalls/TCP端口字节序解码错误.md](features/界面外壳与连接扫描/pitfalls/TCP端口字节序解码错误.md)
 - 决策依据：空 —— 暂无顶层决策记录
 
@@ -35,10 +35,10 @@
 - 职责：封装 Windows Filtering Platform，提供会话、子层、过滤器 CRUD、DACL 巡检和受保护进程校验。
 - 对外暴露：`WfpEngine`、`FilterSpec`、`FilterAction`、`SUBLAYER_KEY`、`OUTBOUND_LAYERS`、`INBOUND_LAYERS`、`build_filter_key`、`ip_filter_key`、`inbound_ip_filter_key`、`program_target_filter_key`、`WEIGHT_ALLOW_TARGET`、`add_program_target_filter_scoped`、`FirstRequestSession`、`validate_program_path`、`wfp-smoke` 二进制。
 - 关键依赖：`svc` 与 `rules` → `wfp`；`wfp` 只依赖 `windows-sys`、`sha2`、`thiserror`。
-- 隐性牵连：修改 `crates/wfp/src/guid.rs:SUBLAYER_KEY`、`SUBLAYER_WEIGHT`、`build_filter_key` 种子格式或 `crates/wfp/src/naming.rs:DESCRIPTION_ROOT` 会导致既有持久过滤器失联且清理不到；修改 `StrictSession` 的 `strict|allow`/`strict|blockall` 键种子或权重排序会影响严格模式放行与阻止全部；修改 `crates/wfp/src/engine.rs:validate_spec_fields`/`INBOUND_LAYERS`/`add_inbound_ip_block` 会影响反扫描与局域网入站临时封禁的地址族与层校验；修改 `program_target_filter_key`/目标过滤器权重/`FirstRequestSession` 会同时影响目标 IP 规则与首次请求拦截语义（见坑点文档）；修改 `crates/wfp/src/block_events.rs` 的事件解析、回调语义或网络事件收集选项会影响审计拦截记录与首次请求弹窗；修改 `FilterSpec::ip_range`/范围条件或 `FirstRequestSession` 的 LAN 范围列表会同时影响白名单局域网放行与环境判断；修改 `PIPE_SDDL` 在 `svc` 而非本 crate，但 `wfp::dacl` 的 SDDL 解析被控制面复用。
+- 隐性牵连：修改 `crates/wfp/src/guid.rs:SUBLAYER_KEY`、`SUBLAYER_WEIGHT`、`build_filter_key` 种子格式或 `crates/wfp/src/naming.rs:DESCRIPTION_ROOT` 会导致既有持久过滤器失联且清理不到；修改 `StrictSession` 的 `strict|allow`/`strict|blockall` 键种子或权重排序会影响严格模式放行与阻止全部；修改 `crates/wfp/src/engine.rs:validate_spec_fields`/`INBOUND_LAYERS`/`add_inbound_ip_block` 会影响反扫描与局域网入站临时封禁的地址族与层校验；修改 `crates/wfp/src/engine.rs:ipv4_wfp_value` 或 IPv4 `FWP_UINT32` 条件编码会同时影响局域网范围放行、目标 IP 规则与 IP 封禁；修改 `program_target_filter_key`/目标过滤器权重/`FirstRequestSession` 会同时影响目标 IP 规则与首次请求拦截语义（见坑点文档）；修改 `crates/wfp/src/block_events.rs` 的事件解析、回调语义或网络事件收集选项会影响审计拦截记录与首次请求弹窗；修改 `FilterSpec::ip_range`/范围条件或 `FirstRequestSession` 的 LAN 范围列表会同时影响白名单局域网放行与环境判断；修改 `PIPE_SDDL` 在 `svc` 而非本 crate，但 `wfp::dacl` 的 SDDL 解析被控制面复用。
 - 相关约束：[INV-004](invariants.md)、[INV-005](invariants.md)、[INV-006](invariants.md)、[INV-031](invariants.md)
-- 代码索引：见 [features/WFP过滤封装/README.md](features/WFP过滤封装/README.md)、[features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)、[features/首次联网拦截询问/README.md](features/首次联网拦截询问/README.md)、[features/反扫描/README.md](features/反扫描/README.md)、[features/审计与DNS记录/README.md](features/审计与DNS记录/README.md)
-- 易错点：见 [pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md](pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md)、[pitfalls/入站IP封禁层与地址族校验.md](pitfalls/入站IP封禁层与地址族校验.md)、[pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md](pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md)、[pitfalls/WFP事件进程路径为NT设备路径需先转盘符.md](pitfalls/WFP事件进程路径为NT设备路径需先转盘符.md)
+- 代码索引：见 [features/WFP过滤封装/WFP过滤封装.md](features/WFP过滤封装/WFP过滤封装.md)、[features/规则管理与严格模式/规则管理与严格模式.md](features/规则管理与严格模式/规则管理与严格模式.md)、[features/首次联网拦截询问/首次联网拦截询问.md](features/首次联网拦截询问/首次联网拦截询问.md)、[features/反扫描/反扫描.md](features/反扫描/反扫描.md)、[features/审计与DNS记录/审计与DNS记录.md](features/审计与DNS记录/审计与DNS记录.md)
+- 易错点：见 [pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md](pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md)、[pitfalls/入站IP封禁层与地址族校验.md](pitfalls/入站IP封禁层与地址族校验.md)、[pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md](pitfalls/WFP网络事件订阅未启用事件收集导致0x80320013.md)、[pitfalls/WFP事件进程路径为NT设备路径需先转盘符.md](pitfalls/WFP事件进程路径为NT设备路径需先转盘符.md)、[pitfalls/IPv4过滤条件字节序颠倒导致局域网放行匹配公网.md](pitfalls/IPv4过滤条件字节序颠倒导致局域网放行匹配公网.md)
 - 决策依据：见 [decisions/WFP过滤器使用确定性键与V4V6事务.md](features/WFP过滤封装/decisions/WFP过滤器使用确定性键与V4V6事务.md)
 
 ### rules
@@ -49,7 +49,7 @@
 - 关键依赖：`svc` → `rules`；`rules` 依赖 `contracts` 与 `wfp::validate_program_path`，不打开 WFP 会话。
 - 隐性牵连：修改 `Rule` 序列化字段（含 `remote_ip`）会改变 rules-state.json schema 1 与导出 `RemoteIp` 字段，需同步 `RuleManager`/WFP 后端/UI 规则页兼容；修改规则名生成或 `RuleExpiry::encode` 格式会改变服务端规则名/过滤器键与导出文件；修改 `RuleScope` 解析需兼容旧 4 段标记。
 - 相关约束：[INV-004](invariants.md)、[INV-010](invariants.md)
-- 代码索引：见 [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)、[features/首次联网拦截询问/README.md](features/首次联网拦截询问/README.md)
+- 代码索引：见 [features/规则管理与严格模式/规则管理与严格模式.md](features/规则管理与严格模式/规则管理与严格模式.md)、[features/首次联网拦截询问/首次联网拦截询问.md](features/首次联网拦截询问/首次联网拦截询问.md)
 - 易错点：空 —— 暂无专属坑点
 - 决策依据：见 [decisions/规则元数据由服务端状态文件权威保存.md](decisions/规则元数据由服务端状态文件权威保存.md)
 
@@ -61,7 +61,7 @@
 - 关键依赖：`svc` → `history` → `contracts` + `rusqlite`；界面不依赖本 crate。
 - 隐性牵连：修改表结构或 schema 版本会影响已存在的 `winappguard.db`，当前 v1→v2 幂等迁移已加事件链三表，新增表必须继续幂等迁移；修改查询字段/排序会同步影响 `AuditService::query`、`DnsService::query` 与 UI 记录页；修改 `traffic_programs`/`traffic_adapters` 列会影响流量累计跨重启恢复；`open_in_memory` 用于服务打开磁盘库失败时的降级路径。
 - 相关约束：[INV-011](invariants.md)
-- 代码索引：见 [features/审计与DNS记录/README.md](features/审计与DNS记录/README.md)、[features/流量统计/README.md](features/流量统计/README.md)、[features/事件链/README.md](features/事件链/README.md)
+- 代码索引：见 [features/审计与DNS记录/审计与DNS记录.md](features/审计与DNS记录/审计与DNS记录.md)、[features/流量统计/流量统计.md](features/流量统计/流量统计.md)、[features/事件链/事件链.md](features/事件链/事件链.md)
 - 易错点：空 —— 暂无专属坑点
 - 决策依据：见 [decisions/历史数据库统一服务端写入.md](decisions/历史数据库统一服务端写入.md)
 
@@ -73,7 +73,7 @@
 - 关键依赖：`svc` → `npcap`；`npcap` 只依赖 Windows API 动态加载，不依赖其它业务 crate；流量统计、反扫描、局域网安全通过 `svc` 各自打开独立 `NpcapSession` 复用该封装。
 - 隐性牵连：修改 `is_active_non_loopback`/`PCAP_IF_*` 会直接影响流量、反扫描与局域网网卡选择（见 pitfall）；修改 `parse_packet` 会影响流量统计；修改 `NpcapSession` 接口会影响流量、反扫描与局域网三处抓包线程。
 - 相关约束：[INV-013](invariants.md)、[INV-014](invariants.md)
-- 代码索引：见 [features/流量统计/README.md](features/流量统计/README.md)、[features/反扫描/README.md](features/反扫描/README.md)、[features/局域网安全/README.md](features/局域网安全/README.md)
+- 代码索引：见 [features/流量统计/流量统计.md](features/流量统计/流量统计.md)、[features/反扫描/反扫描.md](features/反扫描/反扫描.md)、[features/局域网安全/局域网安全.md](features/局域网安全/局域网安全.md)
 - 易错点：见 [pitfalls/Npcap设备flags常量与实机相反.md](features/流量统计/pitfalls/Npcap设备flags常量与实机相反.md)
 - 决策依据：见 [decisions/流量统计唯一口径使用Npcap.md](decisions/流量统计唯一口径使用Npcap.md)
 
@@ -85,7 +85,7 @@
 - 关键依赖：`svc` → `contracts` + `corelib` + `wfp` + `rules` + `history` + `configguard` + `npcap` + `traffic` + `antiscan` + `lan`；`ui` 通过控制面管道依赖 `svc` 的协议行为。
 - 隐性牵连：内置模块当前 18 个（storage 1、wfp 10、process 15、rules 20、audit 30、dns 40、dns-monitor 45、config-integrity 50、traffic 60、new-program-guard 70、antiscan 80、lan 90、network-block 95、first-request-guard 97、ids 100、network 110、incidents 115、control-plane 120），修改模块名称或 order 会影响 `status.modules`、自检输出和 `ui` 状态栏模块摘要；修改 `ControlPlaneServer::start`、`client_permissions`、受保护签名验证或 `PIPE_SDDL` 会影响管道权限、写命令/Alert 判定与停止唤醒；修改 `CommandRouter::new` 注册集合会触发 `CommandPolicyTable::validate_against` 启动失败；修改 `RuleManager` 状态字段会改变 rules-state.json 兼容；`RulesModule` 维护线程周期决定到期与锁网撤销；`ServiceShared` 中 `HistoryDb`/`SettingsStore`/新程序守卫/反扫描/局域网服务的路径与打开失败回退会同时影响记录页、防护页与临时封禁状态；`TrafficService`/`AntiScanService`/`LanService`/`DnsMonitorService`/`ProcessService`/`NetworkDetectionService`/`IdsService`/`IncidentService`/`FirstRequestGuardService`/`NetworkBlockService` 的线程与持久化生命周期会直接影响对应页面数据、句柄/子进程占用和动态 WFP 过滤器；新增 `ServiceModule::runtime_status` 与 `ModuleState::Disabled/Idle` 后，修改任一功能模块开关、采集状态或错误字段会改变健康度状态；`ProcessService::query_network_permissions` 聚合画像、first_request 与规则状态，修改任一来源会改变联网权限页面；`protected` 配置损坏会使 control-plane 启动失败；修改 `apply_first_request_decision`/目标过滤器会影响首次请求规则语义；修改 `historian v2` 表结构需保持幂等迁移。
 - 相关约束：[INV-003](invariants.md)、[INV-001](invariants.md)、[INV-002](invariants.md)、[INV-008](invariants.md)、[INV-015](invariants.md)、[INV-016](invariants.md)、[INV-017](invariants.md)
-- 代码索引：见 [features/服务运行时/README.md](features/服务运行时/README.md)、[features/控制面协议/README.md](features/控制面协议/README.md)、[features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md)、[features/审计与DNS记录/README.md](features/审计与DNS记录/README.md)
+- 代码索引：见 [features/服务运行时/服务运行时.md](features/服务运行时/服务运行时.md)、[features/控制面协议/控制面协议.md](features/控制面协议/控制面协议.md)、[features/规则管理与严格模式/规则管理与严格模式.md](features/规则管理与严格模式/规则管理与严格模式.md)、[features/审计与DNS记录/审计与DNS记录.md](features/审计与DNS记录/审计与DNS记录.md)
 - 易错点：见 [pitfalls/入站IP封禁层与地址族校验.md](pitfalls/入站IP封禁层与地址族校验.md)
 - 决策依据：见 [decisions/服务模块失败隔离与有限重启.md](features/服务运行时/decisions/服务模块失败隔离与有限重启.md)、[decisions/规则元数据由服务端状态文件权威保存.md](decisions/规则元数据由服务端状态文件权威保存.md)、[decisions/提权写命令通过UAC助手复用同一管道协议.md](decisions/提权写命令通过UAC助手复用同一管道协议.md)、[decisions/历史数据库统一服务端写入.md](decisions/历史数据库统一服务端写入.md)、[decisions/审计域名推测与DNS ETW分开.md](features/审计与DNS记录/decisions/审计域名推测与DNS ETW分开.md)、[decisions/本机配置完整性只告警不回滚.md](decisions/本机配置完整性只告警不回滚.md)、[decisions/流量统计唯一口径使用Npcap.md](decisions/流量统计唯一口径使用Npcap.md)、[decisions/流量累计写入SQLite而曲线仅驻留内存.md](decisions/流量累计写入SQLite而曲线仅驻留内存.md)、[decisions/流量归属基于本地端口表.md](features/流量统计/decisions/流量归属基于本地端口表.md)、[decisions/新程序临时阻止复用提权写路径.md](decisions/新程序临时阻止复用提权写路径.md)、[decisions/反扫描与局域网检测独立抓包会话且默认关闭.md](decisions/反扫描与局域网检测独立抓包会话且默认关闭.md)
 
@@ -97,7 +97,7 @@
 - 关键依赖：`ui` → `contracts` + `corelib`；后台调用控制面查询与提权写命令读取/修改 `svc` 状态；联网权限页只调用 `query.network-permissions` 与规则写命令，不直连服务端状态、WFP 或旧 first-seen-programs.json；IP 归属查询（`ip_ownership.rs`）仅在设置显式开启后连接固定 `whois.cymru.com:43` 且只发送公网 IP。
 - 隐性牵连：修改 `WagApp` 的页面（无页名标题、独立视口弹窗、隐藏主窗口重绘驱动）、连接字段/表头排序/列显示与最小宽度、`TablePlan`/通用表格渲染、`p1::filtered_connections`/`sort_summaries`、联网权限筛选右键、记录/DNS/配置/流量/防护/事件链查询参数会同时影响渲染与纯逻辑测试；修改 `UiSettings` 字段（含 IP 归属默认关闭与旧 RawSettings 兼容）会改变 settings.json 语义；修改 `ThemeMode`/旧 dark 兼容与系统主题读取会影响设置 schema 与主题单测；修改 `UiSettings` 旧新程序字段仅作兼容且固定写回 false；修改 icon.rs 解码或 `assets/app.ico` 会影响窗口/托盘图标；修改 cli.rs 参数/退出码/JSON 信封/诊断包会影响 CLI 与集成测试；旧 `new_programs` UI 模块已删除，不再读写 first-seen-programs.json；修改 `UiRefreshScheduler` 间隔（页面任务统一 5000ms、FirstRequestPrompt 1000ms）会影响各页刷新频率；修改 `ip_ownership.rs` 的 `is_queryable`/请求格式/缓存会影响隐私边界与 tooltip 测试；修改 `elevation::send_command`（含 forbidden/unauthorized 回退 UAC）会同时影响规则、新程序、首次请求、安全类写操作与 `svc --elevated-ipc` 请求文件格式；修改受保护签名器初始化会影响所有控制面请求；修改自启命令格式会影响 HKCU Run 项；修改 `theme` 字体候选或 `i18n` 文案键需要同步单测与语言表；界面 DTO 解析必须与 `crates/contracts/src/records.rs`、traffic.rs、security.rs、ids.rs、network.rs、incidents.rs、prompt.rs、protected.rs 保持同步（路径均位于 `crates/contracts/src/`）。
 - 相关约束：[INV-007](invariants.md)、[INV-015](invariants.md)、[INV-031](invariants.md)
-- 代码索引：见 [features/界面外壳与连接扫描/README.md](features/界面外壳与连接扫描/README.md)、[features/新程序联网提醒/README.md](features/新程序联网提醒/README.md)、[features/反扫描/README.md](features/反扫描/README.md)、[features/局域网安全/README.md](features/局域网安全/README.md)、[features/健康度与程序画像/README.md](features/健康度与程序画像/README.md)、[features/独立DNS监控/README.md](features/独立DNS监控/README.md)、[features/IP归属查询/README.md](features/IP归属查询/README.md)
+- 代码索引：见 [features/界面外壳与连接扫描/界面外壳与连接扫描.md](features/界面外壳与连接扫描/界面外壳与连接扫描.md)、[features/新程序联网提醒/新程序联网提醒.md](features/新程序联网提醒/新程序联网提醒.md)、[features/反扫描/反扫描.md](features/反扫描/反扫描.md)、[features/局域网安全/局域网安全.md](features/局域网安全/局域网安全.md)、[features/健康度与程序画像/健康度与程序画像.md](features/健康度与程序画像/健康度与程序画像.md)、[features/独立DNS监控/独立DNS监控.md](features/独立DNS监控/独立DNS监控.md)、[features/IP归属查询/IP归属查询.md](features/IP归属查询/IP归属查询.md)
 - 易错点：见 [pitfalls/界面连接搜索匹配不到大写状态.md](features/界面外壳与连接扫描/pitfalls/界面连接搜索匹配不到大写状态.md)、[pitfalls/连接刷新清空签名缓存导致签名闪烁.md](features/界面外壳与连接扫描/pitfalls/连接刷新清空签名缓存导致签名闪烁.md)
 - 决策依据：见 [decisions/连接页本地扫描与统一刷新调度.md](features/界面外壳与连接扫描/decisions/连接页本地扫描与统一刷新调度.md)、[decisions/提权写命令通过UAC助手复用同一管道协议.md](decisions/提权写命令通过UAC助手复用同一管道协议.md)、[decisions/历史数据库统一服务端写入.md](decisions/历史数据库统一服务端写入.md)、[decisions/本机配置完整性只告警不回滚.md](decisions/本机配置完整性只告警不回滚.md)、[decisions/新程序临时阻止复用提权写路径.md](decisions/新程序临时阻止复用提权写路径.md)、[decisions/反扫描与局域网检测独立抓包会话且默认关闭.md](decisions/反扫描与局域网检测独立抓包会话且默认关闭.md)、[decisions/独立DNS监控默认关闭且与流量统计分离.md](features/独立DNS监控/decisions/独立DNS监控默认关闭且与流量统计分离.md)、[decisions/IP归属默认关闭且仅发送公网IP.md](features/IP归属查询/decisions/IP归属默认关闭且仅发送公网IP.md)、[decisions/局域网简化点主动扫描后台化与虚拟网卡过滤.md](features/局域网安全/decisions/局域网简化点主动扫描后台化与虚拟网卡过滤.md)
 
@@ -109,7 +109,7 @@
 - 关键依赖：`svc` → `netdetect` → `contracts`；不启动进程/不写 WFP。
 - 隐性牵连：修改分类/规则拼接/文件偏移行为会影响 `NetworkDetectionService` 告警与状态；修改 `validate_network_block` 会影响网络封禁与 IDS 封禁目标校验。
 - 相关约束：[INV-021](invariants.md)、[INV-016](invariants.md)
-- 代码索引：见 [features/网络检测/README.md](features/网络检测/README.md)、[features/IDS检测/README.md](features/IDS检测/README.md)
+- 代码索引：见 [features/网络检测/网络检测.md](features/网络检测/网络检测.md)、[features/IDS检测/IDS检测.md](features/IDS检测/IDS检测.md)
 - 易错点：空 —— 暂无专属坑点
 - 决策依据：见 [decisions/检测模块默认关闭与轮询降级.md](decisions/检测模块默认关闭与轮询降级.md)
 
@@ -121,7 +121,7 @@
 - 关键依赖：`svc` → `processmon` → `windows-sys`；不依赖 ETW/WFP。
 - 隐性牵连：修改轮询间隔/事件差分/PID 复用处理会影响事件链与 IDS 流归属；`ProgramProfile` 字段（含可选 `lolbin_rule`）改动影响 program-profiles.json 与联网权限页面展示，旧 JSON 必须保持可读；LOLBin 规则改动同时影响事件链 Story 与画像 LOLBin 字段；事件计数用于 `ProcessService::health` 与健康度页。
 - 相关约束：[INV-019](invariants.md)、[INV-021](invariants.md)
-- 代码索引：见 [features/事件链/README.md](features/事件链/README.md)、[features/IDS检测/README.md](features/IDS检测/README.md)、[features/健康度与程序画像/README.md](features/健康度与程序画像/README.md)
+- 代码索引：见 [features/事件链/事件链.md](features/事件链/事件链.md)、[features/IDS检测/IDS检测.md](features/IDS检测/IDS检测.md)、[features/健康度与程序画像/健康度与程序画像.md](features/健康度与程序画像/健康度与程序画像.md)
 - 易错点：空 —— 暂无专属坑点
 - 决策依据：见 [decisions/检测模块默认关闭与轮询降级.md](decisions/检测模块默认关闭与轮询降级.md)
 
@@ -132,7 +132,7 @@
 - 关键依赖：`crates/svc/src/ids_service.rs` 与 `crates/svc/src/network_detect.rs` 读取同一组 `threatfox/` 文件。
 - 隐性牵连：`crates/ids/src/ioc.rs` 的 `bad_lines`/allowlist 需与 `crates/contracts/src/ids.rs:IdsStatusDto` 新字段及 `crates/svc/src/ids_service.rs` 映射同步；`crates/netdetect/src/rules.rs:with_threatfox_datasets` 的 sid/路径需与 `crates/svc/src/network_detect.rs` 读取的 `threatfox/` 文件一致。
 - 相关约束：[INV-025](invariants.md)
-- 代码索引：见 [features/IDS检测/README.md](features/IDS检测/README.md)、[features/网络检测/README.md](features/网络检测/README.md)
+- 代码索引：见 [features/IDS检测/IDS检测.md](features/IDS检测/IDS检测.md)、[features/网络检测/网络检测.md](features/网络检测/网络检测.md)
 - 易错点：空 —— 暂无专属坑点
 - 决策依据：见 [decisions/检测模块默认关闭与轮询降级.md](decisions/检测模块默认关闭与轮询降级.md)
 
@@ -142,6 +142,6 @@
 - 职责：同进程同一路径 JSON 状态文件读写串行化与唯一临时文件原子保存。
 - 隐性牵连：`crates/corelib/src/state_file.rs` 路径锁/唯一临时文件是 `rules/history/configguard/ui` 等所有 JSON 状态的共同基础；`crates/processmon/src/profile.rs` 自行实现同样唯一临时名但无全局锁；修改文件名约定需检查 `.tmp-*` 清理与迁移测试。
 - 相关约束：[INV-026](invariants.md)、[INV-007](invariants.md)
-- 代码索引：见 [features/状态与日志存储/README.md](features/状态与日志存储/README.md)、[features/本机配置完整性/README.md](features/本机配置完整性/README.md)
+- 代码索引：见 [features/状态与日志存储/状态与日志存储.md](features/状态与日志存储/状态与日志存储.md)、[features/本机配置完整性/本机配置完整性.md](features/本机配置完整性/本机配置完整性.md)
 - 易错点：见 [features/状态与日志存储/pitfalls/状态文件并发写与临时文件同PID冲突.md](features/状态与日志存储/pitfalls/状态文件并发写与临时文件同PID冲突.md)
 - 决策依据：见 [features/状态与日志存储/decisions/状态文件按路径加锁与唯一临时文件.md](features/状态与日志存储/decisions/状态文件按路径加锁与唯一临时文件.md)

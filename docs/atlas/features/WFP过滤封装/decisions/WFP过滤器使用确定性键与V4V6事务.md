@@ -28,5 +28,5 @@ P5/P6 新增入站 IP 临时封禁沿用本决策，`inbound_ip_filter_key` 将�
 
 ## 相关功能代码
 
-- 功能文档：[features/WFP过滤封装/README.md](../README.md)
+- 功能文档：[features/WFP过滤封装/WFP过滤封装.md](../WFP过滤封装.md)
 - 核心文件：`crates/wfp/src/guid.rs:build_filter_key`、`crates/wfp/src/engine.rs:WfpEngine::add_program_filter_scoped`、`crates/wfp/src/engine.rs:WfpEngine::add_ip_block`、`crates/wfp/src/engine.rs:WfpEngine::replace_filters`、`crates/wfp/src/strict.rs:StrictSession`

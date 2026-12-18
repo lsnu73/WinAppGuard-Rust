@@ -28,5 +28,5 @@
 
 ## 相关功能代码
 
-- 功能文档：[../features/流量统计/README.md](../features/流量统计/README.md)
+- 功能文档：[../features/流量统计/流量统计.md](../features/流量统计/流量统计.md)
 - 核心文件：`crates/npcap/src/library.rs:NpcapLibrary`、`crates/npcap/src/session.rs:NpcapSession`、`crates/svc/src/traffic.rs:TrafficService`

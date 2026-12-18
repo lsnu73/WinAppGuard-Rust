@@ -28,5 +28,5 @@ P4–P6 新程序 guard、反扫描与局域网写命令继续复用同一 UAC �
 
 ## 相关功能代码
 
-- 功能文档：[../features/规则管理与严格模式/README.md](../features/规则管理与严格模式/README.md)
+- 功能文档：[../features/规则管理与严格模式/规则管理与严格模式.md](../features/规则管理与严格模式/规则管理与严格模式.md)
 - 核心文件：`crates/ui/src/elevation.rs:send_command`、`crates/svc/src/elevated_ipc.rs:run_elevated_ipc`、`crates/svc/src/control_plane.rs:authorize_and_dispatch`

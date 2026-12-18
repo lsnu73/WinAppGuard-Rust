@@ -25,5 +25,5 @@
 
 ## 相关功能代码
 
-- 功能文档：[../README.md](../README.md)
+- 功能文档：[../受保护模式与交付.md](../受保护模式与交付.md)
 - 触发位置：`crates/protected/src/store.rs:ProtectedStore::load_config`、`crates/protected/src/store.rs:ProtectedStore::load_private_key`、`crates/protected/src/crypto.rs:normalize_private_key`

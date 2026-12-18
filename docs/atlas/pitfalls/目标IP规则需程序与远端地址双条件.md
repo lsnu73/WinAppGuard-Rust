@@ -25,5 +25,5 @@ WFP 过滤器条件构建本身可以同时写入 ALE_APP_ID 与远端地址条�
 
 ## 相关功能代码
 
-- 功能文档：[../features/首次联网拦截询问/README.md](../features/首次联网拦截询问/README.md)、[../features/WFP过滤封装/README.md](../features/WFP过滤封装/README.md)
+- 功能文档：[../features/首次联网拦截询问/首次联网拦截询问.md](../features/首次联网拦截询问/首次联网拦截询问.md)、[../features/WFP过滤封装/WFP过滤封装.md](../features/WFP过滤封装/WFP过滤封装.md)
 - 触发位置：`crates/wfp/src/engine.rs:WfpEngine::add_program_target_filter_scoped`、`crates/svc/src/rules.rs:WfpBackend::apply_rule`

@@ -52,28 +52,28 @@
 
 | 我的意图 | 先看 |
 |---|---|
-| 改通信协议、命令清单或权限策略 | [features/控制面协议/README.md](features/控制面协议/README.md) |
-| 改服务启停、模块宿主或 Windows 服务安装 | [features/服务运行时/README.md](features/服务运行时/README.md) |
-| 改 WFP 子层、过滤器、程序设计规则或 DACL | [features/WFP过滤封装/README.md](features/WFP过滤封装/README.md) |
-| 改状态文件、日志、单实例或数据目录 | [features/状态与日志存储/README.md](features/状态与日志存储/README.md) |
-| 改界面、连接页、托盘或开机自启 | [features/界面外壳与连接扫描/README.md](features/界面外壳与连接扫描/README.md) |
-| 改规则、分组、限时到期、导入导出或提权写路径 | [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md) |
-| 改严格模式或临时锁网 | [features/规则管理与严格模式/README.md](features/规则管理与严格模式/README.md) |
-| 改审计、DNS 记录、保留期或历史数据库 | [features/审计与DNS记录/README.md](features/审计与DNS记录/README.md) |
-| 改本机配置完整性、hosts/代理/DNS 基线告警 | [features/本机配置完整性/README.md](features/本机配置完整性/README.md) |
-| 改流量统计、Npcap 抓包、速率曲线或流量归属 | [features/流量统计/README.md](features/流量统计/README.md) |
-| 改被禁止联网应用列表、白名单右键或联网权限聚合 | [features/联网权限/README.md](features/联网权限/README.md) |
-| 改新程序隔离 guard 命令或已下线提醒兼容 | [features/新程序联网提醒/README.md](features/新程序联网提醒/README.md) |
-| 改反扫描检测、UDP/ICMP 阈值或入站临时封禁 | [features/反扫描/README.md](features/反扫描/README.md) |
-| 改 ARP/DHCP、IPv6、DNS 安全、名称解析、网关/DHCP 快照或局域网主动扫描 | [features/局域网安全/README.md](features/局域网安全/README.md) |
-| 改独立 DNS 监控、DNS 绕过计数或 TTL 追踪 | [features/独立DNS监控/README.md](features/独立DNS监控/README.md) |
-| 改 IP 归属查询或隐私过滤/设置 | [features/IP归属查询/README.md](features/IP归属查询/README.md) |
-| 改健康度页、模块状态、模块中文名或进程健康统计 | [features/健康度与程序画像/README.md](features/健康度与程序画像/README.md) |
-| 改 IDS 规则、IOC、告警处置或封禁 | [features/IDS检测/README.md](features/IDS检测/README.md) |
-| 改 Suricata 网络检测、eve.json、规则分类或手动封禁 | [features/网络检测/README.md](features/网络检测/README.md) |
-| 改事件链 Story、TelemetryBus、裁决、导出或 SQLite v2 | [features/事件链/README.md](features/事件链/README.md) |
-| 改受保护模式、签名握手、安装卸载、迁移或 CLI | [features/受保护模式与交付/README.md](features/受保护模式与交付/README.md) |
-| 改首次联网拦截弹窗、目标 IP 规则或基线 | [features/首次联网拦截询问/README.md](features/首次联网拦截询问/README.md) |
+| 改通信协议、命令清单或权限策略 | [features/控制面协议/控制面协议.md](features/控制面协议/控制面协议.md) |
+| 改服务启停、模块宿主或 Windows 服务安装 | [features/服务运行时/服务运行时.md](features/服务运行时/服务运行时.md) |
+| 改 WFP 子层、过滤器、程序设计规则或 DACL | [features/WFP过滤封装/WFP过滤封装.md](features/WFP过滤封装/WFP过滤封装.md) |
+| 改状态文件、日志、单实例或数据目录 | [features/状态与日志存储/状态与日志存储.md](features/状态与日志存储/状态与日志存储.md) |
+| 改界面、连接页、托盘或开机自启 | [features/界面外壳与连接扫描/界面外壳与连接扫描.md](features/界面外壳与连接扫描/界面外壳与连接扫描.md) |
+| 改规则、分组、限时到期、导入导出或提权写路径 | [features/规则管理与严格模式/规则管理与严格模式.md](features/规则管理与严格模式/规则管理与严格模式.md) |
+| 改严格模式或临时锁网 | [features/规则管理与严格模式/规则管理与严格模式.md](features/规则管理与严格模式/规则管理与严格模式.md) |
+| 改审计、DNS 记录、保留期或历史数据库 | [features/审计与DNS记录/审计与DNS记录.md](features/审计与DNS记录/审计与DNS记录.md) |
+| 改本机配置完整性、hosts/代理/DNS 基线告警 | [features/本机配置完整性/本机配置完整性.md](features/本机配置完整性/本机配置完整性.md) |
+| 改流量统计、Npcap 抓包、速率曲线或流量归属 | [features/流量统计/流量统计.md](features/流量统计/流量统计.md) |
+| 改被禁止联网应用列表、白名单右键或联网权限聚合 | [features/联网权限/联网权限.md](features/联网权限/联网权限.md) |
+| 改新程序隔离 guard 命令或已下线提醒兼容 | [features/新程序联网提醒/新程序联网提醒.md](features/新程序联网提醒/新程序联网提醒.md) |
+| 改反扫描检测、UDP/ICMP 阈值或入站临时封禁 | [features/反扫描/反扫描.md](features/反扫描/反扫描.md) |
+| 改 ARP/DHCP、IPv6、DNS 安全、名称解析、网关/DHCP 快照或局域网主动扫描 | [features/局域网安全/局域网安全.md](features/局域网安全/局域网安全.md) |
+| 改独立 DNS 监控、DNS 绕过计数或 TTL 追踪 | [features/独立DNS监控/独立DNS监控.md](features/独立DNS监控/独立DNS监控.md) |
+| 改 IP 归属查询或隐私过滤/设置 | [features/IP归属查询/IP归属查询.md](features/IP归属查询/IP归属查询.md) |
+| 改健康度页、模块状态、模块中文名或进程健康统计 | [features/健康度与程序画像/健康度与程序画像.md](features/健康度与程序画像/健康度与程序画像.md) |
+| 改 IDS 规则、IOC、告警处置或封禁 | [features/IDS检测/IDS检测.md](features/IDS检测/IDS检测.md) |
+| 改 Suricata 网络检测、eve.json、规则分类或手动封禁 | [features/网络检测/网络检测.md](features/网络检测/网络检测.md) |
+| 改事件链 Story、TelemetryBus、裁决、导出或 SQLite v2 | [features/事件链/事件链.md](features/事件链/事件链.md) |
+| 改受保护模式、签名握手、安装卸载、迁移或 CLI | [features/受保护模式与交付/受保护模式与交付.md](features/受保护模式与交付/受保护模式与交付.md) |
+| 改首次联网拦截弹窗、目标 IP 规则或基线 | [features/首次联网拦截询问/首次联网拦截询问.md](features/首次联网拦截询问/首次联网拦截询问.md) |
 | 查系统资源占用与卸载残留 | [system-resources.md](system-resources.md) |
 | 查必须遵守的硬约束 | [invariants.md](invariants.md) |
 | 改模块前判断会牵连谁 | [map.md](map.md) |

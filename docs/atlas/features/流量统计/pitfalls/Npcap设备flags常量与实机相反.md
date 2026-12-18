@@ -25,5 +25,5 @@ Windows Npcap/libpcap 的实际位定义为 `PCAP_IF_LOOPBACK=0x00000001`、`PCA
 
 ## 相关功能代码
 
-- 功能文档：[../README.md](../README.md)
+- 功能文档：[../流量统计.md](../流量统计.md)
 - 触发位置：`crates/npcap/src/library.rs:PCAP_IF_UP`、`crates/npcap/src/library.rs:NpcapDevice::is_active_non_loopback`

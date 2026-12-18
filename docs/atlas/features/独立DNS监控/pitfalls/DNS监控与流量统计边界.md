@@ -28,5 +28,5 @@ DNS 监控与流量统计都从 Npcap 抓包获取 UDP/53 数据，若为省一�
 
 ## 相关功能代码
 
-- 功能文档：[../README.md](../README.md)
+- 功能文档：[../独立DNS监控.md](../独立DNS监控.md)
 - 触发位置：`crates/dnsmon/src/dns.rs:parse_dns_response`、`crates/dnsmon/src/frame.rs:parse_frame`、`crates/svc/src/dns_monitor.rs:DnsMonitorService`

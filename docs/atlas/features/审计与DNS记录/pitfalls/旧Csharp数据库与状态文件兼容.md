@@ -29,5 +29,5 @@
 
 ## 相关功能代码
 
-- 功能文档：[../README.md](../README.md)
+- 功能文档：[../审计与DNS记录.md](../审计与DNS记录.md)
 - 触发位置：`crates/history/src/lib.rs:HistoryDb::open`、`crates/history/src/lib.rs:legacy_table_names`、`crates/history/src/lib.rs:migrate_legacy_csharp_schema`、`crates/corelib/src/state_file.rs:JsonStateFile::load`
