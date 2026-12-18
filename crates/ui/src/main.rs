@@ -114,6 +114,7 @@ fn run_gui(start_hidden: bool, protected_info: ProtectedBootInfo) -> i32 {
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_inner_size([1180.0, 760.0])
         .with_min_inner_size([900.0, 600.0])
+        .with_transparent(false)
         .with_title("WinAppGuard");
     if let Some(icon) = icon::window_icon_data() {
         viewport = viewport.with_icon(Arc::new(icon));

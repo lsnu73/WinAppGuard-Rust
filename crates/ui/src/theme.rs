@@ -37,15 +37,11 @@ pub fn preferred_font_path() -> Option<&'static str> {
         .find(|path| std::path::Path::new(path).is_file())
 }
 
-/// 安装中文字体作为 Proportional / Monospace 的回退字体，保留默认拉丁字形；
-/// 另加载粗体字重作为标题专用字族 `wag-bold`。
-pub fn install_fonts(ctx: &egui::Context) {
-    let Some(path) = preferred_font_path() else {
-        return;
-    };
-    let Ok(bytes) = std::fs::read(path) else {
-        return;
-    };
+/// 构建全局字体：微软雅黑置顶作为主字体（不再使用默认细体拉丁字体），
+/// 粗体字重 `msyhbd` 作为标题专用字族 `wag-bold`。
+pub fn font_definitions() -> Option<egui::FontDefinitions> {
+    let path = preferred_font_path()?;
+    let bytes = std::fs::read(path).ok()?;
 
     let mut fonts = egui::FontDefinitions::default();
     let font_name = "wag-cjk".to_string();
@@ -58,15 +54,13 @@ pub fn install_fonts(ctx: &egui::Context) {
             .families
             .entry(family)
             .or_default()
-            .push(font_name.clone());
+            .insert(0, font_name.clone());
     }
-    let bold_candidates: Vec<&str> = BOLD_FONT_CANDIDATES
-        .iter()
-        .copied()
-        .filter(|path| std::path::Path::new(path).is_file())
-        .collect();
     let mut bold_chain = Vec::new();
-    for bold_path in bold_candidates {
+    for bold_path in BOLD_FONT_CANDIDATES.iter().copied() {
+        if !std::path::Path::new(bold_path).is_file() {
+            continue;
+        }
         if let Ok(bold_bytes) = std::fs::read(bold_path) {
             let bold_name = "wag-cjk-bold".to_string();
             fonts.font_data.insert(
@@ -85,7 +79,14 @@ pub fn install_fonts(ctx: &egui::Context) {
             .families
             .insert(egui::FontFamily::Name("wag-bold".into()), bold_chain);
     }
-    ctx.set_fonts(fonts);
+    Some(fonts)
+}
+
+/// 安装微软雅黑作为全局主字体与回退字体；字体缺失时保持 egui 默认字体。
+pub fn install_fonts(ctx: &egui::Context) {
+    if let Some(fonts) = font_definitions() {
+        ctx.set_fonts(fonts);
+    }
 }
 
 /// 读取当前用户系统主题：`AppsUseLightTheme` DWORD，1=浅色、0=深色。
@@ -164,6 +165,18 @@ mod tests {
     fn preferred_font_path_points_to_existing_file() {
         if let Some(path) = preferred_font_path() {
             assert!(std::path::Path::new(path).is_file(), "{path} 应存在");
+        }
+    }
+
+    #[test]
+    fn font_definitions_put_microsoft_yahei_first() {
+        assert_eq!(FONT_CANDIDATES[0], r"C:\Windows\Fonts\msyh.ttc");
+        if let Some(fonts) = font_definitions() {
+            assert_eq!(fonts.families[&egui::FontFamily::Proportional][0], "wag-cjk");
+            assert_eq!(fonts.families[&egui::FontFamily::Monospace][0], "wag-cjk");
+            let bold_family = egui::FontFamily::Name("wag-bold".into());
+            let bold = &fonts.families[&bold_family];
+            assert!(bold[0] == "wag-cjk-bold" || bold[0] == "wag-cjk");
         }
     }
 

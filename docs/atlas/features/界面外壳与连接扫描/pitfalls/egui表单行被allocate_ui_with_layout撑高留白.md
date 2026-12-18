@@ -1,6 +1,6 @@
 # egui表单行被allocate_ui_with_layout撑高留白
 
-- 影响范围：所有使用 `design::form_row` / `form_row_width` 的设置面板，如网络检测、IDS、审计、设置、联网权限防火墙面板。
+- 影响范围：所有使用 `design::form_grid` / `form_grid_with_columns` / `form_row_width_with_separator` 的设置面板，如网络检测、IDS、审计、设置、联网权限防火墙面板。
 - 复现条件：表单行的标签列或控件列用 `ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(..), …)` 创建子 Ui，且期望行高跟随内容。
 
 ## 表象
@@ -13,11 +13,11 @@
 
 ## 已采用的修复
 
-`crates/ui/src/design.rs:form_row_width` 改为在横向行内用 `ui.vertical` + `ui.set_width(label_width/control_width)` 组织标签列与控件列，控件区改用 `ui.horizontal_wrapped`（间距 12/8）让同类控件同行并按宽换行；行高由内容决定，最小 40。分隔线在函数入口按 `ui.max_rect().x_range()` 锁定为面板全宽。
+`crates/ui/src/design.rs:form_item_content` 改为在横向行内用 `ui.vertical` + `ui.set_width` 组织标签列与控件列，控件区改用 `ui.horizontal_wrapped`（间距 12/8）让同类控件同行并按宽换行；行高由内容决定，文案区与控件区分隔线由 `form_grid_with_columns` 按面板全宽绘制。分隔线在函数入口按 `ui.max_rect().x_range()` 锁定为面板全宽。
 
 ## 复发防护
 
-`crates/ui/src/design.rs` 的无头布局测试 `form_row_keeps_compact_height` 在 `Context::run_ui` 中渲染真实 `form_row`，断言无提示行高在 36–52、带提示行高不超过 80；新增或改动表单行布局若再次撑高会直接失败。
+`crates/ui/src/design.rs` 的无头布局测试 `form_row_keeps_compact_height` 在 `Context::run_ui` 中渲染真实 `form_grid_with_columns`，断言无提示行高在 36–52、带提示行高不超过 80；新增或改动表单行布局若再次撑高会直接失败。
 
 ## 修订缘由
 
@@ -26,4 +26,4 @@
 ## 相关功能代码
 
 - 功能文档：[../界面外壳与连接扫描.md](../界面外壳与连接扫描.md)
-- 触发位置：`crates/ui/src/design.rs:form_row_width`、`crates/ui/src/design.rs:form_row_keeps_compact_height`
+- 触发位置：`crates/ui/src/design.rs:form_item_content`、`crates/ui/src/design.rs:form_row_keeps_compact_height`

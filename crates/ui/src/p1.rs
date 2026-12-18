@@ -1,3 +1,4 @@
+#[cfg(test)]
 use contracts::RuleDto;
 use corelib::{is_unspecified_or_loopback, TcpConnection, TcpState};
 use std::cmp::Ordering;
@@ -22,7 +23,6 @@ pub enum SummarySortColumn {
     Connections,
     Remote,
     State,
-    Rule,
     Sign,
     Path,
 }
@@ -235,16 +235,14 @@ pub fn summarize_connections(connections: &[&TcpConnection]) -> Vec<ProgramSumma
     out
 }
 
-/// 对按程序汇总结果排序；Rule/Sign 列由调用方传入稳定 key（如本地化标签文本）。
-pub fn sort_summaries<F, G>(
+/// 对按程序汇总结果排序；Sign 列由调用方传入稳定 key（如本地化标签文本）。
+pub fn sort_summaries<F>(
     summaries: &mut [ProgramSummary],
     column: Option<SummarySortColumn>,
     ascending: bool,
-    rule_key: F,
-    sign_key: G,
+    sign_key: F,
 ) where
     F: Fn(&ProgramSummary) -> String,
-    G: Fn(&ProgramSummary) -> String,
 {
     let Some(column) = column else {
         return;
@@ -266,9 +264,6 @@ pub fn sort_summaries<F, G>(
                 .state_text()
                 .to_ascii_lowercase()
                 .cmp(&b.state_text().to_ascii_lowercase()),
-            SummarySortColumn::Rule => rule_key(a)
-                .to_ascii_lowercase()
-                .cmp(&rule_key(b).to_ascii_lowercase()),
             SummarySortColumn::Sign => sign_key(a)
                 .to_ascii_lowercase()
                 .cmp(&sign_key(b).to_ascii_lowercase()),
@@ -289,6 +284,7 @@ pub fn sort_summaries<F, G>(
     });
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleState {
     Blocked,
@@ -296,6 +292,7 @@ pub enum RuleState {
     None,
 }
 
+#[cfg(test)]
 fn normalize_path(value: &str) -> String {
     value
         .trim()
@@ -304,6 +301,7 @@ fn normalize_path(value: &str) -> String {
         .to_ascii_lowercase()
 }
 
+#[cfg(test)]
 pub fn rule_state_for(path: &str, rules: &[RuleDto]) -> RuleState {
     let normalized = normalize_path(path);
     if normalized.is_empty() {
@@ -331,6 +329,7 @@ pub fn rule_state_for(path: &str, rules: &[RuleDto]) -> RuleState {
     }
 }
 
+#[cfg(test)]
 pub fn expiry_display(token: &str) -> String {
     let token = token.trim();
     if token.is_empty() {
@@ -615,13 +614,7 @@ mod tests {
 
         let sorted = |col: SummarySortColumn, asc: bool| -> Vec<ProgramSummary> {
             let mut items = base.clone();
-            sort_summaries(
-                &mut items,
-                Some(col),
-                asc,
-                |s| format!("rule:{}", s.path),
-                |s| format!("sign:{}", s.path),
-            );
+            sort_summaries(&mut items, Some(col), asc, |s| format!("sign:{}", s.path));
             items
         };
 
@@ -639,7 +632,6 @@ mod tests {
             SummarySortColumn::Connections,
             SummarySortColumn::Remote,
             SummarySortColumn::State,
-            SummarySortColumn::Rule,
             SummarySortColumn::Sign,
             SummarySortColumn::Path,
         ] {
@@ -650,13 +642,7 @@ mod tests {
         }
 
         let mut unsorted = base.clone();
-        sort_summaries(
-            &mut unsorted,
-            None,
-            false,
-            |_| String::new(),
-            |_| String::new(),
-        );
+        sort_summaries(&mut unsorted, None, false, |_| String::new());
         let unsorted_keys: Vec<&str> = unsorted.iter().map(|s| s.key.as_str()).collect();
         let base_keys: Vec<&str> = base.iter().map(|s| s.key.as_str()).collect();
         assert_eq!(unsorted_keys, base_keys);
