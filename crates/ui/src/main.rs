@@ -1,6 +1,7 @@
 mod app;
 mod autostart;
 mod cli;
+mod design;
 mod elevation;
 mod i18n;
 mod icon;

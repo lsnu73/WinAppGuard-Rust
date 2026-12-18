@@ -9,6 +9,16 @@ const FONT_CANDIDATES: &[&str] = &[
     r"C:\Windows\Fonts\simsun.ttc",
 ];
 
+const BOLD_FONT_CANDIDATES: &[&str] = &[
+    r"C:\Windows\Fonts\msyhbd.ttc",
+    r"C:\Windows\Fonts\msyhbd.ttf",
+];
+
+/// 标题用粗体字族；字体缺失时回退到常规字体族，不会显示缺字。
+pub fn bold_family() -> egui::FontFamily {
+    egui::FontFamily::Name("wag-bold".into())
+}
+
 /// 主题模式：跟随系统 / 浅色（白色）/ 深色（黑色）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,7 +37,8 @@ pub fn preferred_font_path() -> Option<&'static str> {
         .find(|path| std::path::Path::new(path).is_file())
 }
 
-/// 安装中文字体作为 Proportional / Monospace 的回退字体，保留默认拉丁字形。
+/// 安装中文字体作为 Proportional / Monospace 的回退字体，保留默认拉丁字形；
+/// 另加载粗体字重作为标题专用字族 `wag-bold`。
 pub fn install_fonts(ctx: &egui::Context) {
     let Some(path) = preferred_font_path() else {
         return;
@@ -48,6 +59,31 @@ pub fn install_fonts(ctx: &egui::Context) {
             .entry(family)
             .or_default()
             .push(font_name.clone());
+    }
+    let bold_candidates: Vec<&str> = BOLD_FONT_CANDIDATES
+        .iter()
+        .copied()
+        .filter(|path| std::path::Path::new(path).is_file())
+        .collect();
+    let mut bold_chain = Vec::new();
+    for bold_path in bold_candidates {
+        if let Ok(bold_bytes) = std::fs::read(bold_path) {
+            let bold_name = "wag-cjk-bold".to_string();
+            fonts.font_data.insert(
+                bold_name.clone(),
+                Arc::new(egui::FontData::from_owned(bold_bytes)),
+            );
+            bold_chain.push(bold_name);
+            break;
+        }
+    }
+    if let Some(regular) = fonts.families.get(&egui::FontFamily::Proportional) {
+        bold_chain.extend(regular.iter().cloned());
+    }
+    if !bold_chain.is_empty() {
+        fonts
+            .families
+            .insert(egui::FontFamily::Name("wag-bold".into()), bold_chain);
     }
     ctx.set_fonts(fonts);
 }
@@ -103,33 +139,15 @@ pub fn resolve_dark(mode: ThemeMode, system_dark: bool) -> bool {
     }
 }
 
-/// 浅色主题视觉：白色/近白底，保持可读对比。
-pub fn light_visuals() -> egui::Visuals {
-    let mut visuals = egui::Visuals::light();
-    visuals.panel_fill = egui::Color32::WHITE;
-    visuals.window_fill = egui::Color32::from_rgb(0xfa, 0xfa, 0xfa);
-    visuals.extreme_bg_color = egui::Color32::from_rgb(0xf2, 0xf2, 0xf2);
-    visuals.faint_bg_color = egui::Color32::from_rgb(0xf6, 0xf6, 0xf6);
-    visuals
-}
-
-/// 应用解析后的深浅色。
+/// 应用解析后的深浅色：视觉令牌统一由 `design::install` 写入。
 pub fn apply_resolved(ctx: &egui::Context, dark: bool) {
-    let (preference, theme, visuals) = if dark {
-        (
-            egui::ThemePreference::Dark,
-            egui::Theme::Dark,
-            egui::Visuals::dark(),
-        )
+    let preference = if dark {
+        egui::ThemePreference::Dark
     } else {
-        (
-            egui::ThemePreference::Light,
-            egui::Theme::Light,
-            light_visuals(),
-        )
+        egui::ThemePreference::Light
     };
     ctx.set_theme(preference);
-    ctx.set_visuals_of(theme, visuals);
+    crate::design::install(ctx, dark);
 }
 
 /// 按主题模式应用：Auto 读取系统主题后解析。
@@ -190,10 +208,13 @@ mod tests {
         apply(&ctx, ThemeMode::Auto);
         apply(&ctx, ThemeMode::Light);
         apply(&ctx, ThemeMode::Dark);
-        assert_eq!(light_visuals().panel_fill, egui::Color32::WHITE);
         assert_eq!(
             ctx.style_of(egui::Theme::Light).visuals.panel_fill,
-            egui::Color32::WHITE
+            crate::design::LIGHT.canvas
+        );
+        assert_eq!(
+            ctx.style_of(egui::Theme::Dark).visuals.panel_fill,
+            crate::design::DARK.canvas
         );
     }
 }

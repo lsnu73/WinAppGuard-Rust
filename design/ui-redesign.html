@@ -1,0 +1,1236 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WinAppGuard · 界面重设计原型</title>
+<style>
+/* ============ 设计令牌 ============ */
+:root{
+  --canvas:#F5F7F8;
+  --panel:#FFFFFF;
+  --thead:#F0F3F5;
+  --hover:#F2F6F8;
+  --border:#D8DFE5;
+  --border-strong:#B9C4CD;
+  --rowline:#E7ECF0;
+  --text:#202A32;
+  --text-2:#546371;
+  --text-3:#8A97A3;
+  --accent:#1F6FEB;
+  --accent-strong:#185FCB;
+  --accent-bg:#E8F0FE;
+  --ok:#1A7F37;      --ok-bg:#E6F4EA;   --ok-border:#BFE3C8;
+  --warn:#9A6700;    --warn-bg:#FFF6E0; --warn-border:#EBD9A8;
+  --bad:#C62828;     --bad-bg:#FDECEC;  --bad-border:#F0C4C4;
+  --mute-bg:#EEF1F4;
+  --mono:"Cascadia Mono",Consolas,"Courier New",monospace;
+  --sans:"Segoe UI","Microsoft YaHei UI","PingFang SC","Noto Sans SC",sans-serif;
+}
+[data-theme="dark"]{
+  --canvas:#15181C;
+  --panel:#1E2227;
+  --thead:#242930;
+  --hover:#262C33;
+  --border:#343B44;
+  --border-strong:#4A525C;
+  --rowline:#2B3138;
+  --text:#E6E9EC;
+  --text-2:#A6B0BB;
+  --text-3:#78828D;
+  --accent:#6EA8FF;
+  --accent-strong:#8FBCFF;
+  --accent-bg:#20304A;
+  --ok:#4CC38A;      --ok-bg:#1D3229;   --ok-border:#2C5243;
+  --warn:#E5B567;    --warn-bg:#332B1B; --warn-border:#57492C;
+  --bad:#F2777A;     --bad-bg:#3A2426;  --bad-border:#5C3437;
+  --mute-bg:#2A3037;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;background:var(--canvas);color:var(--text);
+  font:13px/1.55 var(--sans);
+  -webkit-font-smoothing:antialiased;
+}
+button,input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* ============ 应用框架 ============ */
+.app{display:flex;flex-direction:column;height:100vh}
+.topbar{
+  flex:none;display:flex;align-items:stretch;height:44px;
+  background:var(--panel);border-bottom:1px solid var(--border);padding:0 16px;gap:16px;
+}
+.brand{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;white-space:nowrap}
+.brand .ver{font-size:11px;font-weight:400;color:var(--text-3)}
+.tabs{display:flex;align-items:stretch;gap:2px;flex:1;min-width:0;overflow-x:auto}
+.tab{
+  appearance:none;background:none;border:0;border-bottom:2px solid transparent;
+  padding:0 12px;font-size:13px;color:var(--text-2);cursor:pointer;white-space:nowrap;
+}
+.tab:hover{color:var(--text);background:var(--hover)}
+.tab[aria-selected="true"]{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+.topbar-tools{display:flex;align-items:center;gap:8px;white-space:nowrap}
+
+.content{flex:1;overflow:auto;padding:16px 20px 12px}
+.page{display:none;max-width:1680px;margin:0 auto}
+.page.active{display:block}
+
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:12px}
+.page-head h1{margin:0;font-size:18px;font-weight:600;line-height:1.3}
+.page-desc{margin:2px 0 0;font-size:12px;color:var(--text-2)}
+.page-actions{display:flex;gap:8px;align-items:center}
+
+/* ============ 状态条（替代竖线长句） ============ */
+.stats{
+  display:flex;flex-wrap:wrap;gap:1px;background:var(--border);
+  border:1px solid var(--border);border-radius:6px;
+  margin-bottom:12px;overflow:hidden;
+}
+.stat{flex:1 1 150px;padding:8px 14px;background:var(--panel);min-width:0;display:flex;flex-direction:column;gap:1px}
+.stat-label{font-size:11px;color:var(--text-3);white-space:nowrap}
+.stat-value{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat-value.ok{color:var(--ok)} .stat-value.warn{color:var(--warn)} .stat-value.bad{color:var(--bad)}
+.stat-value.mute{color:var(--text-2)}
+
+/* ============ 面板 / 分区 ============ */
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:6px;margin-bottom:12px;min-width:0}
+.panel-head{display:flex;align-items:center;gap:10px;min-height:40px;padding:6px 14px;border-bottom:1px solid var(--border)}
+.panel-head h2{margin:0;font-size:13px;font-weight:600}
+.panel-count{font-size:12px;color:var(--text-3);font-variant-numeric:tabular-nums}
+.panel-body{padding:12px 14px}
+.panel-body.flush{padding:0}
+.spacer{flex:1}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}
+.cols>*{min-width:0}
+@media (max-width:1100px){.cols{grid-template-columns:1fr}}
+@media (max-width:1400px){#page-traffic .cols{grid-template-columns:1fr}}
+
+/* ============ 工具条 ============ */
+.toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.toolbar.in-panel{margin:0;padding:10px 14px;border-bottom:1px solid var(--border)}
+.toolbar .meta{font-size:12px;color:var(--text-3);font-variant-numeric:tabular-nums}
+
+/* ============ 控件 ============ */
+.input,select.input{
+  height:28px;padding:0 8px;border:1px solid var(--border-strong);border-radius:4px;
+  background:var(--panel);font-size:12.5px;min-width:0;
+}
+select.input{padding-right:4px}
+.input::placeholder{color:var(--text-3)}
+.search{width:280px}
+textarea.input{height:auto;width:100%;padding:6px 8px;font-family:var(--mono);font-size:12px;resize:vertical}
+.check,.radio{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;user-select:none;white-space:nowrap}
+.check input,.radio input{width:14px;height:14px;margin:0;accent-color:var(--accent)}
+.check-group{display:flex;gap:16px;flex-wrap:wrap;align-items:center}
+.btn{
+  height:28px;padding:0 12px;border:1px solid var(--border-strong);border-radius:4px;
+  background:var(--panel);font-size:12.5px;cursor:pointer;white-space:nowrap;
+}
+.btn:hover{background:var(--hover)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{background:var(--accent-strong)}
+.btn.danger{color:var(--bad);border-color:var(--bad-border)}
+.btn.danger:hover{background:var(--bad-bg)}
+.btn:disabled{color:var(--text-3);background:var(--canvas);cursor:not-allowed}
+.btn.icon{width:28px;padding:0}
+
+/* ============ 状态徽标 ============ */
+.chip{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:3px;font-size:11px;font-weight:600;white-space:nowrap}
+.chip::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.chip.ok{color:var(--ok);background:var(--ok-bg)}
+.chip.warn{color:var(--warn);background:var(--warn-bg)}
+.chip.bad{color:var(--bad);background:var(--bad-bg)}
+.chip.info{color:var(--accent);background:var(--accent-bg)}
+.chip.mute{color:var(--text-2);background:var(--mute-bg)}
+
+/* ============ 表格 ============ */
+.grid-wrap{overflow:auto}
+table.grid{width:100%;border-collapse:collapse;font-size:12.5px}
+.grid th{
+  text-align:left;font-size:11.5px;font-weight:600;color:var(--text-2);
+  background:var(--thead);padding:7px 12px;border-bottom:1px solid var(--border);white-space:nowrap;
+}
+.grid td{padding:5px 12px;height:32px;border-bottom:1px solid var(--rowline);vertical-align:middle}
+.grid tbody tr:last-child td{border-bottom:0}
+.grid tbody tr:hover{background:var(--hover)}
+.grid tbody tr.selected{background:var(--accent-bg)}
+.grid .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.grid th.num{text-align:right}
+.mono{font-family:var(--mono);font-size:12px}
+.trunc{max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sort{color:var(--text-3);font-size:9px;margin-left:4px;letter-spacing:-1px}
+
+/* ============ 表单行（设置 / 功能开关） ============ */
+.form{display:flex;flex-direction:column}
+.form-row{display:grid;grid-template-columns:220px 1fr;gap:16px;padding:10px 14px;border-bottom:1px solid var(--rowline);align-items:start}
+.form-row:last-child{border-bottom:0}
+.form-label{font-size:12.5px;font-weight:600;padding-top:4px}
+.form-hint{display:block;margin-top:2px;font-size:11.5px;font-weight:400;color:var(--text-3)}
+.form-control{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-height:28px}
+.form-control.stack{flex-direction:column;align-items:stretch;gap:6px}
+.kv-value{font-size:12.5px;padding-top:4px;font-variant-numeric:tabular-nums}
+@media (max-width:900px){.form-row{grid-template-columns:1fr;gap:4px}}
+
+/* ============ 子页签 / 分段控件 ============ */
+.subtabs{display:flex;gap:2px;border-bottom:1px solid var(--border);margin-bottom:12px}
+.subtab{appearance:none;background:none;border:0;border-bottom:2px solid transparent;padding:6px 12px;font-size:12.5px;color:var(--text-2);cursor:pointer}
+.subtab:hover{color:var(--text);background:var(--hover)}
+.subtab[aria-selected="true"]{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+.segmented{display:inline-flex;border:1px solid var(--border-strong);border-radius:4px;overflow:hidden;margin-bottom:12px}
+.segmented button{appearance:none;border:0;border-left:1px solid var(--border-strong);background:var(--panel);padding:5px 12px;font-size:12px;color:var(--text-2);cursor:pointer}
+.segmented button:first-child{border-left:0}
+.segmented button:hover{background:var(--hover)}
+.segmented button[aria-selected="true"]{background:var(--accent-bg);color:var(--accent);font-weight:600}
+.subpage{display:none}
+.subpage.active{display:block}
+
+/* ============ 空状态 / 图表 ============ */
+.empty{padding:36px 16px;text-align:center;color:var(--text-3);font-size:12.5px}
+.chart{padding:12px 14px}
+.chart-area{
+  position:relative;height:220px;border-left:1px solid var(--border);border-bottom:1px solid var(--border);
+  background-image:linear-gradient(var(--rowline) 1px,transparent 1px);background-size:100% 25%;
+}
+.chart-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--text-3);font-size:12.5px}
+.chart-axis{display:flex;justify-content:space-between;font-size:11px;color:var(--text-3);padding:4px 0 0 0}
+.chart-y{position:absolute;left:-8px;top:0;bottom:0;transform:translateX(-100%);display:flex;flex-direction:column;justify-content:space-between;font-size:11px;color:var(--text-3);text-align:right}
+.chart-legend{display:flex;justify-content:center;gap:24px;padding-top:10px;font-size:12px;color:var(--text-2)}
+.swatch{display:inline-block;width:18px;height:2px;vertical-align:middle;margin-right:6px}
+.swatch.down{background:var(--accent)} .swatch.up{background:var(--bad)}
+.chart-peaks{display:flex;justify-content:center;gap:24px;padding-top:8px;font-size:12px;color:var(--text-2);font-variant-numeric:tabular-nums}
+
+/* ============ 底部状态栏 / 通知 ============ */
+.notice-row{flex:none;display:flex;justify-content:flex-end;padding:0 20px 8px}
+.notice{display:inline-flex;align-items:center;gap:10px;padding:4px 10px;border:1px solid var(--ok-border);background:var(--ok-bg);color:var(--ok);border-radius:4px;font-size:12px}
+.notice button{appearance:none;border:0;background:none;color:inherit;cursor:pointer;font-size:12px;padding:0 2px}
+.statusbar{
+  flex:none;display:flex;align-items:center;height:32px;padding:0 16px;
+  background:var(--panel);border-top:1px solid var(--border);font-size:12px;color:var(--text-2);
+}
+.status-item{display:flex;align-items:center;gap:6px;height:100%;padding:0 12px;border-left:1px solid var(--border);white-space:nowrap}
+.status-item:first-child{border-left:0;padding-left:0}
+.status-value{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+.statusbar .spacer{flex:1}
+.statusbar .check{font-size:12px}
+
+/* ============ 设计规范附页 ============ */
+.spec-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.swatch-box{display:flex;align-items:center;gap:10px;padding:6px 0;font-size:12px}
+.swatch-box i{width:28px;height:20px;border-radius:4px;border:1px solid var(--border);flex:none}
+.spec-table td:first-child{white-space:nowrap;font-weight:600}
+.note{font-size:12px;color:var(--text-2);margin:0 0 8px}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ================= 顶栏 ================= -->
+  <header class="topbar">
+    <div class="brand">WinAppGuard <span class="ver">ui 0.1.0</span></div>
+    <nav class="tabs" role="tablist" aria-label="主导航">
+      <button class="tab" role="tab" aria-selected="true"  data-page="connections">网络连接</button>
+      <button class="tab" role="tab" aria-selected="false" data-page="traffic">流量统计</button>
+      <button class="tab" role="tab" aria-selected="false" data-page="health">健康度</button>
+      <button class="tab" role="tab" aria-selected="false" data-page="permissions">联网权限</button>
+      <button class="tab" role="tab" aria-selected="false" data-page="protection">防护</button>
+      <button class="tab" role="tab" aria-selected="false" data-page="audit">记录</button>
+      <button class="tab" role="tab" aria-selected="false" data-page="dns">DNS</button>
+      <button class="tab" role="tab" aria-selected="false" data-page="ids">IDS</button>
+      <button class="tab" role="tab" aria-selected="false" data-page="netdetect">网络检测</button>
+      <button class="tab" role="tab" aria-selected="false" data-page="stories">事件链</button>
+      <button class="tab" role="tab" aria-selected="false" data-page="settings">设置</button>
+      <button class="tab" role="tab" aria-selected="false" data-page="spec">设计规范</button>
+    </nav>
+    <div class="topbar-tools">
+      <span class="chip info">HTML 原型 · 仅供评审</span>
+      <button class="btn" id="theme-toggle" type="button">深色</button>
+    </div>
+  </header>
+
+  <main class="content">
+
+    <!-- ================= 网络连接 ================= -->
+    <section class="page active" id="page-connections">
+      <div class="stats">
+        <div class="stat"><span class="stat-label">连接数</span><span class="stat-value">102</span></div>
+        <div class="stat"><span class="stat-label">上次扫描</span><span class="stat-value">1 ms</span></div>
+      </div>
+      <div class="panel">
+        <div class="toolbar in-panel">
+          <input class="input search" type="search" placeholder="按进程、PID、地址或状态过滤" aria-label="过滤连接">
+          <label class="check"><input type="checkbox" checked>隐藏回环</label>
+          <label class="check"><input type="checkbox" checked>隐藏监听</label>
+          <label class="check"><input type="checkbox" checked>隐藏已结束</label>
+          <label class="check"><input type="checkbox">按程序汇总</label>
+          <div class="spacer"></div>
+          <button class="btn" type="button">列显示</button>
+        </div>
+        <div class="grid-wrap">
+          <table class="grid" data-selectable>
+            <thead><tr>
+              <th>进程<span class="sort">▲▼</span></th><th class="num">PID<span class="sort">▲▼</span></th>
+              <th>本地地址<span class="sort">▲▼</span></th><th>远端地址<span class="sort">▲▼</span></th>
+              <th>状态<span class="sort">▲▼</span></th><th>签名<span class="sort">▲▼</span></th><th>映像路径<span class="sort">▲▼</span></th>
+            </tr></thead>
+            <tbody>
+              <tr><td>(未知进程)</td><td class="num mono">6120</td><td class="mono trunc">[240e:462:988:4656::1]:49712</td><td class="mono trunc">[2603:1020:805:3::402]:443</td><td><span class="chip ok">已建立</span></td><td><span class="chip mute">无法检查</span></td><td class="mono trunc">-</td></tr>
+              <tr><td>ImeService.exe</td><td class="num mono">23416</td><td class="mono">192.168.30.57:62948</td><td class="mono">117.68.33.58:443</td><td><span class="chip ok">已建立</span></td><td><span class="chip ok">已签名</span></td><td class="mono trunc" title="C:\Program Files\DoubaoIME\versions\v1.1.1.12\ImeService.exe">C:\Program Files\DoubaoIME\versions\v1.1.1.12\ImeService.exe</td></tr>
+              <tr><td>ImeService.exe</td><td class="num mono">23416</td><td class="mono trunc">[240e:462:988:4656::1]:62950</td><td class="mono trunc">[240e:cf:9000:67:8000::1]:443</td><td><span class="chip ok">已建立</span></td><td><span class="chip ok">已签名</span></td><td class="mono trunc">C:\Program Files\DoubaoIME\versions\v1.1.1.12\ImeService.exe</td></tr>
+              <tr><td>msedge.exe</td><td class="num mono">10468</td><td class="mono">192.168.30.57:51282</td><td class="mono">106.227.22.8:443</td><td><span class="chip ok">已建立</span></td><td><span class="chip ok">已签名</span></td><td class="mono trunc">C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe</td></tr>
+              <tr><td>msedge.exe</td><td class="num mono">10468</td><td class="mono">192.168.30.57:53633</td><td class="mono">106.15.253.211:443</td><td><span class="chip ok">已建立</span></td><td><span class="chip ok">已签名</span></td><td class="mono trunc">C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe</td></tr>
+              <tr><td>msedge.exe</td><td class="num mono">10468</td><td class="mono">192.168.30.57:53636</td><td class="mono">202.89.233.101:443</td><td><span class="chip ok">已建立</span></td><td><span class="chip ok">已签名</span></td><td class="mono trunc">C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe</td></tr>
+              <tr><td>msedge.exe</td><td class="num mono">10468</td><td class="mono">192.168.30.57:54952</td><td class="mono">182.92.29.16:443</td><td><span class="chip ok">已建立</span></td><td><span class="chip ok">已签名</span></td><td class="mono trunc">C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe</td></tr>
+              <tr class="selected"><td>msedge.exe</td><td class="num mono">10468</td><td class="mono">192.168.30.57:56077</td><td class="mono">106.227.98.56:443</td><td><span class="chip ok">已建立</span></td><td><span class="chip ok">已签名</span></td><td class="mono trunc">C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe</td></tr>
+              <tr><td>msedge.exe</td><td class="num mono">10468</td><td class="mono">192.168.30.57:56553</td><td class="mono">106.225.217.28:443</td><td><span class="chip ok">已建立</span></td><td><span class="chip ok">已签名</span></td><td class="mono trunc">C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe</td></tr>
+              <tr><td>msedge.exe</td><td class="num mono">10468</td><td class="mono">192.168.30.57:58855</td><td class="mono">106.227.20.50:443</td><td><span class="chip warn">等待关闭</span></td><td><span class="chip ok">已签名</span></td><td class="mono trunc">C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe</td></tr>
+              <tr><td>msedge.exe</td><td class="num mono">10468</td><td class="mono">192.168.30.57:60058</td><td class="mono">121.196.3.46:443</td><td><span class="chip ok">已建立</span></td><td><span class="chip ok">已签名</span></td><td class="mono trunc">C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe</td></tr>
+              <tr><td>msedge.exe</td><td class="num mono">10468</td><td class="mono">192.168.30.57:63194</td><td class="mono">203.119.144.45:443</td><td><span class="chip ok">已建立</span></td><td><span class="chip ok">已签名</span></td><td class="mono trunc">C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe</td></tr>
+              <tr><td>msedge.exe</td><td class="num mono">10468</td><td class="mono">192.168.30.57:64373</td><td class="mono">48.210.190.78:443</td><td><span class="chip ok">已建立</span></td><td><span class="chip ok">已签名</span></td><td class="mono trunc">C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 流量统计 ================= -->
+    <section class="page" id="page-traffic">
+      <div class="stats">
+        <div class="stat"><span class="stat-label">采集状态</span><span class="stat-value warn">未采集</span></div>
+        <div class="stat"><span class="stat-label">上传速率</span><span class="stat-value">0 B/s</span></div>
+        <div class="stat"><span class="stat-label">下载速率</span><span class="stat-value">0 B/s</span></div>
+        <div class="stat"><span class="stat-label">网卡</span><span class="stat-value">12</span></div>
+        <div class="stat"><span class="stat-label">程序数</span><span class="stat-value">25</span></div>
+        <div class="stat"><span class="stat-label">PPS</span><span class="stat-value">0</span></div>
+        <div class="stat"><span class="stat-label">丢包</span><span class="stat-value">0</span></div>
+      </div>
+
+      <div class="toolbar">
+        <label class="check" style="gap:8px">监听网卡
+          <select class="input" aria-label="选择网卡"><option>全部网卡</option></select>
+        </label>
+        <button class="btn primary" type="button">继续采集</button>
+        <button class="btn" type="button">清空…</button>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>实时速率（5 分钟）</h2><div class="spacer"></div><span class="panel-count">下载峰值 0 B · 上传峰值 0 B</span></div>
+        <div class="panel-body chart">
+          <div style="position:relative;padding-left:34px">
+            <div class="chart-y"><span>0 B</span><span>0 B</span><span>0 B</span><span>0 B</span><span>0 B</span></div>
+            <div class="chart-area"><div class="chart-empty">暂无可绘制的流量数据</div></div>
+            <div class="chart-axis"><span>-10m</span><span>-5m</span><span>现在</span></div>
+          </div>
+          <div class="chart-legend">
+            <span><i class="swatch down"></i>下载</span>
+            <span><i class="swatch up"></i>上传</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="cols">
+        <div class="panel">
+          <div class="panel-head"><h2>程序流量</h2>
+            <input class="input search" type="search" placeholder="按程序名、路径或 PID 过滤" aria-label="过滤程序流量">
+            <div class="spacer"></div>
+            <button class="btn" type="button">列显示</button>
+          </div>
+          <div class="grid-wrap">
+            <table class="grid">
+              <thead><tr><th>进程<span class="sort">▲▼</span></th><th>映像路径<span class="sort">▲▼</span></th><th class="num">上传<span class="sort">▲▼</span></th><th class="num">下载<span class="sort">▲▼</span></th></tr></thead>
+              <tbody>
+                <tr><td>Qoder CN.exe</td><td class="mono trunc">C:\Users\wang\AppData\Local\Programs\Qoder CN\Qoder CN.exe</td><td class="num mono">1.6 MB</td><td class="num mono">4.9 MB</td></tr>
+                <tr><td>svchost.exe</td><td class="mono trunc">C:\Windows\System32\svchost.exe</td><td class="num mono">3.9 MB</td><td class="num mono">530.2 KB</td></tr>
+                <tr><td>KeyLinkCore.exe</td><td class="mono trunc">C:\Program Files\KeyLink\resources\KeyLinkCore.exe</td><td class="num mono">1.9 MB</td><td class="num mono">0 B</td></tr>
+                <tr><td>ImeService.exe</td><td class="mono trunc">C:\Program Files\DoubaoIME\versions\v1.1.1.12\ImeService.exe</td><td class="num mono">758.9 KB</td><td class="num mono">892.1 KB</td></tr>
+                <tr><td>未知程序</td><td class="mono trunc">(无法获取)</td><td class="num mono">0 B</td><td class="num mono">1.1 MB</td></tr>
+                <tr><td>msedge.exe</td><td class="mono trunc">C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe</td><td class="num mono">458.7 KB</td><td class="num mono">142.1 KB</td></tr>
+                <tr><td>nano.exe</td><td class="mono trunc">C:\Program Files\Nano\nano.exe</td><td class="num mono">72.4 KB</td><td class="num mono">49.6 KB</td></tr>
+                <tr><td>pid:4</td><td class="mono trunc">(无法获取)</td><td class="num mono">27.0 KB</td><td class="num mono">0 B</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>网卡统计</h2><div class="spacer"></div><button class="btn" type="button">列显示</button></div>
+          <div class="grid-wrap">
+            <table class="grid">
+              <thead><tr><th>设备<span class="sort">▲▼</span></th><th>名称<span class="sort">▲▼</span></th><th>状态<span class="sort">▲▼</span></th><th class="num">上传<span class="sort">▲▼</span></th><th class="num">下载<span class="sort">▲▼</span></th><th class="num">TCP 包<span class="sort">▲▼</span></th><th class="num">UDP 包<span class="sort">▲▼</span></th></tr></thead>
+              <tbody>
+                <tr><td class="mono trunc">\Device\NPF_{13…}</td><td class="trunc">VMware Virtual Ethernet Adapter</td><td><span class="chip mute">stopped</span></td><td class="num mono">49.6 KB</td><td class="num mono">11.4 KB</td><td class="num mono">0</td><td class="num mono">7</td></tr>
+                <tr><td class="mono trunc">\Device\NPF_{2E…}</td><td class="trunc">WAN Miniport (IP)</td><td><span class="chip mute">stopped</span></td><td class="num mono">0 B</td><td class="num mono">0 B</td><td class="num mono">0</td><td class="num mono">0</td></tr>
+                <tr><td class="mono trunc">\Device\NPF_{2F…}</td><td class="trunc">Hyper-V Virtual Ethernet Adapter</td><td><span class="chip mute">stopped</span></td><td class="num mono">44.1 KB</td><td class="num mono">0 B</td><td class="num mono">0</td><td class="num mono">5</td></tr>
+                <tr><td class="mono trunc">\Device\NPF_{63…}</td><td class="trunc">VMware Virtual Ethernet Adapter #2</td><td><span class="chip mute">stopped</span></td><td class="num mono">37.1 KB</td><td class="num mono">11.4 KB</td><td class="num mono">0</td><td class="num mono">6</td></tr>
+                <tr><td class="mono trunc">\Device\NPF_{C3…}</td><td class="trunc">Hyper-V Virtual Ethernet Adapter #2</td><td><span class="chip mute">stopped</span></td><td class="num mono">48.8 KB</td><td class="num mono">0 B</td><td class="num mono">0</td><td class="num mono">5</td></tr>
+                <tr><td class="mono trunc">\Device\NPF_{D…}</td><td class="trunc">RZ608 Wi-Fi 6E 80MHz</td><td><span class="chip mute">stopped</span></td><td class="num mono">8.5 MB</td><td class="num mono">7.6 MB</td><td class="num mono">195503</td><td class="num mono">3</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 健康度 ================= -->
+    <section class="page" id="page-health">
+      <div class="cols" style="grid-template-columns:1fr 1fr 1fr;align-items:stretch">
+        <div class="panel">
+          <div class="panel-head"><h2>进程监控</h2></div>
+          <div class="form">
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">运行状态</span><span class="kv-value"><span class="chip ok">运行中</span></span></div>
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">进程表条目</span><span class="kv-value mono">263</span></div>
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">事件数</span><span class="kv-value mono">19557</span></div>
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">丢失数</span><span class="kv-value mono">0</span></div>
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">LOLBin 命中</span><span class="kv-value mono">15</span></div>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>DNS 绕过与 TTL</h2></div>
+          <div class="form">
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">独立监控</span><span class="kv-value"><span class="chip warn">未启用</span></span></div>
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">采集</span><span class="kv-value">否</span></div>
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">绕过次数</span><span class="kv-value mono">0</span></div>
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">TTL 域名</span><span class="kv-value mono">0</span></div>
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">短/可疑 TTL</span><span class="kv-value mono">0/0</span></div>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>检测摘要</h2></div>
+          <div class="form">
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">IDS 新告警</span><span class="kv-value mono">0</span></div>
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">网络告警</span><span class="kv-value mono">0</span></div>
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">活动事件链</span><span class="kv-value mono">0</span></div>
+            <div class="form-row" style="grid-template-columns:1fr auto"><span class="form-label" style="font-weight:400">运行时间</span><span class="kv-value mono">00:14:52</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>模块健康</h2><span class="panel-count">12/18 运行中</span><div class="spacer"></div><button class="btn" type="button">列显示</button></div>
+        <div class="grid-wrap">
+          <table class="grid">
+            <thead><tr><th>模块<span class="sort">▲▼</span></th><th>中文名称<span class="sort">▲▼</span></th><th>状态<span class="sort">▲▼</span></th><th class="num">重启<span class="sort">▲▼</span></th><th>详情<span class="sort">▲▼</span></th></tr></thead>
+            <tbody>
+              <tr><td class="mono">storage</td><td>存储与数据目录</td><td><span class="chip ok">运行中</span></td><td class="num mono">0</td><td class="trunc">服务数据目录 C:\ProgramData\WinAppGuard</td></tr>
+              <tr><td class="mono">wfp</td><td>WFP 过滤引擎</td><td><span class="chip ok">运行中</span></td><td class="num mono">0</td><td class="trunc mono">子层就绪: key={6b1f0d2a-8e34-4c77-9f5b-2a7d3c8e1b60} weight=0xFFFF</td></tr>
+              <tr><td class="mono">process</td><td>进程监控</td><td><span class="chip ok">运行中</span></td><td class="num mono">0</td><td class="trunc">进程观察与画像已就绪</td></tr>
+              <tr><td class="mono">rules</td><td>规则管理</td><td><span class="chip ok">运行中</span></td><td class="num mono">0</td><td class="trunc">已加载 6 条规则</td></tr>
+              <tr><td class="mono">audit</td><td>审计记录</td><td><span class="chip ok">运行中</span></td><td class="num mono">0</td><td class="trunc">连接轮询与拦截事件采集已启动</td></tr>
+              <tr><td class="mono">dns</td><td>DNS 记录</td><td><span class="chip ok">运行中</span></td><td class="num mono">0</td><td class="trunc">DNS ETW 采集与看门狗已启动</td></tr>
+              <tr><td class="mono">dns-monitor</td><td>独立 DNS 监控</td><td><span class="chip mute">已关闭</span></td><td class="num mono">0</td><td class="trunc">独立 DNS 监控已关闭</td></tr>
+              <tr><td class="mono">config-integrity</td><td>配置完整性</td><td><span class="chip ok">运行中</span></td><td class="num mono">0</td><td class="trunc">本机配置基线检查已启动</td></tr>
+              <tr><td class="mono">traffic</td><td>流量统计</td><td><span class="chip mute">已关闭</span></td><td class="num mono">0</td><td class="trunc">流量统计已关闭</td></tr>
+              <tr><td class="mono">new-program-guard</td><td>新程序隔离</td><td><span class="chip ok">运行中</span></td><td class="num mono">0</td><td class="trunc">新程序隔离就绪（动态 WFP 会话按需创建）</td></tr>
+              <tr><td class="mono">antiscan</td><td>反扫描</td><td><span class="chip mute">已关闭</span></td><td class="num mono">0</td><td class="trunc">反扫描已关闭</td></tr>
+              <tr><td class="mono">lan</td><td>局域网安全</td><td><span class="chip mute">已关闭</span></td><td class="num mono">0</td><td class="trunc">局域网安全已关闭</td></tr>
+              <tr><td class="mono">network-block</td><td>网络封禁</td><td><span class="chip ok">运行中</span></td><td class="num mono">0</td><td class="trunc">网络封禁维护已就绪</td></tr>
+              <tr><td class="mono">first-request-guard</td><td>白名单防火墙</td><td><span class="chip ok">运行中</span></td><td class="num mono">0</td><td class="trunc">白名单防火墙运行中（内置放行 11 个程序，局域网放行 false）</td></tr>
+              <tr><td class="mono">ids</td><td>IDS 入侵检测</td><td><span class="chip mute">已关闭</span></td><td class="num mono">0</td><td class="trunc">IDS 功能已关闭</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 联网权限 ================= -->
+    <section class="page" id="page-permissions">
+      <div class="stats">
+        <div class="stat"><span class="stat-label">已禁止</span><span class="stat-value bad">6</span></div>
+        <div class="stat"><span class="stat-label">待审批</span><span class="stat-value">0</span></div>
+        <div class="stat"><span class="stat-label">已允许</span><span class="stat-value ok">6</span></div>
+        <div class="stat"><span class="stat-label">当前显示</span><span class="stat-value">6</span></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>防火墙</h2><div class="spacer"></div><span class="chip ok">白名单生效</span><span class="chip info">局域网放行: true</span></div>
+        <div class="form">
+          <div class="form-row">
+            <span class="form-label">启用防火墙（白名单模式）</span>
+            <span class="form-control"><label class="check"><input type="checkbox" checked>已开启</label><span class="form-hint" style="margin:0">关闭后动态拦截会话撤销，已有规则仍保留。</span></span>
+          </div>
+          <div class="form-row">
+            <span class="form-label">允许局域网流量</span>
+            <span class="form-control"><label class="check"><input type="checkbox" checked>已开启</label><span class="form-hint" style="margin:0">放行私网/链路本地/组播范围，不含回环地址。</span></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="toolbar in-panel">
+          <input class="input search" type="search" placeholder="搜索程序、路径或域名" aria-label="搜索联网权限">
+          <label class="check" style="gap:8px">状态
+            <select class="input" aria-label="按状态筛选"><option>被禁止</option><option>全部</option><option>待审批</option><option>已允许</option></select>
+          </label>
+          <div class="spacer"></div>
+          <button class="btn" type="button">列显示</button>
+        </div>
+        <div class="grid-wrap">
+          <table class="grid" data-selectable>
+            <thead><tr>
+              <th>状态<span class="sort">▲▼</span></th><th>程序<span class="sort">▲▼</span></th><th>路径<span class="sort">▲▼</span></th>
+              <th>最近拦截<span class="sort">▲▼</span></th><th class="num">拦截次数<span class="sort">▲▼</span></th>
+              <th>首次发现<span class="sort">▲▼</span></th><th>最近运行<span class="sort">▲▼</span></th><th class="num">运行次数<span class="sort">▲▼</span></th><th>分组</th>
+            </tr></thead>
+            <tbody>
+              <tr><td><span class="chip bad">已禁止</span></td><td>updater.exe</td><td class="mono trunc">C:\Program Files (x86)\Citro Labs\EgoUpdater\updater.exe</td><td class="mono">2026-12-18 11:35:40</td><td class="num mono">1</td><td class="mono">2026-12-17 14:35:37</td><td class="mono">2026-12-18 11:35:38</td><td class="num mono">28</td><td>-</td></tr>
+              <tr><td><span class="chip bad">已禁止</span></td><td>taskhostw.exe</td><td class="mono trunc">C:\Windows\System32\taskhostw.exe</td><td class="mono">2026-12-18 11:32:51</td><td class="num mono">1</td><td class="mono">2026-12-17 14:24:56</td><td class="mono">2026-12-18 11:29:49</td><td class="num mono">29</td><td>-</td></tr>
+              <tr><td><span class="chip bad">已禁止</span></td><td>OfficeClickToRun.exe</td><td class="mono trunc">C:\Program Files\Common Files\microsoft shared\ClickToRun\OfficeClickToRun.exe</td><td class="mono">2026-12-18 11:31:24</td><td class="num mono">1</td><td class="mono">2026-12-17 14:30:21</td><td class="mono">2026-12-18 11:29:49</td><td class="num mono">26</td><td>-</td></tr>
+              <tr><td><span class="chip bad">已禁止</span></td><td>msedgewebview2.exe</td><td class="mono trunc">C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe</td><td class="mono">2026-12-18 11:00:29</td><td class="num mono">2</td><td class="mono">2026-12-17 14:24:56</td><td class="mono">2026-12-18 11:31:33</td><td class="num mono">570</td><td>-</td></tr>
+              <tr><td><span class="chip bad">已禁止</span></td><td>STranslate.exe</td><td class="mono trunc">C:\Users\wang\AppData\Local\STranslate\STranslate.exe</td><td class="mono">2026-12-18 11:00:06</td><td class="num mono">4</td><td class="mono">2026-12-17 14:24:56</td><td class="mono">2026-12-18 11:30:09</td><td class="num mono">27</td><td>-</td></tr>
+              <tr><td><span class="chip bad">已禁止</span></td><td>MpDefenderCoreService.exe</td><td class="mono trunc">C:\ProgramData\Microsoft\Windows Defender\Platform\MpDefenderCoreService.exe</td><td class="mono">2026-12-18 01:21:59</td><td class="num mono">2</td><td class="mono">2026-12-17 14:30:21</td><td class="mono">2026-12-18 11:29:49</td><td class="num mono">26</td><td>-</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 防护 ================= -->
+    <section class="page" id="page-protection">
+      <div class="subtabs" role="tablist" aria-label="防护子页">
+        <button class="subtab" role="tab" aria-selected="true"  data-sub="integrity">本机配置完整性</button>
+        <button class="subtab" role="tab" aria-selected="false" data-sub="antiscan">反扫描</button>
+        <button class="subtab" role="tab" aria-selected="false" data-sub="lan">局域网与安全</button>
+      </div>
+
+      <!-- 本机配置完整性 -->
+      <div class="subpage active" id="sub-integrity">
+        <div class="stats">
+          <div class="stat"><span class="stat-label">基线</span><span class="stat-value ok">基线就绪</span></div>
+          <div class="stat"><span class="stat-label">基线时间</span><span class="stat-value mono" style="font-size:12.5px">2026-12-17 14:24:56</span></div>
+          <div class="stat"><span class="stat-label">项数</span><span class="stat-value">16</span></div>
+          <div class="stat"><span class="stat-label">变化项</span><span class="stat-value warn">4</span></div>
+          <div class="stat"><span class="stat-label">事件数</span><span class="stat-value">1</span></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>配置项</h2><div class="spacer"></div>
+            <button class="btn primary" type="button">重新采基线</button>
+            <button class="btn" type="button">清空事件…</button>
+            <button class="btn" type="button">列显示</button>
+          </div>
+          <div class="grid-wrap">
+            <table class="grid">
+              <thead><tr><th>类型<span class="sort">▲▼</span></th><th>范围<span class="sort">▲▼</span></th><th>状态变化<span class="sort">▲▼</span></th><th>当前值<span class="sort">▲▼</span></th><th>基线值<span class="sort">▲▼</span></th></tr></thead>
+              <tbody>
+                <tr><td class="mono">dns</td><td class="mono trunc">{ad704e6c-3dc6-498f-86…}</td><td><span class="chip mute">未变化</span></td><td class="mono trunc">202.81.252.1 202.81.252.2</td><td class="mono trunc">202.81.252.1 202.81.252.2</td></tr>
+                <tr><td class="mono">dns</td><td class="mono trunc">{b738a021-9842-444c-10…}</td><td><span class="chip mute">未变化</span></td><td class="mono trunc">172.18.0.2</td><td class="mono trunc">172.18.0.2</td></tr>
+                <tr><td class="mono">dns</td><td class="mono trunc">{d6eb10aa-9422-482d-9e…}</td><td><span class="chip mute">未变化</span></td><td class="mono trunc">180.76.76.76,10.56.84.81</td><td class="mono trunc">180.76.76.76,10.56.84.81</td></tr>
+                <tr><td class="mono">hosts</td><td></td><td><span class="chip mute">未变化</span></td><td class="mono trunc">127.0.0.1 erp.acunetix.com…</td><td class="mono trunc">127.0.0.1 erp.acunetix.com…</td></tr>
+                <tr><td class="mono">pac</td><td class="mono">.DEFAULT</td><td><span class="chip mute">未变化</span></td><td class="mono">—</td><td class="mono">—</td></tr>
+                <tr><td class="mono">pac</td><td class="mono">S-1-5-18</td><td><span class="chip mute">未变化</span></td><td class="mono">—</td><td class="mono">—</td></tr>
+                <tr><td class="mono">pac</td><td class="mono">S-1-5-19</td><td><span class="chip warn">已变化</span></td><td class="mono">—</td><td class="mono">—</td></tr>
+                <tr><td class="mono">pac</td><td class="mono">S-1-5-20</td><td><span class="chip warn">已变化</span></td><td class="mono">—</td><td class="mono">—</td></tr>
+                <tr><td class="mono">pac</td><td class="mono trunc">S-1-5-21-2969328638-24…</td><td><span class="chip mute">未变化</span></td><td class="mono">—</td><td class="mono">—</td></tr>
+                <tr><td class="mono">policy</td><td></td><td><span class="chip mute">未变化</span></td><td class="mono trunc">enable=0;server=;pac=</td><td class="mono trunc">enable=0;server=;pac=</td></tr>
+                <tr><td class="mono">proxy</td><td class="mono">.DEFAULT</td><td><span class="chip mute">未变化</span></td><td class="mono trunc">enable=0;server=;auto=0</td><td class="mono trunc">enable=0;server=;auto=0</td></tr>
+                <tr><td class="mono">proxy</td><td class="mono">S-1-5-18</td><td><span class="chip mute">未变化</span></td><td class="mono trunc">enable=0;server=;auto=0</td><td class="mono trunc">enable=0;server=;auto=0</td></tr>
+                <tr><td class="mono">proxy</td><td class="mono">S-1-5-19</td><td><span class="chip warn">已变化</span></td><td class="mono trunc">enable=0;server=;auto=0</td><td class="mono">—</td></tr>
+                <tr><td class="mono">proxy</td><td class="mono">S-1-5-20</td><td><span class="chip warn">已变化</span></td><td class="mono trunc">enable=0;server=;auto=0</td><td class="mono">—</td></tr>
+                <tr><td class="mono">proxy</td><td class="mono trunc">S-1-5-21-2969328638-24…</td><td><span class="chip mute">未变化</span></td><td class="mono trunc">enable=0;server=;auto=0</td><td class="mono trunc">enable=0;server=;auto=0</td></tr>
+                <tr><td class="mono">winhttp</td><td></td><td><span class="chip mute">未变化</span></td><td class="mono trunc">18000000000000000010000000000000…</td><td class="mono trunc">18000000000000000010000000000000…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- 反扫描 -->
+      <div class="subpage" id="sub-antiscan">
+        <div class="stats">
+          <div class="stat"><span class="stat-label">状态</span><span class="stat-value warn">未启用</span></div>
+          <div class="stat"><span class="stat-label">采集</span><span class="stat-value warn">未采集</span></div>
+          <div class="stat"><span class="stat-label">Npcap</span><span class="stat-value ok">可用</span></div>
+          <div class="stat"><span class="stat-label">封禁数</span><span class="stat-value">0</span></div>
+          <div class="stat"><span class="stat-label">事件数</span><span class="stat-value">0</span></div>
+          <div class="stat"><span class="stat-label">UDP 检测</span><span class="stat-value">开</span></div>
+          <div class="stat"><span class="stat-label">ICMP 检测</span><span class="stat-value">开</span></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>检测设置</h2><div class="spacer"></div><button class="btn primary" type="button">应用设置</button></div>
+          <div class="form">
+            <div class="form-row">
+              <span class="form-label">启用反扫描</span>
+              <span class="form-control"><label class="check"><input type="checkbox">启用</label></span>
+            </div>
+            <div class="form-row">
+              <span class="form-label">敏感度</span>
+              <span class="form-control"><select class="input" aria-label="敏感度"><option>standard</option><option>low</option><option>high</option></select></span>
+            </div>
+            <div class="form-row">
+              <span class="form-label">检测与响应</span>
+              <span class="form-control check-group">
+                <label class="check"><input type="checkbox" checked>检测 UDP 扫描</label>
+                <label class="check"><input type="checkbox" checked>检测 ICMP 扫描</label>
+                <label class="check"><input type="checkbox">自动封禁扫描源</label>
+              </span>
+            </div>
+            <div class="form-row">
+              <span class="form-label">封禁时长</span>
+              <span class="form-control"><select class="input" aria-label="封禁时长"><option>10 分钟</option><option>30 分钟</option><option>1 小时</option></select></span>
+            </div>
+            <div class="form-row">
+              <span class="form-label">允许名单<span class="form-hint">每行或逗号分隔一个 IP</span></span>
+              <span class="form-control stack"><textarea class="input" rows="3" aria-label="允许名单"></textarea><span class="meta" style="font-size:12px;color:var(--text-3)">允许名单条数 0</span></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>扫描事件</h2><span class="panel-count">0</span></div>
+          <div class="empty">暂无扫描事件。</div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>当前封禁</h2><span class="panel-count">0</span><div class="spacer"></div>
+            <button class="btn" type="button">解除全部封禁</button>
+            <button class="btn" type="button">清空事件…</button>
+          </div>
+          <div class="empty">当前没有封禁来源。</div>
+        </div>
+      </div>
+
+      <!-- 局域网与安全 -->
+      <div class="subpage" id="sub-lan">
+        <div class="segmented" role="tablist" aria-label="局域网子页">
+          <button role="tab" aria-selected="true"  data-seg="lan-discovery">设备发现（ARP/DHCP）</button>
+          <button role="tab" aria-selected="false" data-seg="lan-ipv6">IPv6 安全</button>
+          <button role="tab" aria-selected="false" data-seg="lan-dns">DNS 安全</button>
+          <button role="tab" aria-selected="false" data-seg="lan-name">名称解析</button>
+        </div>
+
+        <div class="subpage active" id="seg-lan-discovery">
+          <div class="stats">
+            <div class="stat"><span class="stat-label">状态</span><span class="stat-value warn">未启用</span></div>
+            <div class="stat"><span class="stat-label">采集</span><span class="stat-value warn">未采集</span></div>
+            <div class="stat"><span class="stat-label">Npcap</span><span class="stat-value ok">可用</span></div>
+            <div class="stat"><span class="stat-label">设备数</span><span class="stat-value">0</span></div>
+            <div class="stat"><span class="stat-label">事件数</span><span class="stat-value">0</span></div>
+            <div class="stat"><span class="stat-label">信任数</span><span class="stat-value">0</span></div>
+            <div class="stat"><span class="stat-label">封禁数</span><span class="stat-value">0</span></div>
+          </div>
+
+          <div class="cols">
+            <div>
+              <div class="panel">
+                <div class="panel-head"><h2>防护设置</h2><div class="spacer"></div><button class="btn primary" type="button">应用设置</button></div>
+                <div class="form">
+                  <div class="form-row" style="grid-template-columns:150px 1fr">
+                    <span class="form-label">启用局域网防护</span>
+                    <span class="form-control"><label class="check"><input type="checkbox">启用</label></span>
+                  </div>
+                  <div class="form-row" style="grid-template-columns:150px 1fr">
+                    <span class="form-label">自动封禁非法 DHCP</span>
+                    <span class="form-control"><label class="check"><input type="checkbox">启用</label></span>
+                  </div>
+                  <div class="form-row" style="grid-template-columns:150px 1fr">
+                    <span class="form-label">保留天数</span>
+                    <span class="form-control"><select class="input" aria-label="保留天数"><option>7 天</option><option>14 天</option><option>30 天</option></select></span>
+                  </div>
+                </div>
+              </div>
+              <div class="panel">
+                <div class="panel-head"><h2>扫描与基线</h2></div>
+                <div class="panel-body" style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button class="btn primary" type="button">主动扫描</button>
+                  <button class="btn" type="button" disabled>停止扫描</button>
+                  <button class="btn" type="button">重置基线…</button>
+                  <button class="btn" type="button">清空事件…</button>
+                </div>
+              </div>
+            </div>
+            <div>
+              <div class="panel">
+                <div class="panel-head"><h2>信任设备</h2><span class="panel-count">MAC/IP</span></div>
+                <div class="panel-body" style="display:flex;gap:8px;flex-wrap:wrap">
+                  <input class="input" style="flex:1;min-width:180px" placeholder="MAC 或 IP" aria-label="信任设备 MAC 或 IP">
+                  <button class="btn" type="button">添加信任</button>
+                  <button class="btn" type="button">移除信任</button>
+                </div>
+              </div>
+              <div class="panel">
+                <div class="panel-head"><h2>临时封禁</h2></div>
+                <div class="panel-body" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                  <input class="input" style="flex:1;min-width:140px" placeholder="来源 IP" aria-label="临时封禁来源 IP">
+                  <select class="input" aria-label="封禁类别"><option>dhcp</option><option>arp</option></select>
+                  <input class="input" type="number" value="10" min="1" style="width:64px" aria-label="封禁分钟">
+                  <span class="meta" style="font-size:12px;color:var(--text-3)">分钟</span>
+                  <button class="btn danger" type="button">封禁</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>设备列表</h2><span class="panel-count">0</span></div>
+            <div class="empty">暂无设备记录。</div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>网关</h2><div class="spacer"></div><button class="btn" type="button">列显示</button></div>
+            <div class="grid-wrap">
+              <table class="grid">
+                <thead><tr><th>网关 IP<span class="sort">▲▼</span></th><th>MAC<span class="sort">▲▼</span></th><th>网卡<span class="sort">▲▼</span></th><th>信任<span class="sort">▲▼</span></th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr><td class="mono">192.168.30.233</td><td class="mono">92:05:EB:05:41:02</td><td>RZ608 Wi-Fi 6E 80MHz</td><td>-</td><td><button class="btn" type="button">信任</button></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="subpage" id="seg-lan-ipv6">
+          <div class="stats">
+            <div class="stat"><span class="stat-label">状态</span><span class="stat-value warn">未启用</span></div>
+            <div class="stat"><span class="stat-label">事件数</span><span class="stat-value">0</span></div>
+            <div class="stat"><span class="stat-label">封禁数</span><span class="stat-value">0</span></div>
+          </div>
+          <div class="panel"><div class="panel-head"><h2>IPv6 安全事件</h2><span class="panel-count">0</span></div><div class="empty">暂无 IPv6 安全事件。</div></div>
+        </div>
+        <div class="subpage" id="seg-lan-dns">
+          <div class="stats">
+            <div class="stat"><span class="stat-label">状态</span><span class="stat-value warn">未启用</span></div>
+            <div class="stat"><span class="stat-label">事件数</span><span class="stat-value">0</span></div>
+            <div class="stat"><span class="stat-label">封禁数</span><span class="stat-value">0</span></div>
+          </div>
+          <div class="panel"><div class="panel-head"><h2>DNS 安全事件</h2><span class="panel-count">0</span></div><div class="empty">暂无 DNS 安全事件。</div></div>
+        </div>
+        <div class="subpage" id="seg-lan-name">
+          <div class="stats">
+            <div class="stat"><span class="stat-label">状态</span><span class="stat-value warn">未启用</span></div>
+            <div class="stat"><span class="stat-label">事件数</span><span class="stat-value">0</span></div>
+            <div class="stat"><span class="stat-label">封禁数</span><span class="stat-value">0</span></div>
+          </div>
+          <div class="panel"><div class="panel-head"><h2>名称解析事件</h2><span class="panel-count">0</span></div><div class="empty">暂无名称解析事件。</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 记录 ================= -->
+    <section class="page" id="page-audit">
+      <div class="stats">
+        <div class="stat"><span class="stat-label">总条数</span><span class="stat-value">161</span></div>
+        <div class="stat"><span class="stat-label">采集</span><span class="stat-value ok">采集中</span></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>审计设置</h2><div class="spacer"></div><button class="btn primary" type="button">应用设置</button></div>
+        <div class="form">
+          <div class="form-row">
+            <span class="form-label">采集选项</span>
+            <span class="form-control check-group">
+              <label class="check"><input type="checkbox" checked>启用审计</label>
+              <label class="check"><input type="checkbox" checked>域名推测</label>
+            </span>
+          </div>
+          <div class="form-row">
+            <span class="form-label">审计保留期</span>
+            <span class="form-control"><select class="input" aria-label="审计保留期"><option>上限 5000 条</option><option>上限 1000 条</option><option>上限 20000 条</option></select></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="toolbar in-panel">
+          <label class="check" style="gap:8px">类型
+            <select class="input" aria-label="记录类型"><option>全部</option><option>连接</option><option>拦截</option></select>
+          </label>
+          <input class="input search" type="search" placeholder="搜索进程、地址或域名" aria-label="搜索记录">
+          <button class="btn" type="button">查询</button>
+          <div class="spacer"></div>
+          <button class="btn" type="button">清空记录…</button>
+          <button class="btn" type="button">列显示</button>
+        </div>
+        <div class="grid-wrap">
+          <table class="grid">
+            <thead><tr><th>本地时间<span class="sort">▲▼</span></th><th>类型<span class="sort">▲▼</span></th><th>进程<span class="sort">▲▼</span></th><th>远端<span class="sort">▲▼</span></th><th>域名<span class="sort">▲▼</span></th></tr></thead>
+            <tbody>
+              <tr><td class="mono">2026-12-18 11:45:07</td><td><span class="chip bad">拦截</span></td><td>-</td><td class="mono">81.84.56.10:45264</td><td>-</td></tr>
+              <tr><td class="mono">2026-12-18 11:45:07</td><td><span class="chip ok">连接</span></td><td>Qoder CN.exe</td><td class="mono">47.116.142.188:443</td><td>-</td></tr>
+              <tr><td class="mono">2026-12-18 11:44:52</td><td><span class="chip ok">连接</span></td><td>-</td><td class="mono">203.107.1.97:80</td><td>-</td></tr>
+              <tr><td class="mono">2026-12-18 11:44:50</td><td><span class="chip bad">拦截</span></td><td>-</td><td class="mono">81.84.56.10:35298</td><td>-</td></tr>
+              <tr><td class="mono">2026-12-18 11:44:49</td><td><span class="chip ok">连接</span></td><td>Qoder CN.exe</td><td class="mono">106.15.241.155:443</td><td>-</td></tr>
+              <tr><td class="mono">2026-12-18 11:44:45</td><td><span class="chip ok">连接</span></td><td>-</td><td class="mono">106.15.241.155:443</td><td>-</td></tr>
+              <tr><td class="mono">2026-12-18 11:44:42</td><td><span class="chip bad">拦截</span></td><td>-</td><td class="mono">81.84.56.10:62704</td><td>-</td></tr>
+              <tr><td class="mono">2026-12-18 11:44:42</td><td><span class="chip ok">连接</span></td><td>Qoder CN.exe</td><td class="mono">106.15.241.155:443</td><td>-</td></tr>
+              <tr><td class="mono">2026-12-18 11:44:40</td><td><span class="chip bad">拦截</span></td><td>-</td><td class="mono trunc">240e:96a:4000:35:3::b:47873</td><td>-</td></tr>
+              <tr><td class="mono">2026-12-18 11:44:36</td><td><span class="chip ok">连接</span></td><td>Qoder CN.exe</td><td class="mono">47.116.142.188:443</td><td>-</td></tr>
+              <tr><td class="mono">2026-12-18 11:44:33</td><td><span class="chip ok">连接</span></td><td>Qoder CN.exe</td><td class="mono">47.102.32.249:443</td><td>-</td></tr>
+              <tr><td class="mono">2026-12-18 11:44:25</td><td><span class="chip bad">拦截</span></td><td>-</td><td class="mono">81.84.56.10:52695</td><td>-</td></tr>
+              <tr><td class="mono">2026-12-18 11:44:25</td><td><span class="chip bad">拦截</span></td><td>-</td><td class="mono">81.84.56.10:13568</td><td>-</td></tr>
+              <tr><td class="mono">2026-12-18 11:44:21</td><td><span class="chip bad">拦截</span></td><td>-</td><td class="mono">81.84.56.10:5074</td><td>-</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= DNS ================= -->
+    <section class="page" id="page-dns">
+      <div class="stats">
+        <div class="stat"><span class="stat-label">总条数</span><span class="stat-value">4013</span></div>
+        <div class="stat"><span class="stat-label">采集</span><span class="stat-value ok">采集中</span></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>采集设置</h2><div class="spacer"></div><button class="btn primary" type="button">应用设置</button></div>
+        <div class="form">
+          <div class="form-row">
+            <span class="form-label">DNS 保留期</span>
+            <span class="form-control"><select class="input" aria-label="DNS 保留期"><option>7 天</option><option>1 天</option><option>30 天</option></select></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="toolbar in-panel">
+          <input class="input search" type="search" placeholder="搜索进程或域名" aria-label="搜索 DNS 记录">
+          <button class="btn" type="button">查询</button>
+          <div class="spacer"></div>
+          <button class="btn" type="button">清空 DNS 记录…</button>
+          <button class="btn" type="button">列显示</button>
+        </div>
+        <div class="grid-wrap">
+          <table class="grid">
+            <thead><tr><th>本地时间<span class="sort">▲▼</span></th><th>进程<span class="sort">▲▼</span></th><th class="num">PID<span class="sort">▲▼</span></th><th>查询域名<span class="sort">▲▼</span></th><th>状态<span class="sort">▲▼</span></th></tr></thead>
+            <tbody>
+              <tr><td class="mono">2026-12-18 11:45:12</td><td>svchost.exe</td><td class="num mono">3316</td><td class="mono trunc">155.241.15.106.in-addr.arpa</td><td><span class="chip warn">NXDOMAIN</span></td></tr>
+              <tr><td class="mono">2026-12-18 11:45:11</td><td>svchost.exe</td><td class="num mono">3316</td><td class="mono trunc">proj-xtrace-7949c0f9d87d87c44fb1d5…</td><td><span class="chip warn">NXDOMAIN</span></td></tr>
+              <tr><td class="mono">2026-12-18 11:45:11</td><td>svchost.exe</td><td class="num mono">3316</td><td class="mono trunc">188.142.116.47.in-addr.arpa</td><td><span class="chip warn">NXDOMAIN</span></td></tr>
+              <tr><td class="mono">2026-12-18 11:45:10</td><td>svchost.exe</td><td class="num mono">3316</td><td class="mono trunc">155.241.15.106.in-addr.arpa</td><td><span class="chip warn">NXDOMAIN</span></td></tr>
+              <tr><td class="mono">2026-12-18 11:45:08</td><td>svchost.exe</td><td class="num mono">3316</td><td class="mono trunc">openapi.qoder.com.cn</td><td><span class="chip ok">OK</span></td></tr>
+              <tr><td class="mono">2026-12-18 11:45:08</td><td>svchost.exe</td><td class="num mono">3316</td><td class="mono trunc">47.206.153.8.in-addr.arpa</td><td><span class="chip warn">NXDOMAIN</span></td></tr>
+              <tr><td class="mono">2026-12-18 11:45:05</td><td>svchost.exe</td><td class="num mono">3316</td><td class="mono trunc">155.241.15.106.in-addr.arpa</td><td><span class="chip warn">NXDOMAIN</span></td></tr>
+              <tr><td class="mono">2026-12-18 11:45:02</td><td>svchost.exe</td><td class="num mono">3316</td><td class="mono trunc">47.206.153.8.in-addr.arpa</td><td><span class="chip warn">NXDOMAIN</span></td></tr>
+              <tr><td class="mono">2026-12-18 11:45:00</td><td>svchost.exe</td><td class="num mono">3316</td><td class="mono trunc">211.253.15.106.in-addr.arpa</td><td><span class="chip warn">NXDOMAIN</span></td></tr>
+              <tr><td class="mono">2026-12-18 11:44:58</td><td>svchost.exe</td><td class="num mono">3316</td><td class="mono trunc">211.253.15.106.in-addr.arpa</td><td><span class="chip warn">NXDOMAIN</span></td></tr>
+              <tr><td class="mono">2026-12-18 11:44:55</td><td>svchost.exe</td><td class="num mono">3316</td><td class="mono trunc">155.241.15.106.in-addr.arpa</td><td><span class="chip warn">NXDOMAIN</span></td></tr>
+              <tr><td class="mono">2026-12-18 11:44:53</td><td>svchost.exe</td><td class="num mono">3316</td><td class="mono trunc">97.1.107.203.in-addr.arpa</td><td><span class="chip warn">NXDOMAIN</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= IDS ================= -->
+    <section class="page" id="page-ids">
+      <div class="stats">
+        <div class="stat"><span class="stat-label">状态</span><span class="stat-value warn">未启用</span></div>
+        <div class="stat"><span class="stat-label">采集</span><span class="stat-value warn">未采集</span></div>
+        <div class="stat"><span class="stat-label">敏感度</span><span class="stat-value">标准</span></div>
+        <div class="stat"><span class="stat-label">流数量</span><span class="stat-value">0</span></div>
+        <div class="stat"><span class="stat-label">事件 / 丢失</span><span class="stat-value">0 / 0</span></div>
+        <div class="stat"><span class="stat-label">告警（新/总）</span><span class="stat-value">0 / 0</span></div>
+        <div class="stat"><span class="stat-label">抑制数</span><span class="stat-value">0</span></div>
+        <div class="stat"><span class="stat-label">IOC</span><span class="stat-value mute">未加载</span></div>
+        <div class="stat"><span class="stat-label">IOC 匹配 / 坏行</span><span class="stat-value">0 / 0</span></div>
+        <div class="stat"><span class="stat-label">IOC 来源时间</span><span class="stat-value mute">-</span></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>检测设置</h2><div class="spacer"></div><button class="btn primary" type="button">应用设置</button></div>
+        <div class="form">
+          <div class="form-row">
+            <span class="form-label">启用 IDS</span>
+            <span class="form-control"><label class="check"><input type="checkbox">启用</label></span>
+          </div>
+          <div class="form-row">
+            <span class="form-label">敏感度 / 保留</span>
+            <span class="form-control">
+              <select class="input" aria-label="敏感度"><option>标准</option><option>低</option><option>高</option></select>
+              <select class="input" aria-label="保留天数"><option>30 天</option><option>7 天</option><option>90 天</option></select>
+            </span>
+          </div>
+          <div class="form-row">
+            <span class="form-label">检测项</span>
+            <span class="form-control check-group">
+              <label class="check"><input type="checkbox" checked>Beaconing 检测</label>
+              <label class="check"><input type="checkbox" checked>扫描检测</label>
+              <label class="check"><input type="checkbox" checked>横向移动检测</label>
+              <label class="check"><input type="checkbox" checked>DNS 检测</label>
+              <label class="check"><input type="checkbox" checked>IOC 检测</label>
+            </span>
+          </div>
+          <div class="form-row">
+            <span class="form-label">IOC 最低置信度</span>
+            <span class="form-control"><select class="input" aria-label="IOC 最低置信度"><option>75</option><option>50</option><option>90</option></select><span class="form-hint" style="margin:0">条数 0</span></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>IDS 告警</h2><span class="panel-count">新 0 / 总 0</span><div class="spacer"></div>
+          <button class="btn" type="button">全部已读</button>
+          <button class="btn" type="button">清空…</button>
+        </div>
+        <div class="toolbar in-panel">
+          <input class="input search" type="search" placeholder="搜索规则、进程、目标、证据或…" aria-label="搜索 IDS 告警">
+          <label class="check"><input type="checkbox">只看未读</label>
+        </div>
+        <div class="toolbar in-panel">
+          <label class="check" style="gap:8px">临时封禁分钟
+            <input class="input" type="number" value="10" min="1" style="width:64px" aria-label="临时封禁分钟">
+          </label>
+          <button class="btn danger" type="button">封禁选中告警</button>
+          <span class="meta">点击告警行选中，或使用行内“封禁”按钮</span>
+        </div>
+        <div class="empty">暂无 IDS 告警。</div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>抑制规则</h2><span class="panel-count">0</span></div>
+        <div class="empty">暂无抑制规则。</div>
+        <div class="toolbar in-panel" style="border-top:1px solid var(--border);border-bottom:0">
+          <input class="input" style="width:120px" placeholder="规则 ID *" aria-label="规则 ID">
+          <input class="input" style="width:200px" placeholder="进程路径/名" aria-label="进程路径或名">
+          <input class="input" style="width:160px" placeholder="目标" aria-label="目标">
+          <select class="input" aria-label="抑制时长"><option>1 小时</option><option>1 天</option><option>永久</option></select>
+          <button class="btn" type="button">添加抑制</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 网络检测 ================= -->
+    <section class="page" id="page-netdetect">
+      <div class="stats">
+        <div class="stat"><span class="stat-label">状态</span><span class="stat-value warn">未启用</span></div>
+        <div class="stat"><span class="stat-label">引擎</span><span class="stat-value mute">停止</span></div>
+        <div class="stat"><span class="stat-label">Suricata / 规则版本</span><span class="stat-value mute">- / -</span></div>
+        <div class="stat"><span class="stat-label">规则数（精选）</span><span class="stat-value">0</span></div>
+        <div class="stat"><span class="stat-label">事件 / 丢失</span><span class="stat-value">0 / 0</span></div>
+        <div class="stat"><span class="stat-label">告警（新/总）</span><span class="stat-value">0 / 0</span></div>
+        <div class="stat"><span class="stat-label">活动封禁</span><span class="stat-value">0</span></div>
+        <div class="stat"><span class="stat-label">捕获网卡</span><span class="stat-value mute">-</span></div>
+        <div class="stat"><span class="stat-label">EVE</span><span class="stat-value mute">-</span></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>检测设置</h2><div class="spacer"></div><button class="btn primary" type="button">应用设置</button></div>
+        <div class="form">
+          <div class="form-row">
+            <span class="form-label">启用网络检测</span>
+            <span class="form-control"><label class="check"><input type="checkbox">启用</label><label class="check"><input type="checkbox" checked>弹窗通知</label></span>
+          </div>
+          <div class="form-row">
+            <span class="form-label">档位 / 保留</span>
+            <span class="form-control">
+              <select class="input" aria-label="规则档位"><option>精选</option><option>全量</option></select>
+              <select class="input" aria-label="保留天数"><option>30 天</option><option>7 天</option><option>90 天</option></select>
+            </span>
+          </div>
+          <div class="form-row">
+            <span class="form-label">规则分类</span>
+            <span class="form-control check-group">
+              <label class="check"><input type="checkbox" checked>恶意软件</label>
+              <label class="check"><input type="checkbox" checked>漏洞利用</label>
+              <label class="check"><input type="checkbox" checked>DNS</label>
+              <label class="check"><input type="checkbox" checked>JA3</label>
+              <label class="check"><input type="checkbox" checked>挖矿</label>
+              <label class="check"><input type="checkbox">钓鱼</label>
+              <label class="check"><input type="checkbox" checked>Web 客户端</label>
+              <label class="check"><input type="checkbox" checked>其他</label>
+            </span>
+          </div>
+          <div class="form-row">
+            <span class="form-label">监听网卡 ID<span class="form-hint">空 = 自动</span></span>
+            <span class="form-control"><input class="input" style="width:280px" placeholder="自动" aria-label="监听网卡 ID"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>网络检测告警</h2><span class="panel-count">新 0 / 总 0</span><div class="spacer"></div>
+          <button class="btn" type="button">标记已读</button>
+          <button class="btn" type="button">全部已读</button>
+          <button class="btn" type="button">清空…</button>
+        </div>
+        <div class="toolbar in-panel">
+          <input class="input search" type="search" placeholder="搜索规则、协议、地址、进程或…" aria-label="搜索网络检测告警">
+          <label class="check" style="gap:8px">置信度<select class="input" aria-label="置信度"><option>全部</option></select></label>
+          <label class="check" style="gap:8px">分类<select class="input" aria-label="分类"><option>全部</option></select></label>
+        </div>
+        <div class="toolbar in-panel">
+          <input class="input" style="width:220px" placeholder="封禁目标（留空则从选中告警推导）" aria-label="封禁目标">
+          <select class="input" aria-label="封禁范围"><option>IP:端口</option><option>IP</option></select>
+          <input class="input" type="number" value="10" min="1" style="width:64px" aria-label="封禁分钟">
+          <span class="meta">分钟</span>
+          <button class="btn danger" type="button">执行封禁</button>
+        </div>
+        <div class="empty">暂无网络检测告警。</div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>封禁列表</h2><span class="panel-count">0</span><div class="spacer"></div><button class="btn" type="button">解除全部封禁</button></div>
+        <div class="empty">当前没有网络封禁。</div>
+      </div>
+    </section>
+
+    <!-- ================= 事件链 ================= -->
+    <section class="page" id="page-stories">
+      <div class="stats">
+        <div class="stat"><span class="stat-label">状态</span><span class="stat-value ok">已启动</span></div>
+        <div class="stat"><span class="stat-label">活动事件链</span><span class="stat-value">0</span></div>
+        <div class="stat"><span class="stat-label">进程数</span><span class="stat-value">454</span></div>
+        <div class="stat"><span class="stat-label">待处理</span><span class="stat-value">0</span></div>
+        <div class="stat"><span class="stat-label">Story 触发</span><span class="stat-value">0</span></div>
+        <div class="stat"><span class="stat-label">总线发布 / 丢弃</span><span class="stat-value">11594 / 0</span></div>
+        <div class="stat"><span class="stat-label">候选 / 未归属</span><span class="stat-value">15 / 0</span></div>
+        <div class="stat"><span class="stat-label">待处理丢弃 / 截断</span><span class="stat-value">0 / 0</span></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Story 开关</h2><div class="spacer"></div><button class="btn primary" type="button">应用 Story 设置</button></div>
+        <div class="form">
+          <div class="form-row">
+            <span class="form-label">启用的 Story</span>
+            <span class="form-control check-group">
+              <label class="check"><input type="checkbox">脚本投递</label>
+              <label class="check"><input type="checkbox">LOLBin C2</label>
+              <label class="check"><input type="checkbox">阻断规避</label>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>事件链列表</h2><span class="panel-count">0</span></div>
+        <div class="toolbar in-panel">
+          <label class="check" style="gap:8px">状态<select class="input" aria-label="事件链状态"><option>全部</option></select></label>
+          <label class="check" style="gap:8px">Story<select class="input" aria-label="Story 类型"><option>全部</option></select></label>
+          <label class="check" style="gap:8px">最低置信度<select class="input" aria-label="最低置信度"><option>全部</option></select></label>
+          <input class="input search" type="search" placeholder="按标题搜索" aria-label="按标题搜索事件链">
+        </div>
+        <div class="empty">暂无事件链。</div>
+      </div>
+    </section>
+
+    <!-- ================= 设置 ================= -->
+    <section class="page" id="page-settings">
+      <div class="cols">
+        <div>
+          <div class="panel">
+            <div class="panel-head"><h2>常规</h2></div>
+            <div class="form">
+              <div class="form-row">
+                <span class="form-label">语言</span>
+                <span class="form-control">
+                  <label class="radio"><input type="radio" name="lang" checked>简体中文</label>
+                  <label class="radio"><input type="radio" name="lang">English</label>
+                </span>
+              </div>
+              <div class="form-row">
+                <span class="form-label">主题</span>
+                <span class="form-control">
+                  <label class="radio"><input type="radio" name="theme" checked>跟随系统</label>
+                  <label class="radio"><input type="radio" name="theme">浅色（白色）</label>
+                  <label class="radio"><input type="radio" name="theme">深色（黑色）</label>
+                </span>
+              </div>
+              <div class="form-row">
+                <span class="form-label">开机自启<span class="form-hint">退出界面不会删除已有防火墙规则；规则仍在服务中持续生效。</span></span>
+                <span class="form-control"><label class="check"><input type="checkbox">已关闭</label></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>网络与隐私</h2></div>
+            <div class="form">
+              <div class="form-row">
+                <span class="form-label">IP 归属查询<span class="form-hint">Team Cymru WHOIS · 默认关闭；开启后仅向 whois.cymru.com:43 发送公网 IP。</span></span>
+                <span class="form-control stack">
+                  <label class="check"><input type="checkbox" checked>启用 IP 归属查询</label>
+                  <span class="chip ok">已开启（仅公网 IP 会离开本机）</span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>受保护模式</h2></div>
+            <div class="form">
+              <div class="form-row"><span class="form-label" style="font-weight:400">本地受保护模式</span><span class="kv-value"><span class="chip mute">未配置</span></span></div>
+              <div class="form-row"><span class="form-label" style="font-weight:400">本地请求签名器</span><span class="kv-value"><span class="chip mute">不可用</span></span></div>
+              <div class="form-row"><span class="form-label" style="font-weight:400">服务端受保护模式</span><span class="kv-value"><span class="chip warn">未启用</span></span></div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="panel">
+            <div class="panel-head"><h2>数据目录</h2></div>
+            <div class="form">
+              <div class="form-row"><span class="form-label" style="font-weight:400">服务数据目录</span><span class="kv-value mono trunc" style="max-width:none">C:\ProgramData\WinAppGuard</span></div>
+              <div class="form-row"><span class="form-label" style="font-weight:400">界面数据目录</span><span class="kv-value mono trunc" style="max-width:none">C:\Users\wang\AppData\Local\WinAppGuard</span></div>
+              <div class="form-row"><span class="form-label" style="font-weight:400">界面设置文件</span><span class="kv-value mono trunc" style="max-width:none">C:\Users\wang\AppData\Local\WinAppGuard\settings.json</span></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>关于</h2><div class="spacer"></div><span class="panel-count mono">ui 0.1.0 · 协议版本 5 · rules rev 7</span></div>
+            <div class="form">
+              <div class="form-row" style="grid-template-columns:56px 1fr"><span class="form-label mono">P1</span><span class="kv-value" style="font-weight:400">核心防火墙闭环：连接扫描与筛选汇总、规则管理、分组、限时到期、导入导出、严格模式与临时锁网。</span></div>
+              <div class="form-row" style="grid-template-columns:56px 1fr"><span class="form-label mono">P2</span><span class="kv-value" style="font-weight:400">记录审计与 DNS 采集、本机配置完整性对比。</span></div>
+              <div class="form-row" style="grid-template-columns:56px 1fr"><span class="form-label mono">P3</span><span class="kv-value" style="font-weight:400">流量统计：按程序累计上传/下载、实时速率与 5 分钟曲线（基于 Npcap 解析 TCP/UDP 头，不含载荷，累计值跨服务重启保留）。</span></div>
+              <div class="form-row" style="grid-template-columns:56px 1fr"><span class="form-label mono">P4</span><span class="kv-value" style="font-weight:400">联网权限：按应用展示被防火墙拦截的程序与审批状态，支持右键加入或移出白名单。</span></div>
+              <div class="form-row" style="grid-template-columns:56px 1fr"><span class="form-label mono">P5</span><span class="kv-value" style="font-weight:400">反扫描：端口扫描检测、事件与临时封禁。</span></div>
+              <div class="form-row" style="grid-template-columns:56px 1fr"><span class="form-label mono">P6</span><span class="kv-value" style="font-weight:400">局域网安全：ARP/DHCP 设备发现、IPv6、DNS 与名称解析安全事件。</span></div>
+              <div class="form-row" style="grid-template-columns:56px 1fr"><span class="form-label mono">P7</span><span class="kv-value" style="font-weight:400">IDS 与网络检测：异常流量告警、IOC 匹配、Suricata 规则检测与临时封禁。</span></div>
+              <div class="form-row" style="grid-template-columns:56px 1fr"><span class="form-label mono">P8</span><span class="kv-value" style="font-weight:400">事件链：脚本投递、LOLBin C2 与阻断规避关联分析与裁决。</span></div>
+              <div class="form-row" style="grid-template-columns:56px 1fr"><span class="form-label mono">P9</span><span class="kv-value" style="font-weight:400">受保护模式：所有者密钥签名与提权通道。</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 设计规范（原型附页） ================= -->
+    <section class="page" id="page-spec">
+      <div class="page-head">
+        <div>
+          <h1>设计规范</h1>
+          <p class="page-desc">原型附页：移植到 egui 时的对照依据。无阴影、无动画，仅以边框与留白分区。</p>
+        </div>
+      </div>
+
+      <div class="cols">
+        <div class="panel">
+          <div class="panel-head"><h2>色彩角色</h2></div>
+          <div class="panel-body">
+            <div class="swatch-box"><i style="background:var(--canvas)"></i>画布 #F5F7F8（深色 #15181C）</div>
+            <div class="swatch-box"><i style="background:var(--panel)"></i>面板 #FFFFFF（深色 #1E2227）</div>
+            <div class="swatch-box"><i style="background:var(--border)"></i>分隔边框 #D8DFE5（深色 #343B44）</div>
+            <div class="swatch-box"><i style="background:var(--text)"></i>主文本 #202A32</div>
+            <div class="swatch-box"><i style="background:var(--text-2)"></i>次文本 #546371</div>
+            <div class="swatch-box"><i style="background:var(--text-3)"></i>弱文本 #8A97A3</div>
+            <div class="swatch-box"><i style="background:var(--accent)"></i>强调/选中 #1F6FEB</div>
+            <div class="swatch-box"><i style="background:var(--ok)"></i>正常 #1A7F37</div>
+            <div class="swatch-box"><i style="background:var(--warn)"></i>注意 #9A6700</div>
+            <div class="swatch-box"><i style="background:var(--bad)"></i>禁止/危险 #C62828</div>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>字号与间距</h2></div>
+          <div class="panel-body">
+            <table class="grid spec-table">
+              <tbody>
+                <tr><td>页标题</td><td>18px / 600</td></tr>
+                <tr><td>分区标题</td><td>13px / 600</td></tr>
+                <tr><td>正文 / 表格</td><td>13px / 12.5px</td></tr>
+                <tr><td>标签 / 提示</td><td>11–12px 次文本色</td></tr>
+                <tr><td>等宽数据</td><td>Cascadia Mono / Consolas 12px，表格数字右对齐 + tabular-nums</td></tr>
+                <tr><td>间距阶</td><td>4 / 8 / 12 / 16 / 24</td></tr>
+                <tr><td>圆角</td><td>控件 4px · 面板 6px</td></tr>
+                <tr><td>行高</td><td>数据行 32px · 控件 28px · 表单行 ≥40px</td></tr>
+                <tr><td>边框</td><td>1px 实线，唯一分区手段；不用阴影</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>组件样例</h2></div>
+        <div class="panel-body" style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
+          <button class="btn primary" type="button">主操作</button>
+          <button class="btn" type="button">次操作</button>
+          <button class="btn danger" type="button">危险操作</button>
+          <button class="btn" type="button" disabled>禁用</button>
+          <input class="input" placeholder="输入框" aria-label="样例输入框">
+          <select class="input" aria-label="样例下拉"><option>下拉选择</option></select>
+          <label class="check"><input type="checkbox" checked>复选</label>
+          <label class="radio"><input type="radio" checked>单选</label>
+          <span class="chip ok">运行中</span>
+          <span class="chip warn">未启用</span>
+          <span class="chip bad">已禁止</span>
+          <span class="chip info">提示</span>
+          <span class="chip mute">已关闭</span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>布局规则</h2></div>
+        <div class="panel-body">
+          <p class="note">1. 页面不重复显示功能名与介绍（由顶部导航承载）。每页固定顺序：状态条 → 设置面板 → 数据面板；搜索/筛选/勾选等操作控件内嵌为数据面板顶部的操作行，计数统计统一放入状态条等宽单元格。</p>
+          <p class="note">2. 所有开关/下拉/输入放入「标签左 220px + 控件右」的表单行；同类复选合并为一行 check-group；「应用设置」统一放在分区标题右侧。</p>
+          <p class="note">3. 表格：表头浅底、1px 行分隔、32px 行高；地址/路径/时间/PID 用等宽字体；数值列右对齐；状态用带圆点的徽标（颜色+文字双重编码）。</p>
+          <p class="note">4. 空状态统一为分区内居中弱文本；危险操作（封禁/清空）用红色描边按钮，主操作用实心强调色，其余为描边按钮。</p>
+          <p class="note">5. egui 移植对照：面板=Frame(stroke 1px, rounding 6, fill panel)；表单行=Grid 两列或 horizontal 左标签固定宽；状态条=等宽 flex 单元格（1px 间隙作分隔线，换行仍铺满）；表格=TableBuilder 行高 32、数值列右对齐；徽标=小 Frame 圆角 3 + 圆点 + 文本；全局 Visuals 关闭阴影与动画，spacing 8/12。</p>
+          <p class="note">6. 响应式：双栏分区在 &lt;1100px 堆叠为单栏；流量统计的双表在 &lt;1400px 堆叠；表格自身最小宽度超出容器时在面板内横向滚动，不产生页面级横向滚动。</p>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ================= 通知 + 状态栏 ================= -->
+  <div class="notice-row" id="notice-row">
+    <div class="notice">应用审计设置: OK <button type="button" aria-label="关闭通知" onclick="document.getElementById('notice-row').style.display='none'">×</button></div>
+  </div>
+  <footer class="statusbar">
+    <span class="status-item"><span class="chip ok">服务在线</span></span>
+    <span class="status-item">运行时间 <span class="status-value mono">00:15:48</span></span>
+    <span class="status-item">白名单 <span class="status-value">6</span></span>
+    <span class="status-item">模块 <span class="status-value">12/18</span></span>
+    <span class="spacer"></span>
+    <label class="check"><input type="checkbox" checked>自动刷新</label>
+    <button class="btn" type="button" style="margin-left:12px">刷新</button>
+  </footer>
+</div>
+
+<script>
+(function(){
+  var tabs = document.querySelectorAll('.tabs .tab');
+  tabs.forEach(function(tab){
+    tab.addEventListener('click', function(){
+      tabs.forEach(function(t){ t.setAttribute('aria-selected', t === tab ? 'true' : 'false'); });
+      document.querySelectorAll('.page').forEach(function(p){
+        p.classList.toggle('active', p.id === 'page-' + tab.dataset.page);
+      });
+      document.querySelector('.content').scrollTop = 0;
+    });
+  });
+
+  document.querySelectorAll('.subtabs').forEach(function(group){
+    var btns = group.querySelectorAll('.subtab');
+    btns.forEach(function(btn){
+      btn.addEventListener('click', function(){
+        btns.forEach(function(b){ b.setAttribute('aria-selected', b === btn ? 'true' : 'false'); });
+        var page = group.closest('.page');
+        page.querySelectorAll(':scope > .subpage').forEach(function(sp){
+          sp.classList.toggle('active', sp.id === 'sub-' + btn.dataset.sub);
+        });
+      });
+    });
+  });
+
+  document.querySelectorAll('.segmented').forEach(function(group){
+    var btns = group.querySelectorAll('button');
+    btns.forEach(function(btn){
+      btn.addEventListener('click', function(){
+        btns.forEach(function(b){ b.setAttribute('aria-selected', b === btn ? 'true' : 'false'); });
+        var parent = group.parentElement;
+        parent.querySelectorAll(':scope > .subpage').forEach(function(sp){
+          sp.classList.toggle('active', sp.id === 'seg-' + btn.dataset.seg);
+        });
+      });
+    });
+  });
+
+  document.querySelectorAll('table.grid[data-selectable] tbody').forEach(function(tbody){
+    tbody.addEventListener('click', function(e){
+      var tr = e.target.closest('tr');
+      if (tr) tr.classList.toggle('selected');
+    });
+  });
+
+  var toggle = document.getElementById('theme-toggle');
+  toggle.addEventListener('click', function(){
+    var root = document.documentElement;
+    var dark = root.dataset.theme === 'dark';
+    root.dataset.theme = dark ? 'light' : 'dark';
+    toggle.textContent = dark ? '深色' : '浅色';
+  });
+})();
+</script>
+</body>
+</html>
