@@ -195,3 +195,9 @@
   - 代码索引：见 [features/健康度与程序画像/健康度与程序画像.md](features/健康度与程序画像/健康度与程序画像.md)
   - 修订缘由：健康度页需明确区分已关闭、未采集、运行异常与服务停止。
 
+
+- **INV-033** 测试数据清理必须通过提权写命令 `write.cleanup.test-data` 执行；服务端清空各模块数据并删除服务数据目录生成文件时必须保留 `protected-mode` 目录与 `winappguard.db*` 文件，界面本地清理必须保留 `settings.json`；清理前必须先停止 IDS 与网络检测运行态。
+  - 违反代价：直接删除受保护模式目录或密钥会让服务无法验签并破坏所有者边界；删除运行中的 SQLite 文件会造成数据库损坏或后续写入失败；删除界面设置会丢失用户语言与主题偏好；未停子进程就删除网络检测目录会留下文件占用并导致清理失败。
+  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `CLEANUP_TEST_DATA` 声明为 Write；`crates/svc/src/router.rs:register_cleanup_handlers` 依次清空模块数据、停止 IDS/网络检测后调用 `cleanup_service_files`；`crates/svc/src/router.rs:cleanup_service_files` 跳过 `protected-mode` 与 `winappguard.db*`；`crates/ui/src/app.rs:should_preserve_local_data_file` 保留 `settings.json`。
+  - 代码索引：见 [features/测试数据清理/测试数据清理.md](features/测试数据清理/测试数据清理.md)
+  - 修订缘由：空 —— 未修订。

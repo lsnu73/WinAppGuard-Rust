@@ -4,13 +4,13 @@ use contracts::commands::{
     ACK_IDS_ALERT, ACK_NETWORK_ALERT, ALERT_IDS_ACK, ALERT_IDS_ACK_ALL, ALERT_IDS_CLEAR,
     ALERT_IDS_SUPPRESS, ALERT_NETWORK_ACK, ALERT_NETWORK_ACK_ALL, ALERT_NETWORK_CLEAR, AUDIT_CLEAR,
     AUDIT_CONFIGURE, AUTH_CHALLENGE, AUTH_CHECK, BLOCK_IDS_ALERT, BLOCK_IPV6, BLOCK_LAN_DHCP,
-    BLOCK_NETWORK_ALERT, CLEAR_ANTISCAN, CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, CLEAR_DNS_SECURITY,
-    CLEAR_IDS, CLEAR_IPV6_SECURITY, CLEAR_LAN, CLEAR_NAME_RESOLUTION, CLEAR_NETWORK_ALERTS,
-    CLEAR_TRAFFIC, CONFIGURE_ANTISCAN, CONFIGURE_DNS_MONITOR, CONFIGURE_FIRST_REQUEST_PROMPTS,
-    CONFIGURE_IDS, CONFIGURE_INCIDENTS, CONFIGURE_LAN, CONFIGURE_NETWORK_DETECTION,
-    CONFIGURE_TRAFFIC, DECIDE_FIRST_REQUEST_PROMPT, GUARD_NEW_PROGRAM_BLOCK,
-    GUARD_NEW_PROGRAM_RELEASE, INCIDENT_VERDICT, PING, QUERY_ANTISCAN, QUERY_AUDIT,
-    QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_DNS_MONITOR, QUERY_DNS_SECURITY,
+    BLOCK_NETWORK_ALERT, CLEANUP_TEST_DATA, CLEAR_ANTISCAN, CLEAR_CONFIG_INTEGRITY, CLEAR_DNS,
+    CLEAR_DNS_SECURITY, CLEAR_IDS, CLEAR_IPV6_SECURITY, CLEAR_LAN, CLEAR_NAME_RESOLUTION,
+    CLEAR_NETWORK_ALERTS, CLEAR_TRAFFIC, CONFIGURE_ANTISCAN, CONFIGURE_DNS_MONITOR,
+    CONFIGURE_FIRST_REQUEST_PROMPTS, CONFIGURE_IDS, CONFIGURE_INCIDENTS, CONFIGURE_LAN,
+    CONFIGURE_NETWORK_DETECTION, CONFIGURE_TRAFFIC, DECIDE_FIRST_REQUEST_PROMPT,
+    GUARD_NEW_PROGRAM_BLOCK, GUARD_NEW_PROGRAM_RELEASE, INCIDENT_VERDICT, PING, QUERY_ANTISCAN,
+    QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_DNS_MONITOR, QUERY_DNS_SECURITY,
     QUERY_FIRST_REQUEST_PROMPTS, QUERY_IDS_ALERTS, QUERY_INCIDENT, QUERY_INCIDENTS,
     QUERY_IPV6_SECURITY, QUERY_LAN, QUERY_NAME_RESOLUTION, QUERY_NETWORK_DETECTION,
     QUERY_NETWORK_PERMISSIONS, QUERY_PROCESS_PATHS, QUERY_PROCESS_PROFILES, QUERY_TRAFFIC,
@@ -39,6 +39,8 @@ use rules::RuleError;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -131,6 +133,43 @@ fn map_text_error(err: String) -> HandlerError {
         ErrorCode::Internal
     };
     HandlerError::new(code, err)
+}
+
+fn cleanup_service_files(root: &Path, notes: &mut Vec<String>) {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            notes.push("服务数据目录不存在".to_string());
+            return;
+        }
+        Err(err) => {
+            notes.push(format!("读取服务数据目录失败: {err}"));
+            return;
+        }
+    };
+
+    let mut deleted = 0usize;
+    let mut failed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if name == "protected-mode" || name.starts_with("winappguard.db") {
+            continue;
+        }
+        let path = entry.path();
+        let result = if path.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        match result {
+            Ok(()) => deleted += 1,
+            Err(err) => {
+                failed += 1;
+                notes.push(format!("删除 {} 失败: {err}", path.display()));
+            }
+        }
+    }
+    notes.push(format!("服务数据文件:删除{deleted}项，失败{failed}项"));
 }
 
 /// 命令路由器：唯一注册点，启动期用 `CommandPolicyTable` 对账，分发时校验协议版本与权限。
@@ -275,6 +314,7 @@ impl CommandRouter {
         router.register_ids_handlers()?;
         router.register_network_handlers()?;
         router.register_incident_handlers()?;
+        router.register_cleanup_handlers()?;
         router.validate()?;
         Ok(router)
     }
@@ -1200,6 +1240,54 @@ impl CommandRouter {
                     .verdict(&params)
                     .map_err(map_text_error)
                     .and_then(to_value)
+            }),
+        )?;
+        Ok(())
+    }
+
+    fn register_cleanup_handlers(&mut self) -> Result<(), String> {
+        let shared = self.shared.clone();
+        self.register(
+            CLEANUP_TEST_DATA,
+            "cleanup",
+            Arc::new(move |_req| {
+                let mut notes = Vec::new();
+
+                match shared.rules.clear_all() {
+                    Ok(result) => notes.push(format!("规则:{}", result.affected)),
+                    Err(err) => notes.push(format!("规则清理失败: {err}")),
+                }
+                notes.push(format!("审计:{}", shared.audit.clear().deleted));
+                notes.push(format!("DNS:{}", shared.dns.clear().deleted));
+                shared.dns_monitor.clear_data();
+                notes.push("DNS监控:已清理".to_string());
+                shared.config.clear_events();
+                notes.push("配置完整性:已清理".to_string());
+                notes.push(format!("流量:{}", shared.traffic.clear().deleted_programs));
+                shared.antiscan.clear();
+                notes.push("反扫描:已清理".to_string());
+                shared.lan.clear();
+                for category in ["dns", "ipv6", "name-resolution"] {
+                    shared.lan.clear_category(category);
+                }
+                notes.push("局域网安全:已清理".to_string());
+                shared.ids.clear();
+                notes.push("IDS:已清理".to_string());
+                shared.network.clear_alerts();
+                shared.network.release_all_blocks();
+                notes.push("网络检测:已清理".to_string());
+                shared.incidents.clear();
+                notes.push("事件链:已清理".to_string());
+                notes.push(format!("程序画像:{}", shared.process.clear_profiles()));
+                shared.first_request.clear_data();
+                notes.push("首次请求:已清理".to_string());
+                let _ = shared.new_program_guard.release("");
+                notes.push("新程序临时拦截:已释放".to_string());
+
+                shared.ids.stop();
+                shared.network.stop();
+                cleanup_service_files(shared.paths.service_data_dir(), &mut notes);
+                Ok(json!({ "notes": notes }))
             }),
         )?;
         Ok(())

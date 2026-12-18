@@ -10,7 +10,7 @@
 |---|---|---|---|
 | `crates/contracts/src/lib.rs` | [控制面协议](features/控制面协议/控制面协议.md) | — | 协议版本、管道名、服务名常量与 DTO 导出 |
 | `crates/contracts/src/protocol.rs` | [控制面协议](features/控制面协议/控制面协议.md) | 服务运行时 | 帧编解码、请求/响应/状态 DTO 与模块状态枚举 |
-| `crates/contracts/src/commands.rs` | [控制面协议](features/控制面协议/控制面协议.md) | 联网权限、新程序联网提醒、反扫描、局域网安全 | 声明命令与 guard/安全检测命令常量 |
+| `crates/contracts/src/commands.rs` | [控制面协议](features/控制面协议/控制面协议.md) | 联网权限、新程序联网提醒、反扫描、局域网安全、测试数据清理 | 声明命令与 guard/安全检测/清理命令常量 |
 | `crates/contracts/src/policy.rs` | [控制面协议](features/控制面协议/控制面协议.md) | 服务运行时 | 权限等级、客户端身份与命令策略表 |
 | `crates/contracts/src/error.rs` | [控制面协议](features/控制面协议/控制面协议.md) | — | 稳定错误码字符串 |
 | `crates/contracts/src/client.rs` | [控制面协议](features/控制面协议/控制面协议.md) | 界面外壳与连接扫描 | 命名管道同步客户端 |
@@ -34,13 +34,13 @@
 | `crates/svc/src/main.rs` | [服务运行时](features/服务运行时/服务运行时.md) | — | 服务 CLI 入口与参数分发 |
 | `crates/svc/src/builtin.rs` | [服务运行时](features/服务运行时/服务运行时.md) | WFP过滤封装、新程序联网提醒、反扫描、局域网安全 | storage/wfp/rules/audit/dns/config/traffic/新程序/反扫描/局域网/control-plane 模块适配 |
 | `crates/svc/src/module.rs` | [服务运行时](features/服务运行时/服务运行时.md) | — | 模块宿主、失败隔离与有限重启 |
-| `crates/svc/src/router.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 控制面协议、联网权限、新程序联网提醒、反扫描、局域网安全 | 命令路由、注册对账与权限分发 |
+| `crates/svc/src/router.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 控制面协议、联网权限、新程序联网提醒、反扫描、局域网安全、测试数据清理 | 命令路由、注册对账、权限分发与清理命令编排 |
 | `crates/svc/src/control_plane.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 控制面协议、新程序联网提醒 | 命名管道服务器、管道 DACL 与客户端权限（owner=elevated） |
 | `crates/svc/src/runtime.rs` | [服务运行时](features/服务运行时/服务运行时.md) | — | 运行时组装、停止事件与控制台模式 |
 | `crates/svc/src/scm.rs` | [服务运行时](features/服务运行时/服务运行时.md) | — | Windows 服务安装/启停/卸载与分派器 |
 | `crates/svc/src/selftest.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 控制面协议 | 临时管道端到端自检 |
 | `crates/ui/src/main.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 图形入口、单实例与 `--check` |
-| `crates/ui/src/app.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 联网权限、健康度与程序画像、反扫描、局域网安全、状态与日志存储 | 界面状态、各页面、通用表格、防护页子页签、设置与搜索 |
+| `crates/ui/src/app.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 联网权限、健康度与程序画像、反扫描、局域网安全、状态与日志存储、测试数据清理 | 界面状态、各页面、通用表格、防护页子页签、设置清理入口与搜索 |
 | `crates/ui/src/design.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 设计令牌与通用组件（色板、面板、状态条、表单行、徽标、按钮、表格/控件视觉安装、标题粗体角色） |
 | `crates/ui/src/refresh.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 反扫描、局域网安全 | 统一刷新调度（含 AntiScan/Lan 任务） |
 | `crates/ui/src/i18n.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 中英文文案表 |
@@ -63,7 +63,7 @@
 | `crates/ui/src/tray.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 事件链 | 系统托盘图标、菜单与 tooltip |
 | `crates/wfp/src/strict.rs` | [WFP过滤封装](features/WFP过滤封装/WFP过滤封装.md) | 规则管理与严格模式 | 严格模式动态 WFP 会话 |
 | `crates/contracts/src/records.rs` | [控制面协议](features/控制面协议/控制面协议.md) | 审计与DNS记录、本机配置完整性 | 审计/DNS/配置完整性 IPC DTO |
-| `crates/history/src/lib.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | — | SQLite 审计/DNS 历史仓储 |
+| `crates/history/src/lib.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | [事件链](features/事件链/事件链.md)、[测试数据清理](features/测试数据清理/测试数据清理.md) | SQLite 审计/DNS/流量/事件链历史仓储与清空 |
 | `crates/configguard/src/lib.rs` | [本机配置完整性](features/本机配置完整性/本机配置完整性.md) | — | 只读配置采集与基线分析 |
 | `crates/corelib/src/dnscache.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | — | DNS 客户端缓存读取与域名推测来源 |
 | `crates/corelib/src/dns_etw.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | — | DNS Client ETW 实时会话与多订阅者 |
@@ -111,22 +111,22 @@
 | `crates/processmon/src/process_table.rs` | [事件链](features/事件链/事件链.md) | [IDS](features/IDS检测/IDS检测.md) | Toolhelp32 进程表、PID 复用差分与路径查询 |
 | `crates/processmon/src/monitor.rs` | [事件链](features/事件链/事件链.md) | [IDS](features/IDS检测/IDS检测.md) | 进程轮询监视线程与启停 |
 | `crates/processmon/src/lolbin.rs` | [事件链](features/事件链/事件链.md) | — | LOLBin 规则匹配 |
-| `crates/processmon/src/profile.rs` | [事件链](features/事件链/事件链.md) | [健康度与程序画像](features/健康度与程序画像/健康度与程序画像.md) | 程序画像存储、LOLBin 规则字段与原子保存 |
+| `crates/processmon/src/profile.rs` | [事件链](features/事件链/事件链.md) | [健康度与程序画像](features/健康度与程序画像/健康度与程序画像.md)、[测试数据清理](features/测试数据清理/测试数据清理.md) | 程序画像存储、LOLBin 规则字段、原子保存与清空 |
 | `crates/incidents/src/lib.rs` | [事件链](features/事件链/事件链.md) | — | 事件链 crate 导出 |
 | `crates/incidents/src/bus.rs` | [事件链](features/事件链/事件链.md) | — | 有界 TelemetryBus 双队列与统计 |
-| `crates/incidents/src/engine.rs` | [事件链](features/事件链/事件链.md) | — | 三条 Story 引擎、事件模型与上限 |
+| `crates/incidents/src/engine.rs` | [事件链](features/事件链/事件链.md) | [测试数据清理](features/测试数据清理/测试数据清理.md) | 三条 Story 引擎、事件模型、上限与运行态清空 |
 | `crates/incidents/src/export.rs` | [事件链](features/事件链/事件链.md) | — | 事件链裁决、JSON/Markdown 导出 |
 | `crates/protected/src/lib.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | — | 受保护模式配置/密钥类型与公共导出 |
 | `crates/protected/src/crypto.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | — | CNG ECDSA P-256 生成/签验与旧 PKCS#8 转换 |
 | `crates/protected/src/dpapi.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | — | DPAPI 用户级加解密 |
 | `crates/protected/src/acl.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | — | 当前用户 SID、所有者 ACL 与管道 SDDL |
 | `crates/protected/src/store.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | — | ProtectedStore 生命周期、旧配置兼容与 OwnerSigner |
-| `crates/svc/src/process.rs` | [事件链](features/事件链/事件链.md) | [IDS](features/IDS检测/IDS检测.md)、[健康度与程序画像](features/健康度与程序画像/健康度与程序画像.md)、[联网权限](features/联网权限/联网权限.md)、服务运行时 | 进程/流轮询、画像保存与 PID 路径查询、健康度统计、画像与联网权限聚合 |
+| `crates/svc/src/process.rs` | [事件链](features/事件链/事件链.md) | [IDS](features/IDS检测/IDS检测.md)、[健康度与程序画像](features/健康度与程序画像/健康度与程序画像.md)、[联网权限](features/联网权限/联网权限.md)、[测试数据清理](features/测试数据清理/测试数据清理.md)、服务运行时 | 进程/流轮询、画像保存与清空、PID 路径查询、健康度统计、画像与联网权限聚合 |
 | `crates/svc/src/network_block.rs` | [网络检测](features/网络检测/网络检测.md) | [IDS](features/IDS检测/IDS检测.md)、服务运行时 | 共享临时封禁服务与动态 WFP 会话 |
-| `crates/svc/src/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/首次联网拦截询问.md) | 服务运行时 | 首次请求守卫、订阅/会话、pending/history 与决策 |
+| `crates/svc/src/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/首次联网拦截询问.md) | [测试数据清理](features/测试数据清理/测试数据清理.md)、服务运行时 | 首次请求守卫、订阅/会话、pending/history、清空与决策 |
 | `crates/svc/src/ids_service.rs` | [IDS](features/IDS检测/IDS检测.md) | 服务运行时 | IDS 服务、状态持久化、告警/抑制/封禁 |
 | `crates/svc/src/network_detect.rs` | [网络检测](features/网络检测/网络检测.md) | 服务运行时 | 网络检测服务、Suricata 宿主与状态持久化 |
-| `crates/svc/src/incident_service.rs` | [事件链](features/事件链/事件链.md) | 服务运行时 | 事件链消费、SQLite v2 持久化与裁决 |
+| `crates/svc/src/incident_service.rs` | [事件链](features/事件链/事件链.md) | [测试数据清理](features/测试数据清理/测试数据清理.md)、服务运行时 | 事件链消费、SQLite v2 持久化、裁决与清空 |
 | `crates/svc/src/protected_mode.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | 服务运行时 | ProtectedRuntime 验签与一次性 nonce 存储 |
 | `crates/svc/src/migration.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | — | 旧审计 JSONL/旧规则导出迁移与报告 |
 | `crates/ui/src/cli.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 完整 CLI 解析/执行、JSON/CSV、doctor、诊断包 |
@@ -143,7 +143,7 @@
 | `crates/dnsmon/src/ttl.rs` | [独立DNS监控](features/独立DNS监控/独立DNS监控.md) | — | TTL 追踪器（512 域/30min/短与可疑判定） |
 | `crates/dnsmon/src/frame.rs` | [独立DNS监控](features/独立DNS监控/独立DNS监控.md) | — | Ethernet/VLAN/raw IP 帧解析与观测入口（不保留原始帧） |
 | `crates/dnsmon/src/test_support.rs` | [独立DNS监控](features/独立DNS监控/独立DNS监控.md) | — | 合成 DNS 帧测试构造辅助（cfg(test)） |
-| `crates/svc/src/dns_monitor.rs` | [独立DNS监控](features/独立DNS监控/独立DNS监控.md) | [服务运行时](features/服务运行时/服务运行时.md) | DnsMonitorService 独立 Npcap 会话、状态与模块（order 45） |
+| `crates/svc/src/dns_monitor.rs` | [独立DNS监控](features/独立DNS监控/独立DNS监控.md) | [测试数据清理](features/测试数据清理/测试数据清理.md)、[服务运行时](features/服务运行时/服务运行时.md) | DnsMonitorService 独立 Npcap 会话、状态、统计清空与模块（order 45） |
 | `crates/lan/src/environment.rs` | [局域网安全](features/局域网安全/局域网安全.md) | — | 虚拟网卡过滤、网关/DHCP 环境快照 |
 | `crates/lan/src/scan.rs` | [局域网安全](features/局域网安全/局域网安全.md) | [局域网安全](features/局域网安全/局域网安全.md) | 有界主机枚举、ICMP 主动扫描与 NetBIOS 名称解析 |
 | `crates/ui/src/ip_ownership.rs` | [IP归属查询](features/IP归属查询/IP归属查询.md) | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | Team Cymru WHOIS 后台查询、隐私过滤与缓存 |

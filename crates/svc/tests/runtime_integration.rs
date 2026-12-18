@@ -103,32 +103,47 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     assert_eq!(module_state(&status, "dns"), Some(ModuleState::Running));
     assert_eq!(
         module_state(&status, "dns-monitor"),
-        Some(ModuleState::Running)
+        Some(ModuleState::Disabled)
     );
     assert_eq!(
         module_state(&status, "config-integrity"),
         Some(ModuleState::Running)
     );
-    assert_eq!(module_state(&status, "traffic"), Some(ModuleState::Running));
+    assert!(
+        matches!(
+            module_state(&status, "traffic"),
+            Some(ModuleState::Running | ModuleState::Idle | ModuleState::Degraded)
+        ),
+        "traffic 状态应随 Npcap 可用性变化，不应为失败状态"
+    );
     assert_eq!(
         module_state(&status, "new-program-guard"),
         Some(ModuleState::Running)
     );
     assert_eq!(
         module_state(&status, "antiscan"),
-        Some(ModuleState::Running)
+        Some(ModuleState::Disabled)
     );
-    assert_eq!(module_state(&status, "lan"), Some(ModuleState::Running));
+    assert_eq!(
+        module_state(&status, "lan"),
+        Some(ModuleState::Disabled)
+    );
     assert_eq!(
         module_state(&status, "network-block"),
         Some(ModuleState::Running)
     );
-    assert_eq!(
-        module_state(&status, "first-request-guard"),
-        Some(ModuleState::Running)
+    assert!(
+        matches!(
+            module_state(&status, "first-request-guard"),
+            Some(ModuleState::Running | ModuleState::Idle | ModuleState::Degraded)
+        ),
+        "first-request-guard 状态应随 WFP 权限变化，不应为失败状态"
     );
-    assert_eq!(module_state(&status, "ids"), Some(ModuleState::Running));
-    assert_eq!(module_state(&status, "network"), Some(ModuleState::Running));
+    assert_eq!(module_state(&status, "ids"), Some(ModuleState::Disabled));
+    assert_eq!(
+        module_state(&status, "network"),
+        Some(ModuleState::Disabled)
+    );
     assert_eq!(
         module_state(&status, "incidents"),
         Some(ModuleState::Running)
@@ -262,8 +277,8 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
         .expect("traffic query response");
     assert!(resp.ok, "{resp:?}");
     let traffic: TrafficView = serde_json::from_value(resp.data).expect("traffic view");
-    assert_eq!(traffic.series.bytes_in.len(), 300);
-    assert_eq!(traffic.series.bytes_out.len(), 300);
+    assert_eq!(traffic.series.bytes_in.len(), 600);
+    assert_eq!(traffic.series.bytes_out.len(), 600);
     assert!(!traffic.status.paused);
 
     let resp = client

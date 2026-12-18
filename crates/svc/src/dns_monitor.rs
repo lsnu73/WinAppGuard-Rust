@@ -547,6 +547,12 @@ impl DnsMonitorService {
         self.query()
     }
 
+    /// 清空 DNS 绕过计数和 TTL 聚合内存数据，保留启用设置。
+    pub fn clear_data(&self) {
+        self.inner.bypass.reset_counters();
+        self.inner.lock_ttl().clear();
+    }
+
     // -------- 单测入口（不启动线程、不依赖 Npcap） --------
 
     /// 注入一帧并处理（方向按端口角色推断，适合合成帧测试）。

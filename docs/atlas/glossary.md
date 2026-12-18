@@ -63,3 +63,4 @@
 | 虚拟网卡过滤 | 「virtual adapter filter」 | `crates/lan/src/environment.rs:is_virtual_adapter` | 按名称/描述关键词排除虚拟适配器（VPN 保留），用于局域网抓包与主动扫描 | 流量统计网卡选择 |
 | 主动扫描 | 「Scan now」 | `crates/lan/src/scan.rs:scan_lan` | 按适配器掩码有界枚举（<=1024）并 ICMP 探测+读 ARP 表，服务后台单飞执行可停止 | 被动抓包设备发现 |
 | 网关/DHCP 快照 | 「gateways」「dhcp_servers」 | `crates/lan/src/environment.rs:snapshot_environment` | 只读枚举适配器网关、DHCP 服务器、DNS 与租期并在界面展示 | 修改系统网络配置 |
+| 测试数据清理 | 「删除软件产生的数据」「清理防火墙测试数据」 | `crates/ui/src/app.rs:spawn_cleanup_test_data` | 设置页经提权命令清空服务模块数据并删除本地生成数据，保留界面设置、受保护模式密钥与数据库文件 | 卸载服务；受保护模式密钥删除 |

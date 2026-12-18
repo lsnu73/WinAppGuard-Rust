@@ -2489,6 +2489,10 @@ mod tests {
 
         let first = service.scan();
         assert!(first.scanning, "扫描应在后台运行");
+        let started_deadline = Instant::now() + Duration::from_secs(2);
+        while calls.load(Ordering::SeqCst) == 0 && Instant::now() < started_deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
         let second = service.scan();
         assert!(second.scanning, "扫描进行中再次触发应保持 scanning=true");
         assert_eq!(calls.load(Ordering::SeqCst), 1, "同一时间只允许一个扫描");

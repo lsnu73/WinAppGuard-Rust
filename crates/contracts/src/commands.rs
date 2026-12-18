@@ -115,6 +115,9 @@ pub const STRICT_DISABLE: &str = "write.strict.disable";
 pub const STRICT_REFRESH: &str = "write.strict.refresh";
 pub const STRICT_LOCKDOWN: &str = "write.strict.lockdown";
 
+/// 测试数据清理。
+pub const CLEANUP_TEST_DATA: &str = "write.cleanup.test-data";
+
 /// 当前协议版本声明的全部命令。`CommandPolicyTable` 启动期会校验
 /// “声明命令集合 == 已注册 Handler 集合”。
 pub const DECLARED_COMMANDS: &[CommandDecl] = &[
@@ -239,6 +242,7 @@ pub const DECLARED_COMMANDS: &[CommandDecl] = &[
         "first-request-guard",
         AccessLevel::Alert,
     ),
+    CommandDecl::new(CLEANUP_TEST_DATA, "cleanup", AccessLevel::Write),
 ];
 
 pub fn declared_commands() -> &'static [CommandDecl] {
@@ -291,6 +295,16 @@ mod tests {
                 .expect("declared");
             assert_eq!(decl.policy, AccessLevel::Read, "{command}");
         }
+    }
+
+    #[test]
+    fn cleanup_test_data_command_is_declared_write() {
+        let decl = DECLARED_COMMANDS
+            .iter()
+            .find(|c| c.name == CLEANUP_TEST_DATA)
+            .expect("cleanup command declared");
+        assert_eq!(decl.module, "cleanup");
+        assert_eq!(decl.policy, AccessLevel::Write);
     }
 
     #[test]

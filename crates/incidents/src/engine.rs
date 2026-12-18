@@ -438,6 +438,21 @@ impl IncidentEngine {
         &self.options
     }
 
+    /// 清空测试运行产生的事件链内存状态，保留 Story 开关配置。
+    pub fn clear_runtime_state(&mut self) {
+        self.processes.clear();
+        self.blocked_paths.clear();
+        self.active.clear();
+        self.pending.clear();
+        self.last_fired.clear();
+        self.counters = Counters::default();
+        self.candidates = 0;
+        self.unattributed = 0;
+        self.pending_dropped = 0;
+        self.story_fires = 0;
+        self.truncated_incidents = 0;
+    }
+
     /// 处理一个遥测事件，返回新建或更新的 Incidents（含完整 nodes/edges）。
     pub fn handle_event(&mut self, event: TelemetryEvent, now_ms: i64) -> Vec<IncidentDto> {
         let mut out = Vec::new();

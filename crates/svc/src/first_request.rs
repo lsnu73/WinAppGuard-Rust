@@ -407,6 +407,18 @@ impl FirstRequestGuardService {
         self.query()
     }
 
+    /// 清空首次联网提示的待处理、历史和旧基线数据，保留防火墙开关。
+    pub fn clear_data(&self) -> FirstRequestPromptView {
+        {
+            let mut state = self.lock_state();
+            state.pending.clear();
+            state.history.clear();
+            state.baseline_paths.clear();
+        }
+        self.persist();
+        self.query()
+    }
+
     /// 应用用户对一条待处理提示的决策。
     pub fn decide(
         &self,

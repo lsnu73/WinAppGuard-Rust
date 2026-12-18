@@ -357,6 +357,20 @@ impl IncidentService {
         self.query(&IncidentsQuery::default())
     }
 
+    /// 清空事件链数据库与引擎运行态，保留 Story 开关设置。
+    pub fn clear(&self) -> IncidentsView {
+        {
+            let mut engine = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+            engine.clear_runtime_state();
+        }
+        if let Err(err) = self.history.clear_incidents() {
+            self.log
+                .warn("WAG-INC-905", format!("清空事件链数据库失败: {err}"));
+        }
+        self.persist_settings();
+        self.query(&IncidentsQuery::default())
+    }
+
     pub fn verdict(&self, request: &IncidentCommandRequest) -> Result<IncidentDetailView, String> {
         if request.incident_id <= 0 {
             return Err("缺少事件链 ID。".to_string());

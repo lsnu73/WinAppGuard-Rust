@@ -1,6 +1,6 @@
 # 开发指南
 
-- 最后校验：2026-12-17
+- 最后校验：2026-12-18
 
 > 命令均在 Windows x64 / Git Bash 或 PowerShell 中按仓库根目录给出；未在本轮重新执行的项沿用此前验证结果。
 
@@ -135,7 +135,7 @@ cargo build --workspace --release
 cargo clean  # 删除 target/ 构建缓存
 ```
 
-影响：只删 `target/`，不影响系统服务和用户数据。运行数据需手动删除 `%ProgramData%\WinAppGuard` 与 `%LOCALAPPDATA%\WinAppGuard`，删除前先停止服务并确认保住需要的数据。
+影响：只删 `target/`，不影响系统服务和用户数据。运行数据可在设置页“测试数据清理”中删除服务生成数据与本地除 `settings.json` 外的文件，该入口保留受保护模式目录与 `winappguard.db*`；如需彻底删除全部数据，需先停止服务后手动删除 `%ProgramData%\WinAppGuard` 与 `%LOCALAPPDATA%\WinAppGuard`。
 
 ## 调试
 

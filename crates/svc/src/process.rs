@@ -323,6 +323,21 @@ impl ProcessService {
         let profiles = self.query_profiles();
         build_network_permissions(&profiles.profiles, &rules.rules, prompts)
     }
+
+    /// 清空程序画像并写回空状态文件，供测试后清理数据使用。
+    pub fn clear_profiles(&self) -> usize {
+        let count = {
+            let mut profiles = self.lock_profiles();
+            let count = profiles.len();
+            profiles.clear();
+            if let Err(err) = profiles.save() {
+                self.log
+                    .warn("WAG-PROC-903", format!("保存空程序画像失败: {err}"));
+            }
+            count
+        };
+        count
+    }
 }
 
 #[derive(Debug, Clone)]

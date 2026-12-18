@@ -168,6 +168,10 @@ impl ProgramProfileStore {
         self.profiles.is_empty()
     }
 
+    pub fn clear(&mut self) {
+        self.profiles.clear();
+    }
+
     /// 原子保存：同目录临时文件写入 + sync_all 后重命名覆盖目标。
     pub fn save(&self) -> Result<(), String> {
         let Some(path) = &self.path else {
