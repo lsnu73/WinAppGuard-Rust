@@ -7,8 +7,8 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
-    TCP_TABLE_OWNER_PID_ALL,
+    GetExtendedTcpTable, SetTcpEntry, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_LH, MIB_TCPROW_LH_0,
+    MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows_sys::Win32::System::Threading::{
@@ -323,6 +323,58 @@ pub fn is_unspecified_or_loopback(addr: IpAddr) -> bool {
     }
 }
 
+fn tcp_path_key(path: &str) -> String {
+    let trimmed = path.trim();
+    trimmed
+        .strip_prefix(r"\\?\")
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase()
+}
+
+/// 强制断开指定程序路径当前的 IPv4 TCP 连接（DELETE_TCB）。
+/// Windows 公共 API 仅支持 IPv4，IPv6 连接保持原状。
+pub fn close_tcp_connections_for_paths(paths: &[String]) -> usize {
+    if paths.is_empty() {
+        return 0;
+    }
+    let targets: std::collections::HashSet<String> = paths
+        .iter()
+        .map(|path| tcp_path_key(path))
+        .filter(|path| !path.is_empty())
+        .collect();
+    if targets.is_empty() {
+        return 0;
+    }
+    let mut cache = ProcessPathCache::new();
+    let mut closed = 0usize;
+    if let Ok(RawTable::V4(rows)) = query_table(AF_INET as u32, TCP_TABLE_OWNER_PID_ALL) {
+        for row in rows {
+            if row.dwState == MIB_TCP_STATE_LISTEN || row.dwState == MIB_TCP_STATE_CLOSED {
+                continue;
+            }
+            let process = cache.resolve(row.dwOwningPid);
+            if process.path.is_empty() || !targets.contains(&tcp_path_key(&process.path)) {
+                continue;
+            }
+            let entry = MIB_TCPROW_LH {
+                Anonymous: MIB_TCPROW_LH_0 {
+                    dwState: MIB_TCP_STATE_DELETE_TCB,
+                },
+                dwLocalAddr: row.dwLocalAddr,
+                dwLocalPort: row.dwLocalPort,
+                dwRemoteAddr: row.dwRemoteAddr,
+                dwRemotePort: row.dwRemotePort,
+            };
+            // SAFETY: entry 结构布局与 MIB_TCPROW 一致。
+            let rc = unsafe { SetTcpEntry(&entry) };
+            if rc == 0 {
+                closed += 1;
+            }
+        }
+    }
+    closed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,6 +442,15 @@ mod tests {
         assert!(!is_unspecified_or_loopback(
             "2001:4860:4860::8888".parse().unwrap()
         ));
+    }
+
+    #[test]
+    fn close_connections_for_unknown_path_is_noop() {
+        assert_eq!(close_tcp_connections_for_paths(&[]), 0);
+        assert_eq!(
+            close_tcp_connections_for_paths(&["C:\\definitely-missing\\none.exe".to_string()]),
+            0
+        );
     }
 
     #[test]

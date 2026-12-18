@@ -108,6 +108,12 @@ impl FirstRequestGuardService {
                 prompt.process_path = normalize_process_path(&prompt.process_path);
             }
         }
+        state
+            .pending
+            .retain(|prompt| is_promptable_process_path(&prompt.process_path));
+        state
+            .history
+            .retain(|prompt| is_promptable_process_path(&prompt.process_path));
         Self {
             log,
             state_file,
@@ -203,6 +209,7 @@ impl FirstRequestGuardService {
 
     fn stop_runtime(&self) {
         self.active.store(false, Ordering::SeqCst);
+        self.rules.set_firewall_active(false);
         // 先取消订阅，回调与发送端随之释放；再停会话与线程。
         let subscription = self
             .subscription
@@ -254,6 +261,14 @@ impl FirstRequestGuardService {
         *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(session);
         self.set_last_error(None);
         self.active.store(true, Ordering::SeqCst);
+        self.rules.set_firewall_active(true);
+        let closed = self.rules.terminate_blocked_connections();
+        if closed > 0 {
+            self.log.info(
+                "WAG-FIRSTREQ-008",
+                format!("防火墙启用时已断开已禁止程序的现有连接 {closed} 条"),
+            );
+        }
 
         let weak = self.self_ref.get().cloned().unwrap_or_else(Weak::new);
         let stop = Arc::new(AtomicBool::new(false));
@@ -486,12 +501,18 @@ impl FirstRequestGuardService {
             }
         }
         let raw_path = normalize_process_path(event.process_path.trim());
-        if raw_path.is_empty() {
+        if raw_path.is_empty() || !Path::new(&raw_path).is_absolute() {
             return;
         }
         let normalized = std::path::absolute(Path::new(&raw_path))
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| raw_path.clone());
+        if !Path::new(&normalized)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            return;
+        }
         let (allowed, allow_lan) = {
             let state = self.lock_state();
             (self.allowed_paths(), state.allow_lan)
@@ -506,6 +527,31 @@ impl FirstRequestGuardService {
             return;
         }
         if self.rules.allows_program_any(&normalized) {
+            return;
+        }
+        if self.rules.blocks_program_any(&normalized) {
+            return;
+        }
+        // 兼容旧状态：历史中最近一次明确拒绝联网的程序也不再弹窗。
+        let history_blocked = {
+            let state = self.lock_state();
+            state
+                .history
+                .iter()
+                .rev()
+                .find(|item| {
+                    !item.process_path.trim().is_empty()
+                        && rules::paths_equal(&item.process_path, &normalized)
+                })
+                .map(|item| {
+                    matches!(
+                        item.status.trim().to_ascii_lowercase().as_str(),
+                        "blocked" | "blocked_target"
+                    )
+                })
+                .unwrap_or(false)
+        };
+        if history_blocked {
             return;
         }
         // 若已有规则覆盖该路径且当前会话已放行，也跳过。
@@ -600,6 +646,14 @@ impl FirstRequestGuardService {
 
 fn normalize_key(path: &str) -> String {
     path.trim().to_ascii_lowercase()
+}
+
+fn is_promptable_process_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    Path::new(trimmed).is_absolute()
+        && Path::new(trimmed)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
 }
 
 fn dedup_paths(paths: Vec<String>) -> Vec<String> {
@@ -844,14 +898,18 @@ mod tests {
                 target_ip: None,
             })
             .unwrap();
-        assert!(
-            !rules
-                .list()
-                .rules
-                .iter()
-                .any(|r| r.value.eq_ignore_ascii_case(&exe2)),
-            "白名单模式拒绝不创建黑名单规则"
-        );
+        let rules2: Vec<_> = rules
+            .list()
+            .rules
+            .into_iter()
+            .filter(|r| r.value.eq_ignore_ascii_case(&exe2))
+            .collect();
+        assert_eq!(rules2.len(), 1);
+        assert_eq!(rules2[0].action, "block");
+        assert!(rules.blocks_program_any(&exe2));
+        // 已拒绝联网的程序后续拦截不再重复弹窗
+        service.ingest_block_event_for_test(block_event(&exe2, 443), 2500);
+        assert!(service.query().pending.is_empty());
 
         let (dir3, exe3) = temp_exe("allow_target");
         service.ingest_block_event_for_test(block_event(&exe3, 443), 3000);
@@ -969,6 +1027,48 @@ mod tests {
         assert_eq!(rules_for_exe.len(), 1);
         assert_eq!(rules_for_exe[0].action, "allow");
         assert!(rules_for_exe[0].remote_ip.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn non_program_paths_do_not_create_prompts() {
+        let (base, paths, log, rules, _backend) = temp_setup("invalid-path");
+        let service = FirstRequestGuardService::new(&paths, log, rules);
+        for path in [
+            "System",
+            r"\System",
+            r"C:\Windows\System32\drivers\ndis.sys",
+            r"relative\app.exe",
+        ] {
+            service.ingest_block_event_for_test(block_event(path, 0), 1000);
+        }
+        assert!(
+            service.query().pending.is_empty(),
+            "非绝对路径或非 exe 路径不应生成联网申请"
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn revoked_program_does_not_prompt_again() {
+        let (base, paths, log, rules, _backend) = temp_setup("revoked");
+        let service = FirstRequestGuardService::new(&paths, log, rules.clone());
+        let (dir, exe) = temp_exe("revoked");
+        rules
+            .add_program(
+                &exe,
+                rules::RuleAction::Block,
+                rules::RuleExpiry::Never,
+                rules::RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+        service.ingest_block_event_for_test(block_event(&exe, 443), 1000);
+        let view = service.query();
+        assert!(view.pending.is_empty(), "已取消联网权限的程序不再弹出申请");
+        assert!(rules.blocks_program_any(&exe));
+        assert!(!rules.allows_program_any(&exe));
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(base);
     }

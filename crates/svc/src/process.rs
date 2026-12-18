@@ -449,6 +449,9 @@ pub(crate) fn build_network_permissions(
         .into_values()
         .map(|entry| {
             let mut dto = entry.dto;
+            if dto.blocked {
+                dto.allowed = false;
+            }
             dto.state = if dto.allowed {
                 "allowed".to_string()
             } else if dto.pending {
@@ -995,6 +998,45 @@ mod tests {
         assert_eq!(find(r"C:\Apps\Allowed.exe").group, "Work");
         assert_eq!(find(r"C:\Apps\ExplicitBlock.exe").state, "blocked");
         assert_eq!(find(r"C:\Apps\Observed.exe").state, "observed");
+    }
+
+    #[test]
+    fn network_permissions_prefer_block_over_stale_allow() {
+        let rules = vec![
+            RuleDto {
+                name: "allow-stale".to_string(),
+                kind: "program".to_string(),
+                value: r"C:\Apps\Revoked.exe".to_string(),
+                action: "allow".to_string(),
+                expiry: "permanent".to_string(),
+                scope: "all".to_string(),
+                group: String::new(),
+                enabled: true,
+                remote_ip: None,
+            },
+            RuleDto {
+                name: "block-revoked".to_string(),
+                kind: "program".to_string(),
+                value: r"C:\Apps\Revoked.exe".to_string(),
+                action: "block".to_string(),
+                expiry: "permanent".to_string(),
+                scope: "all".to_string(),
+                group: String::new(),
+                enabled: true,
+                remote_ip: None,
+            },
+        ];
+        let view = build_network_permissions(&[], &rules, &FirstRequestPromptView::default());
+        let revoked = view
+            .programs
+            .iter()
+            .find(|program| program.path == r"C:\Apps\Revoked.exe")
+            .unwrap();
+        assert_eq!(revoked.state, "blocked");
+        assert!(revoked.blocked);
+        assert!(!revoked.allowed);
+        assert_eq!(view.blocked_count, 1);
+        assert_eq!(view.allowed_count, 0);
     }
 
     #[test]

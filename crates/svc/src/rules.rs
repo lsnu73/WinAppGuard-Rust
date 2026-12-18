@@ -8,6 +8,7 @@ use rules::{
 };
 use std::collections::HashSet;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use wfp::{
     ip_filter_key, program_filter_key, program_target_filter_key, validate_program_path,
@@ -85,8 +86,81 @@ impl WfpBackend {
     }
 }
 
+/// 整程序拒绝权限标记：白名单模式下阻止由首次请求动态 block-all 承担，不写持久阻止过滤器。
+fn is_permission_block_rule(rule: &Rule) -> bool {
+    rule.kind == RuleKind::Program
+        && rule.action == RuleAction::Block
+        && rule.remote_ip.is_none()
+        && rule.scope.is_any()
+}
+
+/// 新增或切换整程序权限时与现有整程序规则冲突的集合。
+fn permission_conflicts(existing: &Rule, new_rule: &Rule) -> bool {
+    if existing.kind != RuleKind::Program
+        || new_rule.kind != RuleKind::Program
+        || existing.name.eq_ignore_ascii_case(&new_rule.name)
+        || !paths_equal(&existing.value, &new_rule.value)
+        || new_rule.remote_ip.is_some()
+        || !new_rule.scope.is_any()
+    {
+        return false;
+    }
+    match new_rule.action {
+        RuleAction::Block => existing.action == RuleAction::Allow,
+        RuleAction::Allow => {
+            existing.action == RuleAction::Block
+                && existing.remote_ip.is_none()
+                && existing.scope.is_any()
+        }
+    }
+}
+
+fn resolve_permission_conflicts(book: &mut RuleBook) -> Vec<Rule> {
+    let blocked_paths: Vec<String> = book
+        .list()
+        .iter()
+        .filter(|rule| rule.enabled && is_permission_block_rule(rule))
+        .map(|rule| rule.value.clone())
+        .collect();
+    if blocked_paths.is_empty() {
+        return Vec::new();
+    }
+    let names: Vec<String> = book
+        .list()
+        .iter()
+        .filter(|rule| {
+            rule.kind == RuleKind::Program
+                && rule.action == RuleAction::Allow
+                && blocked_paths
+                    .iter()
+                    .any(|path| paths_equal(&rule.value, path))
+        })
+        .map(|rule| rule.name.clone())
+        .collect();
+    let mut removed = Vec::new();
+    for name in names {
+        if let Ok(rule) = book.delete_by_name(&name) {
+            removed.push(rule);
+        }
+    }
+    removed
+}
+
 impl FirewallBackend for WfpBackend {
     fn apply_rule(&self, rule: &Rule) -> Result<(), String> {
+        if is_permission_block_rule(rule) {
+            // 白名单模式下整程序“取消联网权限”只保留状态标记，阻止由首次请求动态 block-all 承担；
+            // 同时清理旧版本遗留的持久 Block/Allow 过滤器，保证关闭防火墙后可以恢复联网。
+            if let Ok(engine) = Self::open_static() {
+                for layer in OUTBOUND_LAYERS {
+                    for feature in ["RuleBlock", "RuleAllow"] {
+                        let key = program_filter_key(feature, &rule.value, &layer);
+                        let _ = engine.delete_filter_by_key(&key);
+                    }
+                }
+            }
+            return Ok(());
+        }
         let engine = Self::open_static()?;
         let protocol = rule.scope.protocol.ip_protocol();
         let port_range = if rule.scope.has_port() {
@@ -233,6 +307,9 @@ impl FirewallBackend for WfpBackend {
     }
 
     fn rule_present(&self, rule: &Rule) -> Result<bool, String> {
+        if is_permission_block_rule(rule) {
+            return Ok(true);
+        }
         let engine = WfpEngine::open(false).map_err(|e| e.to_string())?;
         match rule.kind {
             RuleKind::Program => {
@@ -556,6 +633,7 @@ pub struct RuleManager {
     log: FileLog,
     backend: Arc<dyn FirewallBackend>,
     core: Mutex<RuleCore>,
+    firewall_active: AtomicBool,
 }
 
 impl RuleManager {
@@ -584,6 +662,7 @@ impl RuleManager {
                 tamper_rebuilt: 0,
                 last_tamper_unix_ms: None,
             }),
+            firewall_active: AtomicBool::new(false),
         }
     }
 
@@ -608,6 +687,21 @@ impl RuleManager {
     /// 启动时把持久化规则写入 WFP；个别失败只记录日志，不阻止控制面启动。
     pub fn load_and_apply(&self) -> String {
         let mut core = self.lock();
+        let removed_conflicts = resolve_permission_conflicts(&mut core.book);
+        if !removed_conflicts.is_empty() {
+            for rule in &removed_conflicts {
+                let _ = self.backend.remove_rule(rule);
+            }
+            Self::bump(&mut core);
+            let _ = self.persist(&core.book);
+            self.log.info(
+                "WAG-RULE-922",
+                format!(
+                    "启动时清理与整程序禁止权限冲突的放行规则 {} 条",
+                    removed_conflicts.len()
+                ),
+            );
+        }
         let now = clock::now_unix_ms();
         let boot = clock::boot_time_unix_ms();
         let expired = core.book.purge_expired(now, boot, false);
@@ -671,6 +765,42 @@ impl RuleManager {
                 && rule.remote_ip.is_none()
                 && paths_equal(&rule.value, path)
         })
+    }
+
+    /// 该程序是否被整程序取消联网权限；首次请求守卫据此不再弹出审批提示。
+    pub fn blocks_program_any(&self, path: &str) -> bool {
+        let core = self.lock();
+        core.book.list().iter().any(|rule| {
+            rule.enabled
+                && rule.kind == RuleKind::Program
+                && rule.action == RuleAction::Block
+                && rule.remote_ip.is_none()
+                && paths_equal(&rule.value, path)
+        })
+    }
+
+    pub fn set_firewall_active(&self, active: bool) {
+        self.firewall_active.store(active, Ordering::SeqCst);
+    }
+
+    /// 防火墙生效时断开已标记禁止程序的现有 IPv4 TCP 连接，避免旧连接继续传输。
+    pub fn terminate_blocked_connections(&self) -> usize {
+        if !self.firewall_active.load(Ordering::SeqCst) {
+            return 0;
+        }
+        let paths: Vec<String> = {
+            let core = self.lock();
+            core.book
+                .list()
+                .iter()
+                .filter(|rule| rule.enabled && is_permission_block_rule(rule))
+                .map(|rule| rule.value.clone())
+                .collect()
+        };
+        if paths.is_empty() {
+            return 0;
+        }
+        corelib::close_tcp_connections_for_paths(&paths)
     }
 
     pub fn summary(&self) -> RuleSummary {
@@ -785,19 +915,51 @@ impl RuleManager {
         }
         let rule = Rule::new_program(path, action, expiry, scope, group)?;
         let mut core = self.lock();
+        let conflicts: Vec<Rule> = core
+            .book
+            .list()
+            .iter()
+            .filter(|existing| permission_conflicts(existing, &rule))
+            .cloned()
+            .collect();
         let mut working = core.book.clone();
+        for conflict in &conflicts {
+            let _ = working.delete_by_name(&conflict.name);
+        }
         working.upsert(rule.clone());
-        self.backend.apply_rule(&rule).map_err(RuleError::Backend)?;
+        if let Err(err) = self.backend.apply_rule(&rule) {
+            return Err(RuleError::Backend(err));
+        }
+        let mut removed_done: Vec<&Rule> = Vec::new();
+        for conflict in &conflicts {
+            if let Err(err) = self.backend.remove_rule(conflict) {
+                for done in removed_done.iter().rev() {
+                    let _ = self.backend.apply_rule(done);
+                }
+                let _ = self.backend.remove_rule(&rule);
+                return Err(RuleError::Backend(err));
+            }
+            removed_done.push(conflict);
+        }
         self.commit(&mut core, working)?;
         if action == RuleAction::Allow {
             self.refresh_strict_locked(&mut core);
         }
+        drop(core);
+        if action == RuleAction::Block {
+            let _ = self.terminate_blocked_connections();
+        }
         self.log.info(
             "WAG-RULE-001",
-            format!("规则已添加: {} ({})", rule.value, rule.name),
+            format!(
+                "规则已添加: {} ({})，清理冲突规则 {} 条",
+                rule.value,
+                rule.name,
+                conflicts.len()
+            ),
         );
         Ok(RuleWriteResult {
-            affected: 1,
+            affected: 1 + conflicts.len(),
             skipped: 0,
             failed: 0,
             message: None,
@@ -815,6 +977,9 @@ impl RuleManager {
     ) -> Result<RuleWriteResult, RuleError> {
         if path.trim().is_empty() {
             return Err(RuleError::Invalid("没有提供程序路径。".to_string()));
+        }
+        if remote_ip.trim().is_empty() {
+            return self.add_program(path, action, expiry, scope, group);
         }
         let mut core = self.lock();
         let mut working = core.book.clone();
@@ -846,7 +1011,8 @@ impl RuleManager {
     /// 支持 `allow` / `block` / `allow_target` / `block_target` / `ignore` 调用方约定：
     /// - `allow`：允许该程序全部出站；
     /// - `allow_target`：仅允许该程序访问目标 IP，其余流量由默认阻止规则拦截；
-    /// - `block` / `block_target`：不写入黑名单规则，仅移除该程序已有放行规则，使其回到默认拦截；
+    /// - `block`：移除该程序已有放行规则并写入整程序禁止权限标记，不写持久阻止过滤器；受保护进程跳过标记；
+    /// - `block_target`：兼容旧动作，仅移除该程序已有规则。
     pub fn apply_first_request_decision(
         &self,
         path: &str,
@@ -918,8 +1084,21 @@ impl RuleManager {
                     "",
                 )?);
             }
-            "block" | "block_target" => {
-                // 白名单模式下不创建黑名单规则：移除已有放行后由默认阻止过滤器继续拦截。
+            "block" => {
+                // 整程序拒绝权限写入状态标记，阻止由动态 block-all 承担；
+                // 受保护进程仍遵守 INV-004，不创建阻止规则。
+                if validate_program_path(&normalized, true).is_ok() {
+                    added.push(working.add_program(
+                        &normalized,
+                        RuleAction::Block,
+                        RuleExpiry::Never,
+                        RuleScope::ANY,
+                        "",
+                    )?);
+                }
+            }
+            "block_target" => {
+                // 兼容旧动作：只清理已有规则，不创建黑名单规则。
             }
             _ => unreachable!(),
         }
@@ -976,6 +1155,10 @@ impl RuleManager {
             || removed.iter().any(|rule| rule.action == RuleAction::Allow);
         if allow_changed {
             self.refresh_strict_locked(&mut core);
+        }
+        drop(core);
+        if action_norm == "block" {
+            let _ = self.terminate_blocked_connections();
         }
         self.log.info(
             "WAG-RULE-011",
@@ -1887,6 +2070,7 @@ mod tests {
                 "",
             )
             .unwrap();
+        assert!(manager.blocks_program_any(&exe));
         manager
             .add_program(
                 &exe,
@@ -1896,14 +2080,25 @@ mod tests {
                 "",
             )
             .unwrap();
-        let removed = manager.delete_for_program(&exe, RuleAction::Block).unwrap();
-        assert_eq!(removed.affected, 1);
         assert_eq!(manager.summary().allow_rule_count, 1);
         assert_eq!(manager.summary().block_rule_count, 0);
         assert!(matches!(
             manager.delete_for_program(&exe, RuleAction::Block),
             Err(RuleError::NotFound(_))
         ));
+        manager
+            .add_program(
+                &exe,
+                RuleAction::Block,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+        assert_eq!(manager.summary().allow_rule_count, 0);
+        let removed = manager.delete_for_program(&exe, RuleAction::Block).unwrap();
+        assert_eq!(removed.affected, 1);
+        assert_eq!(manager.summary().block_rule_count, 0);
 
         assert_eq!(expiry_for_choice(""), RuleExpiry::Never);
         assert!(matches!(expiry_for_choice("30m"), RuleExpiry::At { .. }));
@@ -2019,15 +2214,16 @@ mod tests {
     }
 
     #[test]
-    fn load_and_apply_keeps_manual_block_rules_and_checks_whitelist() {
+    fn permission_block_removes_allow_rules_and_allow_clears_block() {
         let (base, paths, log) = temp_paths("legacy-clean");
         let backend = MemoryBackend::new();
         let manager = RuleManager::new(&paths, log.clone(), Arc::new(backend.clone()));
         let (dir, exe) = temp_exe("legacy-clean", "Legacy.exe");
         manager
-            .add_program(
+            .add_program_target(
                 &exe,
-                RuleAction::Block,
+                RuleAction::Allow,
+                "198.51.100.12",
                 RuleExpiry::Never,
                 RuleScope::ANY,
                 "",
@@ -2042,18 +2238,84 @@ mod tests {
                 "",
             )
             .unwrap();
-        assert_eq!(manager.list().rules.len(), 2);
+        let result = manager
+            .add_program(
+                &exe,
+                RuleAction::Block,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+        assert_eq!(result.affected, 3);
+        let rules = manager.list().rules;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].action, "block");
+        assert!(!manager.allows_program_any(&exe));
+        assert!(manager.blocks_program_any(&exe));
+
+        manager
+            .add_program(
+                &exe,
+                RuleAction::Allow,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+        let rules = manager.list().rules;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].action, "allow");
         assert!(manager.allows_program_any(&exe));
+        assert!(!manager.blocks_program_any(&exe));
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn load_and_apply_removes_allow_rules_conflicting_with_permission_block() {
+        let (base, paths, log) = temp_paths("legacy-block");
+        let backend = MemoryBackend::new();
+        let manager = RuleManager::new(&paths, log.clone(), Arc::new(backend.clone()));
+        let (dir, exe) = temp_exe("legacy-block", "Blocked.exe");
+        {
+            let mut core = manager.lock();
+            let block = Rule::new_program(
+                &exe,
+                RuleAction::Block,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+            let allow = Rule::new_program(
+                &exe,
+                RuleAction::Allow,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "",
+            )
+            .unwrap();
+            core.book.upsert(block);
+            core.book.upsert(allow);
+            manager.persist(&core.book).unwrap();
+        }
         drop(manager);
 
         let reloaded = RuleManager::new(&paths, log, Arc::new(backend.clone()));
         let detail = reloaded.load_and_apply();
         assert!(!detail.is_empty());
         let rules = reloaded.list().rules;
-        assert_eq!(rules.len(), 2);
-        assert!(rules.iter().any(|rule| rule.action == "block"));
-        assert!(rules.iter().any(|rule| rule.action == "allow"));
-        assert!(reloaded.allows_program_any(&exe));
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].action, "block");
+        assert!(reloaded.blocks_program_any(&exe));
+        assert!(!reloaded.allows_program_any(&exe));
+        assert!(backend
+            .state()
+            .removed
+            .iter()
+            .any(|name| name.starts_with("AppGuard_Allow_")));
 
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(base);
@@ -2109,11 +2371,16 @@ mod tests {
         assert_eq!(rules[0].action, "allow");
         assert_eq!(rules[0].remote_ip.as_deref(), Some("203.0.113.6"));
 
-        // 再切换到 block：清理目标 allow，不创建黑名单
+        // 再切换到 block：清理目标 allow，写入整程序禁止权限标记
         manager
             .apply_first_request_decision(&exe, "block", None)
             .unwrap();
-        assert!(manager.list().rules.is_empty());
+        let rules = manager.list().rules;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].action, "block");
+        assert!(rules[0].remote_ip.is_none());
+        assert!(manager.blocks_program_any(&exe));
+        assert!(!manager.allows_program_any(&exe));
 
         // 非法动作 / 缺少目标
         assert!(matches!(

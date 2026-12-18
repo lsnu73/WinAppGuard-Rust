@@ -22,6 +22,7 @@ pub use signature::{verify_authenticode, SignatureStatus};
 pub use single_instance::SingleInstance;
 pub use state_file::{JsonStateFile, LoadOutcome, StateError};
 pub use tcp::{
-    is_unspecified_or_loopback, query_process_path, scan_tcp_connections,
-    scan_tcp_connections_with_cache, ProcessIdentity, ProcessPathCache, TcpConnection, TcpState,
+    close_tcp_connections_for_paths, is_unspecified_or_loopback, query_process_path,
+    scan_tcp_connections, scan_tcp_connections_with_cache, ProcessIdentity, ProcessPathCache,
+    TcpConnection, TcpState,
 };
