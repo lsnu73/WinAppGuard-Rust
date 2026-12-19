@@ -13,7 +13,7 @@
 - 易错点：空 —— 暂无专属坑点
 - 决策依据：见 [decisions/测试数据清理保留密钥与设置.md](decisions/测试数据清理保留密钥与设置.md)
 
-### 界面清理入口  `crates/ui/src/app.rs`
+### 界面清理入口  `crates/ui/src/app/background.rs`、`crates/ui/src/app/pages/settings.rs`
 
 - 职责：设置页触发清理确认、发送提权命令并清理本地生成数据。
 - 对外暴露：`spawn_cleanup_test_data`、`should_preserve_local_data_file`。

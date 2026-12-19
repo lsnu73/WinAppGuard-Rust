@@ -1,0 +1,241 @@
+use super::*;
+
+pub(crate) fn toast_expired(created_ms: u64, now_ms: u64) -> bool {
+    now_ms.saturating_sub(created_ms) >= TOAST_DURATION_MS
+}
+
+pub(crate) fn toast_card(ui: &mut egui::Ui, toast: &Toast, p: &crate::design::Palette) -> bool {
+    let (fill, stroke, fg) = if toast.success {
+        (p.ok_bg, p.ok_border, p.ok)
+    } else {
+        (p.bad_bg, p.bad_border, p.bad)
+    };
+    let mut dismissed = false;
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, stroke))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("×").color(fg))
+                                .frame(false)
+                                .min_size(egui::Vec2::new(20.0, 20.0)),
+                        )
+                        .clicked()
+                    {
+                        dismissed = true;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                crate::design::muted(toast.message.clone()).color(fg),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+            });
+        });
+    dismissed
+}
+
+impl WagApp {
+    pub(crate) fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        crate::design::bar_frame(ui, true, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(32.0);
+                ui.spacing_mut().item_spacing.x = 12.0;
+                match &self.service {
+                    ServiceState::Online(payload) => {
+                        crate::design::chip(ui, self.t(Text::StatusOnline), crate::design::Tone::Ok);
+                        ui.separator();
+                        ui.label(crate::design::muted(status_uptime_text(
+                            payload.uptime_ms,
+                            lang,
+                        )));
+                        ui.separator();
+                        ui.label(crate::design::muted(status_rule_counts_text(
+                            payload.allow_rule_count,
+                            lang,
+                        )));
+                        if payload.strict_mode_active {
+                            ui.separator();
+                            let text = if payload.strict_mode_lockdown_active {
+                                format!(
+                                    "{}({})",
+                                    lang.pick("严格模式·锁网", "Strict·Lockdown"),
+                                    format_seconds(payload.strict_mode_lockdown_remaining_seconds)
+                                )
+                            } else {
+                                lang.pick("严格模式", "Strict mode").to_string()
+                            };
+                            crate::design::chip(ui, &text, crate::design::Tone::Warn);
+                        }
+                        let total = payload.modules.len();
+                        let running = payload
+                            .modules
+                            .iter()
+                            .filter(|m| m.state == ModuleState::Running)
+                            .count();
+                        let failed = payload
+                            .modules
+                            .iter()
+                            .filter(|m| m.state == ModuleState::Failed)
+                            .count();
+                        let summary = status_modules_text(running, total, failed, lang);
+                        let hover = payload
+                            .modules
+                            .iter()
+                            .map(|m| {
+                                format!(
+                                    "{}: {} - {}",
+                                    m.name,
+                                    module_state_text(m.state, lang),
+                                    m.detail
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        ui.separator();
+                        crate::design::label_with_tooltip(ui, crate::design::muted(summary), hover);
+                    }
+                    ServiceState::Offline(err) => {
+                        crate::design::chip(ui, self.t(Text::StatusOffline), crate::design::Tone::Bad)
+                            .on_hover_text(err.clone());
+                    }
+                    ServiceState::Connecting => {
+                        crate::design::chip(ui, self.t(Text::StatusConnecting), crate::design::Tone::Warn);
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let refresh_label = self.t(Text::Refresh);
+                    let auto_label = self.t(Text::AutoRefresh);
+                    if crate::design::button(ui, refresh_label).clicked() {
+                        let now = self.now_ms();
+                        self.request_manual_refresh(now);
+                    }
+                    let mut auto = self.scheduler.auto_refresh();
+                    if ui.checkbox(&mut auto, auto_label).changed() {
+                        self.scheduler.set_auto_refresh(auto);
+                    }
+                });
+            });
+        });
+    }
+
+    pub(crate) fn push_toast(&mut self, success: bool, message: String) {
+        if message.trim().is_empty() {
+            return;
+        }
+        if self.toasts.len() >= TOAST_MAX_COUNT {
+            self.toasts.remove(0);
+        }
+        let created_ms = self.now_ms();
+        self.toasts.push(Toast {
+            success,
+            message,
+            created_ms,
+        });
+    }
+
+    pub(crate) fn toast_overlay(&mut self, ui: &mut egui::Ui) {
+        let now_ms = self.now_ms();
+        self.toasts
+            .retain(|toast| !toast_expired(toast.created_ms, now_ms));
+        if self.toasts.is_empty() {
+            self.toast_stack_rect = egui::Rect::NOTHING;
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let p = crate::design::pal(ui);
+        let hover_pos = ctx.pointer_hover_pos();
+        let expanded = self.toasts.len() > 1
+            && hover_pos.is_some_and(|pos| self.toast_stack_rect.expand(4.0).contains(pos));
+        let mut toasts = std::mem::take(&mut self.toasts);
+        let mut dismiss: Option<usize> = None;
+        let response = egui::Area::new(egui::Id::unique("wag_toast_overlay"))
+            .order(egui::Order::Foreground)
+            .anchor(
+                egui::Align2::RIGHT_BOTTOM,
+                egui::Vec2::new(-16.0, -TOAST_BOTTOM_OFFSET),
+            )
+            .interactable(true)
+            .show(&ctx, |ui| {
+                ui.set_width(TOAST_WIDTH);
+                ui.spacing_mut().item_spacing = egui::Vec2::new(0.0, if expanded { 8.0 } else { 0.0 });
+                let count = toasts.len();
+                for (index, toast) in toasts.iter().enumerate() {
+                    let is_newest = index + 1 == count;
+                    if !expanded && !is_newest {
+                        let depth = count - 1 - index;
+                        let inset = (depth as f32 * 6.0).min(30.0);
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::Vec2::new(ui.available_width(), 6.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(
+                            rect.shrink2(egui::Vec2::new(inset, 0.0)),
+                            egui::CornerRadius::same(6),
+                            p.panel,
+                        );
+                        ui.painter().rect_stroke(
+                            rect.shrink2(egui::Vec2::new(inset, 0.0)),
+                            egui::CornerRadius::same(6),
+                            egui::Stroke::new(1.0, p.border),
+                            egui::StrokeKind::Inside,
+                        );
+                        continue;
+                    }
+                    if toast_card(ui, toast, &p) {
+                        dismiss = Some(index);
+                    }
+                }
+            });
+        if let Some(index) = dismiss {
+            if index < toasts.len() {
+                toasts.remove(index);
+            }
+        }
+        self.toasts = toasts;
+        self.toast_stack_rect = response.response.rect;
+    }
+
+    pub(crate) fn nav_menu(&mut self, ui: &mut egui::Ui) {
+        let items = nav_menu_items(self.lang);
+        crate::design::bar_frame(ui, false, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                egui::ScrollArea::horizontal()
+                    .id_salt("wag_nav_menu_scroll")
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for (title, page) in items {
+                                if crate::design::nav_tab(ui, title, self.page == page).clicked()
+                                {
+                                    self.switch_page(page);
+                                }
+                            }
+                        });
+                    });
+            });
+        });
+    }
+
+    pub(crate) fn update_tray_tooltip(&self) {
+        if let Some(tray) = &self.tray {
+            tray.set_tooltip(lang_tray_tooltip(
+                self.lang,
+                false,
+                self.incident_banner.is_some(),
+            ));
+        }
+    }
+}

@@ -27,4 +27,4 @@ Npcap 在高包速率下逐包解析/聚合会占用大量 CPU 并增加丢包�
 ## 相关功能代码
 
 - 功能文档：[../流量统计.md](../流量统计.md)
-- 核心文件：`crates/svc/src/traffic.rs:sample_factor_for_pps`、`crates/svc/src/traffic.rs:TrafficService::query_at`、`crates/contracts/src/traffic.rs:TrafficStatusDto`、`crates/ui/src/app.rs:traffic_page`
+- 核心文件：`crates/svc/src/traffic.rs:sample_factor_for_pps`、`crates/svc/src/traffic.rs:TrafficService::query_at`、`crates/contracts/src/traffic.rs:TrafficStatusDto`、`crates/ui/src/app/pages/traffic.rs:traffic_page`

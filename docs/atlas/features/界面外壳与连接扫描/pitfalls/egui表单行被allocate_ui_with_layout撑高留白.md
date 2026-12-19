@@ -13,7 +13,7 @@
 
 ## 已采用的修复
 
-`crates/ui/src/design.rs:form_item_content` 改为在横向行内用 `ui.vertical` + `ui.set_width` 组织标签列与控件列，控件区改用 `ui.horizontal_wrapped`（间距 12/8）让同类控件同行并按宽换行；行高由内容决定，文案区与控件区分隔线由 `form_grid_with_columns` 按面板全宽绘制。分隔线在函数入口按 `ui.max_rect().x_range()` 锁定为面板全宽。
+`crates/ui/src/design/layout.rs:form_item_content` 改为在横向行内用 `ui.vertical` + `ui.set_width` 组织标签列与控件列，控件区改用 `ui.horizontal_wrapped`（间距 12/8）让同类控件同行并按宽换行；行高由内容决定，文案区与控件区分隔线由 `form_grid_with_columns` 按面板全宽绘制。分隔线在函数入口按 `ui.max_rect().x_range()` 锁定为面板全宽。
 
 ## 复发防护
 
@@ -26,4 +26,4 @@
 ## 相关功能代码
 
 - 功能文档：[../界面外壳与连接扫描.md](../界面外壳与连接扫描.md)
-- 触发位置：`crates/ui/src/design.rs:form_item_content`、`crates/ui/src/design.rs:form_row_keeps_compact_height`
+- 触发位置：`crates/ui/src/design/layout.rs:form_item_content`、`crates/ui/src/design/layout_tests.rs:form_row_keeps_compact_height`

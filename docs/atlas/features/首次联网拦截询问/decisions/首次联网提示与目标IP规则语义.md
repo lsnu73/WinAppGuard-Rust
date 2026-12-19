@@ -29,4 +29,4 @@
 ## 相关功能代码
 
 - 功能文档：[../首次联网拦截询问.md](../首次联网拦截询问.md)
-- 核心文件：`crates/rules/src/model.rs:Rule::new_program_target`、`crates/wfp/src/first_request.rs:FirstRequestSession`、`crates/wfp/src/engine.rs:WfpEngine::add_program_target_filter_scoped`、`crates/svc/src/first_request.rs:FirstRequestGuardService::decide`、`crates/svc/src/rules.rs:RuleManager::apply_first_request_decision`
+- 核心文件：`crates/rules/src/model.rs:Rule::new_program_target`、`crates/wfp/src/first_request.rs:FirstRequestSession`、`crates/wfp/src/engine/filters.rs:WfpEngine::add_program_target_filter_scoped`、`crates/svc/src/first_request.rs:FirstRequestGuardService::decide`、`crates/svc/src/rules/manager.rs:RuleManager::apply_first_request_decision`

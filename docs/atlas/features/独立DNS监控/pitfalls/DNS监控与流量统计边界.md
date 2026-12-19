@@ -19,7 +19,7 @@ DNS 监控与流量统计都从 Npcap 抓包获取 UDP/53 数据，若为省一�
 
 ## 复发防护
 
-- 单测 `crates/dnsmon/src/dns.rs:rejects_malformed_payloads_safely`、`rejects_reserved_label_type_and_oversized_names`、`rejects_queries_and_empty_sections`、`rejects_response_without_a_or_aaaa_answers` 守住解析边界；`crates/svc/src/dns_monitor.rs:malformed_frames_are_ignored_without_panics` 与 `default_disabled_query_is_lightweight` 守住服务入口。
+- 单测 `crates/dnsmon/src/dns.rs:rejects_malformed_payloads_safely`、`rejects_reserved_label_type_and_oversized_names`、`rejects_queries_and_empty_sections`、`rejects_response_without_a_or_aaaa_answers` 守住解析边界；`crates/svc/src/dns_monitor/tests.rs:malformed_frames_are_ignored_without_panics` 与 `default_disabled_query_is_lightweight` 守住服务入口。
 - INV-013、INV-014、INV-028 把唯一口径、只解析元数据、默认关闭写成硬约束。
 
 ## 修订缘由

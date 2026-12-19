@@ -2,7 +2,7 @@
 
 ## 模块
 
-### IP归属链路  `crates/ui/src/ip_ownership.rs`、`crates/ui/src/app.rs`
+### IP归属链路  `crates/ui/src/ip_ownership.rs`、`crates/ui/src/app/format.rs`、`crates/ui/src/app/pages/settings.rs`
 
 - 职责：唯一外连归属查询点及其隐私过滤、缓存与设置开关。
 - 隐性牵连：`crates/ui/src/ip_ownership.rs` 是唯一外连点，`UiSettings` 默认关闭与 `ownership_tooltip` 调用约束见 [INV-029](../../invariants.md)；新增任何外连/归属入口必须先过 `is_queryable` 与用户确认。

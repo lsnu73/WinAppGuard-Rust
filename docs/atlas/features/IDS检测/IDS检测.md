@@ -12,12 +12,12 @@
 
 ## 2. 入口与调用链
 
-- 观察入口：`crates/svc/src/process.rs:ProcessService` 的 2s TCP 连接轮询把新连接映射为 `ids::FlowObservation` 调用 `IdsService::observe_flow`，同时发布事件链 `TelemetryEvent::Flow`；`crates/svc/src/records.rs:DnsService::add_query_observer` 订阅 DNS ETW 事件，`IncidentModule` 将查询映射为 `ids::DnsObservation` 调用 `IdsService::observe_dns`。
+- 观察入口：`crates/svc/src/process.rs:ProcessService` 的 2s TCP 连接轮询把新连接映射为 `ids::FlowObservation` 调用 `IdsService::observe_flow`，同时发布事件链 `TelemetryEvent::Flow`；`crates/svc/src/records/dns.rs:DnsService::add_query_observer` 订阅 DNS ETW 事件，`IncidentModule` 将查询映射为 `ids::DnsObservation` 调用 `IdsService::observe_dns`。
 - 分析与告警：`crates/ids/src/analyzer.rs:IdsAnalyzer::observe_flow`/`observe_dns` 更新有界 FlowCollector 与窗口；`IdsService` 维护线程每 2s 调 `IdsAnalyzer::evaluate(now, &suppressions, ioc)` 获取 `IdsFinding`，转为 `contracts::IdsAlertDto`（id 递增、时间、远端/本地字段、endpoint_kind）追加到状态并裁剪到 1000 条/保留期后保存 ids/state.json。
 - 规则：`beaconing`（10 分钟 ≥6 次、4s–5min 间隔、抖动/字节阈值、排除系统进程与常见噪声端口）、`scan`（出站 TCP 60s 同主机 ≥15 端口或同非 80/443 端口 ≥15 主机，30 端点升 high）、`lateral`（10 分钟 ≥3 台内网主机的 445/3389/5985/135/139）、`dns`（同 PID+父域 ≥20 子域/≥10 长域名/失败率 ≥70%，识别常见双后缀）、`ioc`（ThreatFox CSV IP/域名匹配）；统一 30 分钟冷却，支持 conservative 阈值与抑制规则。
 - IOC：`crates/ids/src/ioc.rs:ThreatFoxIocStore::load_csv` 读取 `threatfox/full.csv`（存在时），按最低置信度过滤、URL 提取域名、私有 IP 跳过；加载失败保留旧库并记录错误。
 - 写路径与封禁：`IdsService::configure` 规范化设置并重载 IOC/分析器；`ack` 单条或全部确认；`suppress` 新增或移除抑制；`clear` 清空告警（保留抑制）；`block_alert` 调 `crates/svc/src/network_block.rs:NetworkBlockService::add` 建动态 WFP 出站封禁并更新告警状态 `blocked`。
-- IPC/界面：`crates/svc/src/router.rs` 注册 `query.ids.alerts`（Read）、`write.ids.*`（Write）、`alert.ids.ack/ack-all/suppress/clear`（Alert）；`crates/ui/src/app.rs` 的 `ids_page` 按 `RefreshTask::Ids` 轮询，设置/确认/抑制/清空/封禁经提权通道（受保护模式所有者可直接免 UAC）。
+- IPC/界面：`crates/svc/src/router.rs` 注册 `query.ids.alerts`（Read）、`write.ids.*`（Write）、`alert.ids.ack/ack-all/suppress/clear`（Alert）；`crates/ui/src/app/pages/ids.rs:ids_page` 按 `RefreshTask::Ids` 轮询，设置/确认/抑制/清空/封禁经提权通道（受保护模式所有者可直接免 UAC）。
 
 ## 3. 涉及文件
 
@@ -31,7 +31,7 @@
 | `crates/svc/src/network_block.rs` | 告警临时封禁 | `NetworkBlockService::add` | 动态 WFP 会话，非持久 |
 | `crates/svc/src/records.rs` | DNS 观察订阅 | `DnsService::add_query_observer` | 转发 DnsEtwMonitor 事件 |
 | `crates/svc/src/router.rs` | IDS 命令路由 | `register_ids_handlers` | alert.* 使用 Alert 权限 |
-| `crates/ui/src/app.rs` | IDS 页面 | `ids_page`、告警/抑制界面 | `RefreshTask::Ids` 2000ms |
+| `crates/ui/src/app/pages/ids.rs` | IDS 页面 | `ids_page`、告警/抑制界面 | `RefreshTask::Ids` 2000ms |
 
 ## 4. 数据流 / 关键流程
 

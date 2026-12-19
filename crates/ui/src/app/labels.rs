@@ -1,0 +1,697 @@
+use super::*;
+
+pub(crate) fn module_chinese_name(name: &str) -> &'static str {
+    match name {
+        "storage" => "存储与数据目录",
+        "wfp" => "WFP 过滤引擎",
+        "process" => "进程监控",
+        "rules" => "规则管理",
+        "audit" => "审计记录",
+        "dns" => "DNS 记录",
+        "dns-monitor" => "独立 DNS 监控",
+        "config-integrity" => "配置完整性",
+        "traffic" => "流量统计",
+        "new-program-guard" => "新程序隔离",
+        "antiscan" => "反扫描",
+        "lan" => "局域网安全",
+        "network-block" => "网络封禁",
+        "first-request-guard" => "白名单防火墙",
+        "ids" => "IDS 入侵检测",
+        "network" => "网络检测",
+        "incidents" => "事件链",
+        "control-plane" => "控制面",
+        _ => "未知模块",
+    }
+}
+
+pub(crate) fn module_detail_text(detail: &str) -> String {
+    let mut text = detail.to_string();
+    for flag in [
+        "（enabled=true）",
+        "（enabled=false）",
+        "（paused=true）",
+        "（paused=false）",
+        " persistent=true",
+        " persistent=false",
+    ] {
+        text = text.replace(flag, "");
+    }
+    text
+}
+
+pub(crate) fn module_state_text(state: ModuleState, lang: Lang) -> &'static str {
+    match state {
+        ModuleState::Running => lang.pick("运行中", "Running"),
+        ModuleState::Failed => lang.pick("启动失败", "Failed"),
+        ModuleState::Degraded => lang.pick("运行异常", "Degraded"),
+        ModuleState::Starting => lang.pick("启动中", "Starting"),
+        ModuleState::Stopped => lang.pick("已停止", "Stopped"),
+        ModuleState::Disabled => lang.pick("已关闭", "Disabled"),
+        ModuleState::Idle => lang.pick("未采集", "Idle"),
+    }
+}
+
+pub(crate) fn severity_color(severity: &str) -> egui::Color32 {
+    match severity.trim().to_ascii_lowercase().as_str() {
+        "critical" | "high" => TRAFFIC_WARN_COLOR,
+        "medium" => TRAFFIC_CAUTION_COLOR,
+        "low" | "info" => TRAFFIC_OK_COLOR,
+        _ => egui::Color32::GRAY,
+    }
+}
+
+pub(crate) fn ids_sensitivity_label(value: &str, lang: Lang) -> &'static str {
+    if value.eq_ignore_ascii_case("conservative") {
+        lang.pick("保守", "Conservative")
+    } else {
+        lang.pick("标准", "Standard")
+    }
+}
+
+pub(crate) fn ids_suppress_duration_label(index: usize, lang: Lang) -> &'static str {
+    match index {
+        0 => lang.pick("1 小时", "1 hour"),
+        1 => lang.pick("24 小时", "24 hours"),
+        _ => lang.pick("永久", "Permanent"),
+    }
+}
+
+pub(crate) fn ids_alert_unread(status: &str) -> bool {
+    let status = status.trim();
+    status.is_empty() || status.eq_ignore_ascii_case("new")
+}
+
+pub(crate) fn ids_alert_status_label(status: &str, lang: Lang) -> &'static str {
+    let status = status.trim();
+    if status.is_empty() || status.eq_ignore_ascii_case("new") {
+        lang.pick("未读", "New")
+    } else if status.eq_ignore_ascii_case("ack")
+        || status.eq_ignore_ascii_case("acked")
+        || status.eq_ignore_ascii_case("acknowledged")
+    {
+        lang.pick("已读", "Acked")
+    } else if status.eq_ignore_ascii_case("suppressed") {
+        lang.pick("已抑制", "Suppressed")
+    } else {
+        lang.pick("其它", "Other")
+    }
+}
+
+pub(crate) fn ids_alert_matches(alert: &IdsAlertDto, query: &str) -> bool {
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let fields: [&str; 10] = [
+        &alert.id,
+        &alert.rule_id,
+        &alert.rule_name,
+        &alert.process_name,
+        alert.process_path.as_deref().unwrap_or(""),
+        &alert.target,
+        &alert.evidence,
+        &alert.status,
+        alert.remote_address.as_deref().unwrap_or(""),
+        alert.protocol.as_deref().unwrap_or(""),
+    ];
+    fields
+        .iter()
+        .any(|field| field.to_ascii_lowercase().contains(&query))
+        || alert.pid.to_string().contains(&query)
+}
+
+pub(crate) fn filtered_ids_alerts<'a>(
+    alerts: &'a [IdsAlertDto],
+    query: &str,
+    only_unread: bool,
+) -> Vec<&'a IdsAlertDto> {
+    alerts
+        .iter()
+        .filter(|alert| {
+            (!only_unread || ids_alert_unread(&alert.status)) && ids_alert_matches(alert, query)
+        })
+        .collect()
+}
+
+pub(crate) fn network_capture_device_label(device: &NetworkCaptureDeviceDto) -> String {
+    let name = device.name.trim();
+    if name.is_empty() {
+        device.device.trim().to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+pub(crate) fn network_capture_selected_label(
+    selected: &str,
+    devices: &[NetworkCaptureDeviceDto],
+    lang: Lang,
+) -> String {
+    let selected = selected.trim();
+    if selected.is_empty() {
+        return lang.pick("自动选择", "Automatic").to_string();
+    }
+    if let Some(device) = devices.iter().find(|device| {
+        device.device.eq_ignore_ascii_case(selected) || device.name.eq_ignore_ascii_case(selected)
+    }) {
+        return network_capture_device_label(device);
+    }
+    if lang == Lang::Zh {
+        format!("不可用设备（{selected}）")
+    } else {
+        format!("Unavailable device ({selected})")
+    }
+}
+
+pub(crate) fn network_category_label(category: &str, lang: Lang) -> &'static str {
+    match category {
+        "malware" => lang.pick("恶意软件", "Malware"),
+        "exploit" => lang.pick("漏洞利用", "Exploit"),
+        "dns" => "DNS",
+        "ja3" => "JA3",
+        "coinminer" => lang.pick("挖矿", "Coinminer"),
+        "phishing" => lang.pick("钓鱼", "Phishing"),
+        "web_client" => lang.pick("Web 客户端", "Web client"),
+        _ => lang.pick("其他", "Other"),
+    }
+}
+
+pub(crate) fn network_profile_label(profile: &str, lang: Lang) -> &'static str {
+    match profile {
+        "standard" => lang.pick("标准", "Standard"),
+        "full" => lang.pick("全量", "Full"),
+        _ => lang.pick("精选", "Curated"),
+    }
+}
+
+pub(crate) fn network_block_kind_label(kind: &str, lang: Lang) -> &'static str {
+    match kind {
+        "ip" => "IP",
+        "connection" => lang.pick("连接", "Connection"),
+        _ => lang.pick("IP:端口", "IP:port"),
+    }
+}
+
+pub(crate) fn network_alert_category(alert: &NetworkAlertDto) -> &str {
+    let rule_category = alert.rule_category.trim();
+    if rule_category.is_empty() {
+        alert.category.trim()
+    } else {
+        rule_category
+    }
+}
+
+pub(crate) fn network_alert_matches(alert: &NetworkAlertDto, query: &str) -> bool {
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let fields: [&str; 14] = [
+        &alert.id,
+        &alert.signature,
+        &alert.category,
+        &alert.rule_category,
+        &alert.protocol,
+        &alert.app_proto,
+        &alert.local_address,
+        &alert.remote_address,
+        &alert.process_name,
+        alert.process_path.as_deref().unwrap_or(""),
+        &alert.evidence,
+        &alert.status,
+        &alert.block_state,
+        &alert.severity,
+    ];
+    fields
+        .iter()
+        .any(|field| field.to_ascii_lowercase().contains(&query))
+        || alert.pid.to_string().contains(&query)
+        || alert.remote_port.to_string().contains(&query)
+}
+
+pub(crate) fn filtered_network_alerts<'a>(
+    alerts: &'a [NetworkAlertDto],
+    query: &str,
+    min_confidence: i32,
+    category_filter: &str,
+) -> Vec<&'a NetworkAlertDto> {
+    alerts
+        .iter()
+        .filter(|alert| {
+            let confidence_ok = min_confidence <= 0 || alert.confidence >= min_confidence;
+            let category = network_alert_category(alert);
+            let category_ok = if category_filter.is_empty() {
+                true
+            } else if category_filter == NETWORK_UNCATEGORIZED {
+                category.is_empty()
+            } else {
+                category.eq_ignore_ascii_case(category_filter)
+            };
+            confidence_ok && category_ok && network_alert_matches(alert, query)
+        })
+        .collect()
+}
+
+pub(crate) fn network_block_target_for(alert: &NetworkAlertDto, kind: &str) -> Option<String> {
+    let remote = alert.remote_address.trim();
+    if remote.is_empty() {
+        return None;
+    }
+    match kind {
+        "ip" => Some(remote.to_string()),
+        "connection" => {
+            let local = alert.local_address.trim();
+            if local.is_empty() {
+                Some(format_remote(Some(remote), alert.remote_port))
+            } else {
+                Some(format!(
+                    "{} -> {}",
+                    format_remote(Some(local), alert.local_port),
+                    format_remote(Some(remote), alert.remote_port)
+                ))
+            }
+        }
+        _ => Some(format_remote(Some(remote), alert.remote_port)),
+    }
+}
+
+pub(crate) fn incidents_query_params(status_filter: &str, story_filter: &str, min_confidence: i32) -> Value {
+    let mut map = serde_json::Map::new();
+    let status = status_filter.trim();
+    if !status.is_empty() && status != "all" {
+        map.insert("status".to_string(), Value::String(status.to_string()));
+    }
+    let story = story_filter.trim();
+    if !story.is_empty() && story != "all" {
+        map.insert("story".to_string(), Value::String(story.to_string()));
+    }
+    if min_confidence > 0 {
+        map.insert("minConfidence".to_string(), json!(min_confidence));
+    }
+    if map.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(map)
+    }
+}
+
+pub(crate) fn filtered_incidents<'a>(
+    incidents: &'a [IncidentDto],
+    search: &str,
+    status_filter: &str,
+    story_filter: &str,
+    min_confidence: i32,
+) -> Vec<&'a IncidentDto> {
+    let query = search.trim().to_ascii_lowercase();
+    incidents
+        .iter()
+        .filter(|incident| {
+            let status_ok = status_filter.trim().is_empty()
+                || status_filter == "all"
+                || incident.status.eq_ignore_ascii_case(status_filter);
+            let story_ok = story_filter.trim().is_empty()
+                || story_filter == "all"
+                || incident.story.eq_ignore_ascii_case(story_filter);
+            let confidence_ok = min_confidence <= 0 || incident.confidence >= min_confidence;
+            let search_ok = query.is_empty()
+                || incident.title.to_ascii_lowercase().contains(&query)
+                || incident.story.to_ascii_lowercase().contains(&query);
+            status_ok && story_ok && confidence_ok && search_ok
+        })
+        .collect()
+}
+
+pub(crate) fn detect_new_active_incidents(
+    incidents: &[IncidentDto],
+    seen: &mut HashSet<i64>,
+) -> Option<IncidentDto> {
+    let mut newest: Option<IncidentDto> = None;
+    for incident in incidents {
+        if incident.status.eq_ignore_ascii_case("active")
+            && incident.confidence >= INCIDENT_ALERT_CONFIDENCE
+            && seen.insert(incident.id)
+        {
+            newest = Some(incident.clone());
+        }
+    }
+    newest
+}
+
+pub(crate) fn incident_status_label(value: &str, lang: Lang) -> &'static str {
+    match value.trim() {
+        "active" => lang.pick("活动", "Active"),
+        "resolved" => lang.pick("已解决", "Resolved"),
+        "dismissed" => lang.pick("已忽略", "Dismissed"),
+        "all" | "" => lang.pick("全部", "All"),
+        _ => lang.pick("其它", "Other"),
+    }
+}
+
+pub(crate) fn incident_story_label(value: &str, lang: Lang) -> &'static str {
+    match value.trim() {
+        "script_delivery" => lang.pick("脚本投递", "Script delivery"),
+        "lolbin_c2" => "LOLBin C2",
+        "block_evasion" => lang.pick("阻断规避", "Block evasion"),
+        "all" | "" => lang.pick("全部", "All"),
+        _ => lang.pick("其它", "Other"),
+    }
+}
+
+pub(crate) fn incident_verdict_label(value: &str, lang: Lang) -> &'static str {
+    match value.trim() {
+        "false_positive" => lang.pick("标记误报", "False positive"),
+        "resolved" => lang.pick("已解决", "Resolved"),
+        "allowed" => lang.pick("允许", "Allow"),
+        "blocked" => lang.pick("阻断", "Block"),
+        _ => lang.pick("其它", "Other"),
+    }
+}
+
+pub(crate) fn format_incident_node(node: &contracts::IncidentNodeDto, lang: Lang) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let kind = if node.kind.trim().is_empty() {
+        "node"
+    } else {
+        node.kind.as_str()
+    };
+    parts.push(format!("#{} {}", node.id, kind));
+    if node.observed_unix_ms > 0 {
+        parts.push(format_local_time(node.observed_unix_ms));
+    }
+    if !node.source.trim().is_empty() {
+        parts.push(node.source.clone());
+    }
+    let process = match node
+        .exe_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        Some(path) => format!("{path} (PID {})", node.pid),
+        None => format!("PID {}", node.pid),
+    };
+    parts.push(process);
+    let remote = format_remote(node.remote.as_deref(), node.remote_port);
+    if remote != "-" {
+        parts.push(format!("{} {remote}", lang.pick("远端", "remote")));
+    }
+    if let Some(domain) = node
+        .domain
+        .as_deref()
+        .map(str::trim)
+        .filter(|domain| !domain.is_empty())
+    {
+        parts.push(format!("{} {domain}", lang.pick("域名", "domain")));
+    }
+    if let Some(signature) = node
+        .signature_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|signature| !signature.is_empty())
+    {
+        parts.push(format!("{} {signature}", lang.pick("签名", "sig")));
+    }
+    if let Some(category) = node
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|category| !category.is_empty())
+    {
+        parts.push(format!("{} {category}", lang.pick("分类", "category")));
+    }
+    parts.push(format!(
+        "{} {}",
+        lang.pick("置信度", "conf"),
+        node.confidence
+    ));
+    if !node.verdict.trim().is_empty() && !node.verdict.eq_ignore_ascii_case("none") {
+        parts.push(format!("verdict={}", node.verdict));
+    }
+    if node.uncertain {
+        parts.push(lang.pick("不确定", "uncertain").to_string());
+    }
+    parts.join(" | ")
+}
+
+pub(crate) fn incident_timeline_text(incident: &IncidentDto, lang: Lang) -> String {
+    if incident.nodes.is_empty() {
+        return lang.pick("暂无节点。", "No nodes.").to_string();
+    }
+    let mut nodes: Vec<&contracts::IncidentNodeDto> = incident.nodes.iter().collect();
+    nodes.sort_by(|a, b| {
+        a.observed_unix_ms
+            .cmp(&b.observed_unix_ms)
+            .then(a.id.cmp(&b.id))
+    });
+    nodes
+        .iter()
+        .map(|node| format_incident_node(node, lang))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) fn incident_tree_text(incident: &IncidentDto, lang: Lang) -> String {
+    if incident.nodes.is_empty() {
+        return lang.pick("暂无节点。", "No nodes.").to_string();
+    }
+    let nodes_by_id: HashMap<i64, &contracts::IncidentNodeDto> =
+        incident.nodes.iter().map(|node| (node.id, node)).collect();
+    let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut has_parent: HashSet<i64> = HashSet::new();
+    for edge in &incident.edges {
+        if edge.relation.eq_ignore_ascii_case("spawned")
+            && nodes_by_id.contains_key(&edge.from_node_id)
+            && nodes_by_id.contains_key(&edge.to_node_id)
+        {
+            children
+                .entry(edge.from_node_id)
+                .or_default()
+                .push(edge.to_node_id);
+            has_parent.insert(edge.to_node_id);
+        }
+    }
+    for kids in children.values_mut() {
+        kids.sort_by_key(|id| {
+            nodes_by_id
+                .get(id)
+                .map(|node| (node.observed_unix_ms, *id))
+                .unwrap_or((0, *id))
+        });
+        kids.dedup();
+    }
+    let mut roots: Vec<i64> = incident
+        .nodes
+        .iter()
+        .filter(|node| !has_parent.contains(&node.id))
+        .map(|node| node.id)
+        .collect();
+    roots.sort_by_key(|id| {
+        nodes_by_id
+            .get(id)
+            .map(|node| (node.observed_unix_ms, *id))
+            .unwrap_or((0, *id))
+    });
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut visited: HashSet<i64> = HashSet::new();
+    let mut stack: Vec<(i64, usize)> = roots.into_iter().rev().map(|id| (id, 0)).collect();
+    while let Some((id, depth)) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let Some(node) = nodes_by_id.get(&id) else {
+            continue;
+        };
+        lines.push(format!(
+            "{}{}",
+            "  ".repeat(depth),
+            format_incident_node(node, lang)
+        ));
+        if let Some(kids) = children.get(&id) {
+            for kid in kids.iter().rev() {
+                stack.push((*kid, depth + 1));
+            }
+        }
+    }
+    // 未通过 spawned 边连到根节点的节点按时间顺序补在末尾。
+    let mut remaining: Vec<&contracts::IncidentNodeDto> = incident
+        .nodes
+        .iter()
+        .filter(|node| !visited.contains(&node.id))
+        .collect();
+    remaining.sort_by_key(|node| (node.observed_unix_ms, node.id));
+    for node in remaining {
+        lines.push(format_incident_node(node, lang));
+    }
+    lines.join("\n")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IncidentExportFormat {
+    Json,
+    Markdown,
+}
+
+pub(crate) fn export_incident_file(
+    incident: &IncidentDto,
+    local_data_dir: &Path,
+    format: IncidentExportFormat,
+) -> Result<PathBuf, String> {
+    let dir = local_data_dir.join("exports");
+    std::fs::create_dir_all(&dir).map_err(|err| format!("创建导出目录失败: {err}"))?;
+    let (content, extension) = match format {
+        IncidentExportFormat::Json => (
+            incidents::export_incident_json(incident)
+                .map_err(|err| format!("导出 JSON 失败: {err}"))?,
+            "json",
+        ),
+        IncidentExportFormat::Markdown => (incidents::export_incident_markdown(incident), "md"),
+    };
+    let path = dir.join(format!("incident-{}.{extension}", incident.id));
+    std::fs::write(&path, content)
+        .map_err(|err| format!("写入导出文件失败 {}: {err}", path.display()))?;
+    Ok(path)
+}
+
+pub(crate) fn parse_allow_list(input: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in input.split(['\n', '\r', ',', ';', '，', '；']) {
+        let item = token.trim();
+        if item.is_empty() {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(item))
+        {
+            out.push(item.to_string());
+        }
+    }
+    out
+}
+
+pub(crate) fn lang_tray_tooltip(lang: Lang, new_program: bool, incident: bool) -> &'static str {
+    match (new_program, incident) {
+        (true, true) => lang.pick(
+            "WinAppGuard - 新程序与事件链提醒",
+            "WinAppGuard - New program & incident alerts",
+        ),
+        (true, false) => lang.pick(
+            "WinAppGuard - 新程序联网提醒",
+            "WinAppGuard - New program alert",
+        ),
+        (false, true) => lang.pick(
+            "WinAppGuard - 新事件链提醒",
+            "WinAppGuard - New incident alert",
+        ),
+        (false, false) => "WinAppGuard",
+    }
+}
+
+pub(crate) fn signature_label(status: SignatureStatus, lang: Lang) -> &'static str {
+    match status {
+        SignatureStatus::Verified => lang.pick("已签名", "Signed"),
+        SignatureStatus::Unsigned => lang.pick("未签名", "Unsigned"),
+        SignatureStatus::Invalid(_) => lang.pick("签名无效", "Invalid"),
+        SignatureStatus::Error(_) => lang.pick("无法检查", "Error"),
+    }
+}
+
+pub(crate) fn company_tooltip<'a>(
+    path: &str,
+    companies: &'a HashMap<String, Option<String>>,
+) -> Option<&'a str> {
+    companies
+        .get(path)
+        .and_then(|value| value.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+pub(crate) fn signature_cell_text(
+    signatures: &HashMap<String, SignatureStatus>,
+    path: &str,
+    lang: Lang,
+) -> &'static str {
+    if path.trim().is_empty() {
+        return signature_label(SignatureStatus::Error(-1), lang);
+    }
+    match signatures.get(path) {
+        Some(status) => signature_label(*status, lang),
+        None => lang.pick("检查中…", "Checking…"),
+    }
+}
+
+pub(crate) fn tcp_state_label(state: TcpState, lang: Lang) -> &'static str {
+    match state {
+        TcpState::Closed => lang.pick("已关闭", "Closed"),
+        TcpState::Listen => lang.pick("监听", "Listen"),
+        TcpState::SynSent => lang.pick("同步已发送", "SYN sent"),
+        TcpState::SynReceived => lang.pick("同步已接收", "SYN received"),
+        TcpState::Established => lang.pick("已建立", "Established"),
+        TcpState::FinWait1 => lang.pick("等待关闭 1", "FIN wait 1"),
+        TcpState::FinWait2 => lang.pick("等待关闭 2", "FIN wait 2"),
+        TcpState::CloseWait => lang.pick("等待关闭", "Close wait"),
+        TcpState::Closing => lang.pick("关闭中", "Closing"),
+        TcpState::LastAck => lang.pick("最后确认", "Last ACK"),
+        TcpState::TimeWait => lang.pick("时间等待", "Time wait"),
+        TcpState::DeleteTcb => lang.pick("删除 TCB", "Delete TCB"),
+        TcpState::Unknown(_) => lang.pick("未知", "Unknown"),
+    }
+}
+
+pub(crate) fn blockable_target_ip(ip: IpAddr) -> Option<String> {
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        None
+    } else {
+        Some(ip.to_string())
+    }
+}
+
+pub(crate) fn summary_context_target_ip(summary: &crate::p1::ProgramSummary) -> Option<String> {
+    let mut ips: Vec<String> = Vec::new();
+    for endpoint in &summary.remote_endpoints {
+        let ip = endpoint
+            .parse::<SocketAddr>()
+            .ok()
+            .map(|addr| addr.ip())
+            .or_else(|| {
+                endpoint
+                    .trim()
+                    .trim_matches(|c| c == '[' || c == ']')
+                    .parse::<IpAddr>()
+                    .ok()
+            });
+        let Some(ip) = ip else {
+            continue;
+        };
+        let Some(target) = blockable_target_ip(ip) else {
+            continue;
+        };
+        if !ips.iter().any(|existing| existing == &target) {
+            ips.push(target);
+        }
+    }
+    if ips.len() == 1 {
+        ips.pop()
+    } else {
+        None
+    }
+}
+
+pub(crate) fn permission_filter_label(filter: &str, lang: Lang) -> &'static str {
+    match filter {
+        "allowed" => lang.pick("已允许", "Allowed"),
+        "all" => lang.pick("全部", "All"),
+        _ => lang.pick("被禁止", "Blocked"),
+    }
+}
+
+pub(crate) fn program_state_label(state: &str, lang: Lang) -> &'static str {
+    match state {
+        "pending" => lang.pick("等待审批", "Pending"),
+        "blocked" => lang.pick("已禁止", "Blocked"),
+        "allowed" => lang.pick("已允许", "Allowed"),
+        _ => lang.pick("仅观察", "Observed"),
+    }
+}

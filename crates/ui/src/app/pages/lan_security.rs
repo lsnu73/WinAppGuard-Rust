@@ -1,0 +1,694 @@
+use super::super::*;
+
+impl WagApp {
+    pub(crate) fn ipv6_security_section(&mut self, ui: &mut egui::Ui) {
+        use crate::design;
+        let lang = self.lang;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let view = self.ipv6_view.clone();
+        let local_error = self.ipv6_error.clone();
+
+        if let Some(view) = &view {
+            let status = &view.status;
+            design::stats_strip(
+                ui,
+                &[
+                    design::stat_tone(
+                        lang.pick("状态", "Status"),
+                        if status.enabled {
+                            lang.pick("已启用", "Enabled")
+                        } else {
+                            lang.pick("未启用", "Disabled")
+                        },
+                        if status.enabled {
+                            design::Tone::Ok
+                        } else {
+                            design::Tone::Warn
+                        },
+                    ),
+                    design::stat(lang.pick("事件数", "Events"), status.event_count.to_string()),
+                    design::stat(
+                        lang.pick("封禁数", "Blocked"),
+                        status.blocked_count.to_string(),
+                    ),
+                ],
+            );
+            if let Some(err) = status
+                .last_error
+                .as_deref()
+                .map(str::trim)
+                .filter(|err| !err.is_empty())
+            {
+                ui.colored_label(
+                    design::pal(ui).warn,
+                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
+                );
+            }
+        } else if local_error.is_none() {
+            ui.label(design::muted(lang.pick(
+                "正在查询 IPv6 安全状态…",
+                "Loading IPv6 security status…",
+            )));
+        }
+        if let Some(err) = &local_error {
+            ui.colored_label(
+                design::pal(ui).warn,
+                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
+            );
+        }
+
+        design::panel(ui, |ui| {
+            design::panel_head(ui, lang.pick("IPv6 防护操作", "IPv6 actions"), |ui| {
+                let clear_response = design::button(ui, lang.pick("清空事件", "Clear events"));
+                if design::confirm_popup(
+                    ui,
+                    &clear_response,
+                    "ipv6_clear",
+                    lang.pick(
+                        "确认清空全部 IPv6 安全事件？",
+                        "Clear all IPv6 security events?",
+                    ),
+                    lang.pick("确认清空", "Confirm clear"),
+                    lang.pick("取消", "Cancel"),
+                ) {
+                    pending.push(PendingAction {
+                        command: CLEAR_IPV6_SECURITY,
+                        params: Value::Null,
+                        label: lang
+                            .pick("清空 IPv6 安全事件", "Clear IPv6 security events")
+                            .to_string(),
+                    });
+                }
+                if design::button(ui, lang.pick("重置已学习记录", "Reset learned entries")).clicked()
+                {
+                    pending.push(PendingAction {
+                        command: RESET_IPV6_BASELINE,
+                        params: Value::Null,
+                        label: lang
+                            .pick("重置 IPv6 已学习记录", "Reset learned IPv6 entries")
+                            .to_string(),
+                    });
+                }
+            });
+            design::panel_body(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(design::label(lang.pick("信任 IPv6 地址", "Trust IPv6 address")));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.ipv6_trust_input)
+                            .desired_width(220.0),
+                    );
+                    let value = self.ipv6_trust_input.trim().to_string();
+                    if design::button(ui, lang.pick("添加信任", "Trust")).clicked()
+                        && !value.is_empty()
+                    {
+                        pending.push(PendingAction {
+                            command: TRUST_IPV6,
+                            params: json!({ "value": value.clone() }),
+                            label: format!("{} {value}", lang.pick("信任 IPv6", "Trust IPv6")),
+                        });
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(design::label(lang.pick("封禁 IPv6 来源", "Block IPv6 source")));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.ipv6_block_ip_input)
+                            .desired_width(220.0),
+                    );
+                    ui.label(design::muted(lang.pick("分钟", "Minutes")));
+                    ui.add(
+                        egui::DragValue::new(&mut self.ipv6_block_minutes_input).range(1..=1440),
+                    );
+                    let ip = self.ipv6_block_ip_input.trim().to_string();
+                    if design::danger_button(ui, lang.pick("封禁", "Block")).clicked()
+                        && !ip.is_empty()
+                    {
+                        pending.push(PendingAction {
+                            command: BLOCK_IPV6,
+                            params: json!({
+                                "sourceIp": ip.clone(),
+                                "category": "ipv6",
+                                "minutes": self.ipv6_block_minutes_input,
+                            }),
+                            label: format!("{} {ip}", lang.pick("封禁 IPv6", "Block IPv6")),
+                        });
+                    }
+                });
+            });
+        });
+        ui.add_space(12.0);
+
+        if let Some(view) = &view {
+            if !view.trusted.is_empty() {
+                ui.label(
+                    design::muted(format!(
+                        "{}: {}",
+                        lang.pick("已信任", "Trusted"),
+                        view.trusted.join(", ")
+                    ))
+                    .color(design::pal(ui).text2),
+                );
+                ui.add_space(8.0);
+            }
+            let ipv6_events: Vec<LanEventDto> = view
+                .events
+                .iter()
+                .filter(|event| event.category.eq_ignore_ascii_case("ipv6"))
+                .cloned()
+                .collect();
+            design::panel(ui, |ui| {
+                let full_width = ui.available_width();
+                let mut plan_slot = None;
+                design::panel_head(ui, lang.pick("IPv6 安全事件", "IPv6 security events"), |ui| {
+                    plan_slot = Some(lan_events_table_plan(
+                        ui,
+                        lang,
+                        "lan_events_table",
+                        false,
+                        full_width,
+                    ));
+                    ui.label(
+                        design::muted(ipv6_events.len().to_string())
+                            .color(design::pal(ui).text3),
+                    );
+                });
+                if ipv6_events.is_empty() {
+                    design::empty(ui, lang.pick("暂无 IPv6 事件。", "No IPv6 events yet."));
+                } else if let Some(plan) = plan_slot {
+                    lan_events_table(ui, lang, plan, &ipv6_events, None, &mut pending);
+                }
+            });
+            ui.add_space(12.0);
+            design::panel(ui, |ui| {
+                let full_width = ui.available_width();
+                let mut plan_slot = None;
+                design::panel_head(ui, lang.pick("IPv6 封禁", "IPv6 blocks"), |ui| {
+                    plan_slot = Some(lan_blocks_table_plan(
+                        ui,
+                        lang,
+                        "lan_blocks_table",
+                        full_width,
+                    ));
+                    ui.label(
+                        design::muted(view.blocks.len().to_string())
+                            .color(design::pal(ui).text3),
+                    );
+                });
+                if view.blocks.is_empty() {
+                    design::empty(ui, lang.pick("当前没有 IPv6 封禁。", "No IPv6 blocks."));
+                } else if let Some(plan) = plan_slot {
+                    lan_blocks_table(ui, lang, plan, &view.blocks);
+                }
+            });
+        }
+        self.flush_actions(pending);
+    }
+
+    pub(crate) fn dns_security_section(&mut self, ui: &mut egui::Ui) {
+        use crate::design;
+        let lang = self.lang;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let view = self.dns_security_view.clone();
+        let local_error = self.dns_security_error.clone();
+
+        if let Some(view) = &view {
+            let status = &view.status;
+            design::stats_strip(
+                ui,
+                &[
+                    design::stat_tone(
+                        lang.pick("状态", "Status"),
+                        if status.enabled {
+                            lang.pick("已启用", "Enabled")
+                        } else {
+                            lang.pick("未启用", "Disabled")
+                        },
+                        if status.enabled {
+                            design::Tone::Ok
+                        } else {
+                            design::Tone::Warn
+                        },
+                    ),
+                    design::stat(lang.pick("事件数", "Events"), status.event_count.to_string()),
+                    design::stat(
+                        lang.pick("封禁数", "Blocked"),
+                        status.blocked_count.to_string(),
+                    ),
+                ],
+            );
+            if let Some(err) = status
+                .last_error
+                .as_deref()
+                .map(str::trim)
+                .filter(|err| !err.is_empty())
+            {
+                ui.colored_label(
+                    design::pal(ui).warn,
+                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
+                );
+            }
+        } else if local_error.is_none() {
+            ui.label(design::muted(lang.pick(
+                "正在查询 DNS 安全状态…",
+                "Loading DNS security status…",
+            )));
+        }
+        if let Some(err) = &local_error {
+            ui.colored_label(
+                design::pal(ui).warn,
+                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
+            );
+        }
+
+        design::panel(ui, |ui| {
+            design::panel_head(
+                ui,
+                lang.pick(
+                    "独立 DNS 监控（DNS 绕过计数 + TTL 追踪，默认关闭）",
+                    "Independent DNS monitor (bypass count + TTL tracking, off by default)",
+                ),
+                |_| {},
+            );
+            design::panel_body(ui, |ui| {
+                if let Some(err) = &self.dns_monitor_error {
+                    ui.colored_label(
+                        design::pal(ui).warn,
+                        format!(
+                            "{}: {err}",
+                            lang.pick("DNS 监控查询失败", "DNS monitor query failed")
+                        ),
+                    );
+                }
+                let monitor = self.dns_monitor_view.clone();
+                if let Some(monitor) = monitor {
+                    let status = &monitor.status;
+                    design::kv_row(ui, lang.pick("监控", "Monitor"), |ui| {
+                        ui.label(if status.enabled {
+                            lang.pick("已启用", "Enabled")
+                        } else {
+                            lang.pick("未启用", "Disabled")
+                        });
+                    });
+                    design::kv_row(ui, lang.pick("采集", "Collecting"), |ui| {
+                        ui.label(if status.collecting {
+                            lang.pick("是", "yes")
+                        } else {
+                            lang.pick("否", "no")
+                        });
+                    });
+                    design::kv_row(ui, "Npcap", |ui| {
+                        ui.label(if status.npcap_available {
+                            lang.pick("可用", "available")
+                        } else {
+                            lang.pick("不可用", "unavailable")
+                        });
+                    });
+                    design::kv_row(ui, lang.pick("DNS 绕过", "DNS bypass"), |ui| {
+                        ui.label(design::mono(status.bypass_count.to_string()));
+                    });
+                    design::kv_row(
+                        ui,
+                        lang.pick(
+                            "TTL 域名(总/短/可疑)",
+                            "TTL domains (total/short/suspicious)",
+                        ),
+                        |ui| {
+                            ui.label(design::mono(format!(
+                                "{}/{}/{}",
+                                status.ttl_domains,
+                                status.ttl_short_domains,
+                                status.ttl_suspicious_domains
+                            )));
+                        },
+                    );
+                    if let Some(remote) = status
+                        .bypass_last_remote
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                    {
+                        ui.label(
+                            design::muted(format!(
+                                "{}: {} {}",
+                                lang.pick("最近 DNS 绕过目标", "Last DNS bypass target"),
+                                remote,
+                                status
+                                    .bypass_last_unix_ms
+                                    .map(format_local_time)
+                                    .unwrap_or_default()
+                            ))
+                            .color(design::pal(ui).text2),
+                        );
+                    }
+                    if let Some(err) = status
+                        .last_error
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                    {
+                        ui.colored_label(
+                            design::pal(ui).warn,
+                            format!("{}: {err}", lang.pick("最近错误", "Last error")),
+                        );
+                    }
+                    let mut desired = monitor.settings.enabled;
+                    design::form_grid(ui, |grid| {
+                        grid.item(
+                            lang.pick("启用独立 DNS 监控", "Enable independent DNS monitor"),
+                            Some(lang.pick(
+                                "使用独立 Npcap 会话，仅解析 UDP/53 DNS 响应提取域名与 TTL，不保存原始报文",
+                                "Separate Npcap session; parses UDP/53 responses for domains/TTL only, no raw packets stored",
+                            )),
+                            |ui| {
+                                if ui
+                                    .checkbox(&mut desired, lang.pick("启用", "Enable"))
+                                    .changed()
+                                {
+                                    if desired && !monitor.settings.enabled {
+                                        self.dns_monitor_confirm_enable = true;
+                                    } else if !desired && monitor.settings.enabled {
+                                        pending.push(PendingAction {
+                                            command: CONFIGURE_DNS_MONITOR,
+                                            params: json!({ "enabled": false }),
+                                            label: lang
+                                                .pick(
+                                                    "关闭独立 DNS 监控",
+                                                    "Disable independent DNS monitor",
+                                                )
+                                                .to_string(),
+                                        });
+                                        if let Some(view) = self.dns_monitor_view.as_mut() {
+                                            view.settings.enabled = false;
+                                            view.status.enabled = false;
+                                            view.status.collecting = false;
+                                        }
+                                    }
+                                }
+                            },
+                        );
+                    });
+                    if self.dns_monitor_confirm_enable {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(
+                                design::pal(ui).warn,
+                                lang.pick(
+                                    "开启后将启动独立 Npcap 抓包，仅解析 DNS 元数据（域名/TTL/绕过目标），不保存原始报文、不改变流量统计口径；启用后需重新确认隐私边界。",
+                                    "Enabling starts a separate Npcap capture for DNS metadata only (domains/TTL/bypass target); raw packets are not stored and traffic statistics are unchanged.",
+                                ),
+                            );
+                            if design::button(ui, lang.pick("确认开启", "Confirm enable")).clicked()
+                            {
+                                pending.push(PendingAction {
+                                    command: CONFIGURE_DNS_MONITOR,
+                                    params: json!({ "enabled": true }),
+                                    label: lang
+                                        .pick("开启独立 DNS 监控", "Enable independent DNS monitor")
+                                        .to_string(),
+                                });
+                                self.dns_monitor_confirm_enable = false;
+                                if let Some(view) = self.dns_monitor_view.as_mut() {
+                                    view.settings.enabled = true;
+                                    view.status.enabled = true;
+                                }
+                            }
+                            if design::button(ui, lang.pick("取消", "Cancel")).clicked() {
+                                self.dns_monitor_confirm_enable = false;
+                            }
+                        });
+                    }
+                } else if self.dns_monitor_error.is_none() {
+                    ui.label(design::muted(lang.pick(
+                        "正在查询独立 DNS 监控状态…",
+                        "Loading DNS monitor status…",
+                    )));
+                }
+            });
+        });
+        ui.add_space(12.0);
+
+        design::panel(ui, |ui| {
+            design::panel_head(ui, lang.pick("DNS 安全事件操作", "DNS security actions"), |ui| {
+                let clear_response = design::button(ui, lang.pick("清空事件", "Clear events"));
+                if design::confirm_popup(
+                    ui,
+                    &clear_response,
+                    "dns_security_clear",
+                    lang.pick(
+                        "确认清空全部 DNS 安全事件？",
+                        "Clear all DNS security events?",
+                    ),
+                    lang.pick("确认清空", "Confirm clear"),
+                    lang.pick("取消", "Cancel"),
+                ) {
+                    pending.push(PendingAction {
+                        command: CLEAR_DNS_SECURITY,
+                        params: Value::Null,
+                        label: lang
+                            .pick("清空 DNS 安全事件", "Clear DNS security events")
+                            .to_string(),
+                    });
+                }
+            });
+        });
+        ui.add_space(12.0);
+
+        if let Some(view) = &view {
+            design::panel(ui, |ui| {
+                design::panel_head(
+                    ui,
+                    lang.pick("已信任 / 学习到的域名", "Trusted / learned domains"),
+                    |_| {},
+                );
+                design::panel_body(ui, |ui| {
+                    if view.trusted.is_empty() {
+                        ui.label(
+                            design::muted(lang.pick(
+                                "暂无信任或学习记录。",
+                                "No trusted or learned entries yet.",
+                            ))
+                            .color(design::pal(ui).text3),
+                        );
+                    } else {
+                        ui.label(view.trusted.join(", "));
+                    }
+                });
+            });
+            ui.add_space(12.0);
+            design::panel(ui, |ui| {
+                let full_width = ui.available_width();
+                let mut plan_slot = None;
+                design::panel_head(ui, lang.pick("DNS 安全事件", "DNS security events"), |ui| {
+                    plan_slot = Some(lan_events_table_plan(
+                        ui,
+                        lang,
+                        "lan_events_table",
+                        false,
+                        full_width,
+                    ));
+                    ui.label(
+                        design::muted(view.events.len().to_string())
+                            .color(design::pal(ui).text3),
+                    );
+                });
+                if view.events.is_empty() {
+                    design::empty(
+                        ui,
+                        lang.pick("暂无 DNS 安全事件。", "No DNS security events yet."),
+                    );
+                } else if let Some(plan) = plan_slot {
+                    lan_events_table(ui, lang, plan, &view.events, None, &mut pending);
+                }
+            });
+            if !view.blocks.is_empty() {
+                ui.add_space(12.0);
+                design::panel(ui, |ui| {
+                    let full_width = ui.available_width();
+                    let mut plan_slot = None;
+                    design::panel_head(ui, lang.pick("DNS 封禁", "DNS blocks"), |ui| {
+                        plan_slot = Some(lan_blocks_table_plan(
+                            ui,
+                            lang,
+                            "lan_blocks_table",
+                            full_width,
+                        ));
+                        ui.label(
+                            design::muted(view.blocks.len().to_string())
+                                .color(design::pal(ui).text3),
+                        );
+                    });
+                    if let Some(plan) = plan_slot {
+                        lan_blocks_table(ui, lang, plan, &view.blocks);
+                    }
+                });
+            }
+        }
+        self.flush_actions(pending);
+    }
+
+    pub(crate) fn name_resolution_section(&mut self, ui: &mut egui::Ui) {
+        use crate::design;
+        let lang = self.lang;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let view = self.name_res_view.clone();
+        let local_error = self.name_res_error.clone();
+
+        if let Some(view) = &view {
+            let status = &view.status;
+            design::stats_strip(
+                ui,
+                &[
+                    design::stat_tone(
+                        lang.pick("状态", "Status"),
+                        if status.enabled {
+                            lang.pick("已启用", "Enabled")
+                        } else {
+                            lang.pick("未启用", "Disabled")
+                        },
+                        if status.enabled {
+                            design::Tone::Ok
+                        } else {
+                            design::Tone::Warn
+                        },
+                    ),
+                    design::stat(lang.pick("事件数", "Events"), status.event_count.to_string()),
+                    design::stat(
+                        lang.pick("封禁数", "Blocked"),
+                        status.blocked_count.to_string(),
+                    ),
+                ],
+            );
+            if let Some(err) = status
+                .last_error
+                .as_deref()
+                .map(str::trim)
+                .filter(|err| !err.is_empty())
+            {
+                ui.colored_label(
+                    design::pal(ui).warn,
+                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
+                );
+            }
+        } else if local_error.is_none() {
+            ui.label(design::muted(lang.pick(
+                "正在查询名称解析安全状态…",
+                "Loading name resolution security status…",
+            )));
+        }
+        if let Some(err) = &local_error {
+            ui.colored_label(
+                design::pal(ui).warn,
+                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
+            );
+        }
+
+        design::panel(ui, |ui| {
+            design::panel_head(
+                ui,
+                lang.pick("名称解析事件操作", "Name resolution actions"),
+                |ui| {
+                    let clear_response = design::button(ui, lang.pick("清空事件", "Clear events"));
+                    if design::confirm_popup(
+                        ui,
+                        &clear_response,
+                        "name_resolution_clear",
+                        lang.pick(
+                            "确认清空全部名称解析安全事件？",
+                            "Clear all name resolution security events?",
+                        ),
+                        lang.pick("确认清空", "Confirm clear"),
+                        lang.pick("取消", "Cancel"),
+                    ) {
+                        pending.push(PendingAction {
+                            command: CLEAR_NAME_RESOLUTION,
+                            params: Value::Null,
+                            label: lang
+                                .pick("清空名称解析安全事件", "Clear name resolution events")
+                                .to_string(),
+                        });
+                    }
+                },
+            );
+        });
+        ui.add_space(12.0);
+
+        if let Some(view) = &view {
+            design::panel(ui, |ui| {
+                design::panel_head(
+                    ui,
+                    lang.pick("已信任 / 学习到的名称", "Trusted / learned names"),
+                    |_| {},
+                );
+                design::panel_body(ui, |ui| {
+                    if view.trusted.is_empty() {
+                        ui.label(
+                            design::muted(lang.pick(
+                                "暂无信任或学习记录。",
+                                "No trusted or learned entries yet.",
+                            ))
+                            .color(design::pal(ui).text3),
+                        );
+                    } else {
+                        ui.label(view.trusted.join(", "));
+                    }
+                });
+            });
+            ui.add_space(12.0);
+            design::panel(ui, |ui| {
+                let full_width = ui.available_width();
+                let mut plan_slot = None;
+                design::panel_head(
+                    ui,
+                    lang.pick("名称解析事件", "Name resolution events"),
+                    |ui| {
+                        plan_slot = Some(lan_events_table_plan(
+                            ui,
+                            lang,
+                            "lan_events_table",
+                            false,
+                            full_width,
+                        ));
+                        ui.label(
+                            design::muted(view.events.len().to_string())
+                                .color(design::pal(ui).text3),
+                        );
+                    },
+                );
+                if view.events.is_empty() {
+                    design::empty(
+                        ui,
+                        lang.pick("暂无名称解析安全事件。", "No name resolution events yet."),
+                    );
+                } else if let Some(plan) = plan_slot {
+                    lan_events_table(ui, lang, plan, &view.events, None, &mut pending);
+                }
+            });
+            if !view.blocks.is_empty() {
+                ui.add_space(12.0);
+                design::panel(ui, |ui| {
+                    let full_width = ui.available_width();
+                    let mut plan_slot = None;
+                    design::panel_head(
+                        ui,
+                        lang.pick("名称解析封禁", "Name resolution blocks"),
+                        |ui| {
+                            plan_slot = Some(lan_blocks_table_plan(
+                                ui,
+                                lang,
+                                "lan_blocks_table",
+                                full_width,
+                            ));
+                            ui.label(
+                                design::muted(view.blocks.len().to_string())
+                                    .color(design::pal(ui).text3),
+                            );
+                        },
+                    );
+                    if let Some(plan) = plan_slot {
+                        lan_blocks_table(ui, lang, plan, &view.blocks);
+                    }
+                });
+            }
+        }
+        self.flush_actions(pending);
+    }
+}

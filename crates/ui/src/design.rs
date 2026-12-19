@@ -2,7 +2,7 @@
 //! 工具属性：无阴影、无动画，仅以 1px 边框与留白分区。
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Direction, Layout, Margin, Rect, Response, RichText, Sense,
-    Stroke, Ui, Vec2,
+    Stroke, Ui, UiBuilder, Vec2,
 };
 
 /// 浅/深两套色板，取值与原型 CSS 变量一致。
@@ -237,6 +237,35 @@ pub fn value(text: impl Into<String>) -> RichText {
     RichText::new(text).size(14.0).strong()
 }
 
+/// 文本标签 + 自定义悬浮提示；关闭 Label 自带的截断提示，避免同一内容提示两次。
+pub fn label_with_tooltip(
+    ui: &mut Ui,
+    text: impl Into<egui::WidgetText>,
+    tooltip: impl Into<String>,
+) -> Response {
+    ui.add(egui::Label::new(text).show_tooltip_when_elided(false))
+        .on_hover_text(tooltip.into())
+}
+
+/// 与显示内容相同的悬浮提示；同样关闭 Label 自带的截断提示。
+pub fn hover_label(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    let text = text.into();
+    let full = text.text().to_string();
+    label_with_tooltip(ui, text, full)
+}
+
+/// 单行截断文本 + 一次完整内容悬浮提示。
+pub fn truncated_label(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    let text = text.into();
+    let full = text.text().to_string();
+    ui.add(
+        egui::Label::new(text)
+            .truncate()
+            .show_tooltip_when_elided(false),
+    )
+    .on_hover_text(full)
+}
+
 /* ============ 按钮 ============ */
 
 pub fn button(ui: &mut Ui, text: impl Into<String>) -> Response {
@@ -267,6 +296,43 @@ pub fn danger_button(ui: &mut Ui, text: impl Into<String>) -> Response {
             .min_size(Vec2::new(0.0, 28.0))
             .corner_radius(CornerRadius::same(4)),
     )
+}
+
+/// 危险操作气泡确认：点击触发按钮后在按钮下方弹出，返回 true 表示用户确认。
+pub fn confirm_popup(
+    ui: &mut Ui,
+    anchor_response: &Response,
+    id_salt: &str,
+    message: &str,
+    confirm_label: &str,
+    cancel_label: &str,
+) -> bool {
+    let popup_id = ui.make_persistent_id(("wag_confirm_popup", id_salt));
+    let mut confirmed = false;
+    let mut dismiss = false;
+    let _ = egui::Popup::from_toggle_button_response(anchor_response)
+        .id(popup_id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .align(egui::RectAlign::BOTTOM_END)
+        .gap(6.0)
+        .show(|ui| {
+            ui.set_max_width(320.0);
+            ui.label(label(message));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if danger_button(ui, confirm_label).clicked() {
+                    confirmed = true;
+                    dismiss = true;
+                }
+                if button(ui, cancel_label).clicked() {
+                    dismiss = true;
+                }
+            });
+        });
+    if dismiss {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+    confirmed
 }
 
 /* ============ 导航 / 子页签 / 分段 ============ */
@@ -456,563 +522,12 @@ pub fn menu_bar_fill(dark: bool) -> Color32 {
     palette(dark).panel
 }
 
-/* ============ 状态条 ============ */
-
-pub struct StatCell {
-    pub label: String,
-    pub value: String,
-    pub tone: Option<Tone>,
-}
-
-pub fn stat(label: impl Into<String>, value: impl Into<String>) -> StatCell {
-    StatCell {
-        label: label.into(),
-        value: value.into(),
-        tone: None,
-    }
-}
-
-pub fn stat_tone(label: impl Into<String>, value: impl Into<String>, tone: Tone) -> StatCell {
-    StatCell {
-        label: label.into(),
-        value: value.into(),
-        tone: Some(tone),
-    }
-}
-
-/// 纯函数：把 n 个单元格分配到行，前几行铺满 cols，末行拉伸铺满整行。
-pub fn stat_row_sizes(n: usize, cols: usize) -> Vec<usize> {
-    if n == 0 {
-        return Vec::new();
-    }
-    let cols = if cols == 0 { n } else { cols };
-    let rows = n.div_ceil(cols);
-    let mut sizes = vec![cols; rows - 1];
-    sizes.push(n - cols * (rows - 1));
-    sizes
-}
-
-/// 纯函数：按文本内容高度计算状态条行高，保证标签与值完整展示。
-pub fn stat_row_height(label_height: f32, value_height: f32) -> f32 {
-    (label_height + 1.0 + value_height + 14.0).ceil().max(48.0)
-}
-
-/// 纯函数：状态条末行单元格被拉伸时，按该行实际单元格宽度测量换行高度。
-pub fn stats_row_wrap_width(width: f32, count: usize) -> f32 {
-    let count = count.max(1);
-    ((width / count as f32) - 28.0).max(24.0)
-}
-
-/// 等宽状态条：标签在上、值在下；1px 间隙作分隔线，换行仍铺满。
-/// 用整块分配 + 子 Ui 定位，避免 Frame 收缩导致单元格塌缩。
-pub fn stats_strip(ui: &mut Ui, cells: &[StatCell]) {
-    if cells.is_empty() {
-        return;
-    }
-    let p = pal(ui);
-    let width = ui.available_width();
-    let cols = ((width / 150.0).floor() as usize).max(1);
-    let sizes = stat_row_sizes(cells.len(), cols);
-    let label_font = egui::FontId::proportional(11.5);
-    let value_font = egui::FontId::proportional(14.0);
-    let mut row_heights = Vec::with_capacity(sizes.len());
-    let mut offset = 0;
-    for count in sizes.iter() {
-        let wrap_width = stats_row_wrap_width(width, *count);
-        let mut label_h = 0.0f32;
-        let mut value_h = 0.0f32;
-        for cell in &cells[offset..offset + count] {
-            label_h = label_h.max(
-                ui.painter()
-                    .layout(
-                        cell.label.clone(),
-                        label_font.clone(),
-                        p.text3,
-                        wrap_width,
-                    )
-                    .size()
-                    .y,
-            );
-            value_h = value_h.max(
-                ui.painter()
-                    .layout(cell.value.clone(), value_font.clone(), p.text, wrap_width)
-                    .size()
-                    .y,
-            );
-        }
-        row_heights.push(stat_row_height(label_h, value_h));
-        offset += count;
-    }
-    let height = row_heights.iter().sum::<f32>() + (row_heights.len() - 1) as f32;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(6), p.panel);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0, p.border),
-        egui::StrokeKind::Inside,
-    );
-    let mut y = rect.top();
-    let mut offset = 0;
-    for (row_index, count) in sizes.iter().enumerate() {
-        let row_h = row_heights[row_index];
-        let cell_w = width / *count as f32;
-        let mut x = rect.left();
-        for cell in &cells[offset..offset + count] {
-            let inner = egui::Rect::from_min_max(
-                egui::pos2(x + 14.0, y + 6.0),
-                egui::pos2(x + cell_w - 14.0, y + row_h - 6.0),
-            );
-            let mut child = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(inner)
-                    .layout(Layout::top_down(Align::LEFT)),
-            );
-            child.set_clip_rect(egui::Rect::from_min_max(
-                egui::pos2(x + 14.0, y),
-                egui::pos2(x + cell_w - 14.0, y + row_h),
-            ));
-            child.spacing_mut().item_spacing.y = 1.0;
-            child.label(hint(cell.label.clone()).color(p.text3));
-            let mut rich = value(cell.value.clone());
-            if let Some(tone) = cell.tone {
-                rich = rich.color(tone.fg(&p));
-            }
-            child.label(rich);
-            x += cell_w;
-            if x < rect.right() - 0.5 {
-                ui.painter().vline(
-                    x,
-                    egui::Rangef::new(y, y + row_h),
-                    Stroke::new(1.0, p.border),
-                );
-            }
-        }
-        if row_index + 1 < sizes.len() {
-            ui.painter().hline(
-                rect.x_range(),
-                y + row_h,
-                Stroke::new(1.0, p.border),
-            );
-        }
-        y += row_h + 1.0;
-        offset += count;
-    }
-    ui.add_space(12.0);
-}
-
-/* ============ 表单行 / 键值行 ============ */
-
-/// 设置项网格单个单元格最小宽度；可用宽度能放下几个就每行排几个。
-pub const FORM_GRID_MIN_CELL_WIDTH: f32 = 400.0;
-/// 设置项控件上下内边距为原表单行的一半。
-pub const FORM_ITEM_CONTROL_PAD_TOP: f32 = 4.0;
-pub const FORM_ITEM_CONTROL_PAD_BOTTOM: f32 = 3.0;
-pub const FORM_ITEM_PAD_X: f32 = 14.0;
-pub const FORM_ITEM_GAP: f32 = 16.0;
-
-/// 纯函数：按可用宽度计算每行设置项个数。
-pub fn form_grid_columns(width: f32) -> usize {
-    if !(width > 0.0) {
-        return 1;
-    }
-    ((width / FORM_GRID_MIN_CELL_WIDTH).floor() as usize).max(1)
-}
-
+mod layout;
+pub use self::layout::*;
 #[cfg(test)]
-/// 纯函数：把 count 个设置项按每行 columns 个分块，末行保留实际个数。
-pub fn form_grid_row_sizes(count: usize, columns: usize) -> Vec<usize> {
-    if count == 0 {
-        return Vec::new();
-    }
-    let columns = if columns == 0 { count } else { columns };
-    let full_rows = count / columns;
-    let remainder = count % columns;
-    let mut sizes = vec![columns; full_rows];
-    if remainder > 0 {
-        sizes.push(remainder);
-    }
-    sizes
-}
-
-/// 纯函数：单元格内标签列宽随单元格宽度自适应。
-pub fn form_item_label_width(cell_width: f32) -> f32 {
-    (cell_width * 0.4).clamp(110.0, 220.0)
-}
-
-pub const FORM_ITEM_LINE_HEIGHT: f32 = 28.0;
-
-struct FormRow {
-    top: f32,
-    bottom: f32,
-    count: usize,
-}
-
-pub struct FormGrid<'a> {
-    ui: &'a mut Ui,
-    origin: egui::Pos2,
-    width: f32,
-    columns: usize,
-    cell_width: f32,
-    label_width: f32,
-    item_count: usize,
-    row_top: f32,
-    row_height: f32,
-    row_cells: usize,
-    rows: &'a mut Vec<FormRow>,
-}
-
-impl FormGrid<'_> {
-    /// 设置项：标签 + 控件；提示文本显示在标签下方。
-    pub fn item(&mut self, text: &str, hint_text: Option<&str>, add_control: impl FnOnce(&mut Ui)) {
-        self.item_inner(text, hint_text, false, add_control);
-    }
-
-    /// 设置项：提示文本不直接显示，鼠标悬浮标签时以 Tooltip 展示。
-    pub fn item_tooltip(
-        &mut self,
-        text: &str,
-        hint_text: &str,
-        add_control: impl FnOnce(&mut Ui),
-    ) {
-        self.item_inner(text, Some(hint_text), true, add_control);
-    }
-
-    /// 独占整行的设置项：前后换行，不与其他设置项共用一行。
-    pub fn item_full_row(
-        &mut self,
-        text: &str,
-        hint_text: Option<&str>,
-        add_control: impl FnOnce(&mut Ui),
-    ) {
-        self.flush_row();
-        let y = self.row_top;
-        let max_rect = Rect::from_min_size(
-            egui::pos2(self.origin.x, y),
-            Vec2::new(self.width, 10000.0),
-        );
-        let mut child = self.ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("form_grid_item", self.item_count))
-                .max_rect(max_rect)
-                .layout(Layout::top_down(Align::Min)),
-        );
-        form_item_content(
-            &mut child,
-            self.width,
-            form_item_label_width(self.width),
-            text,
-            hint_text,
-            false,
-            add_control,
-        );
-        let height = (child.min_rect().bottom() - y).max(1.0);
-        let bottom = y + height;
-        self.rows.push(FormRow {
-            top: y,
-            bottom,
-            count: 1,
-        });
-        self.row_top = bottom + 1.0;
-        self.row_height = 0.0;
-        self.row_cells = 0;
-        self.item_count += 1;
-    }
-
-    fn flush_row(&mut self) {
-        if self.row_cells == 0 {
-            return;
-        }
-        let bottom = self.row_top + self.row_height;
-        self.rows.push(FormRow {
-            top: self.row_top,
-            bottom,
-            count: self.row_cells,
-        });
-        self.row_top = bottom + 1.0;
-        self.row_height = 0.0;
-        self.row_cells = 0;
-    }
-
-    fn item_inner(
-        &mut self,
-        text: &str,
-        hint_text: Option<&str>,
-        hint_as_tooltip: bool,
-        add_control: impl FnOnce(&mut Ui),
-    ) {
-        if self.row_cells >= self.columns {
-            self.flush_row();
-        }
-        let col = self.row_cells;
-        let x = self.origin.x + col as f32 * self.cell_width;
-        let y = self.row_top;
-        let max_rect = Rect::from_min_size(
-            egui::pos2(x, y),
-            Vec2::new(self.cell_width, 10000.0),
-        );
-        let mut child = self.ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("form_grid_item", self.item_count))
-                .max_rect(max_rect)
-                .layout(Layout::top_down(Align::Min)),
-        );
-        form_item_content(
-            &mut child,
-            self.cell_width,
-            self.label_width,
-            text,
-            hint_text,
-            hint_as_tooltip,
-            add_control,
-        );
-        let height = (child.min_rect().bottom() - y).max(1.0);
-        self.row_height = self.row_height.max(height);
-        self.row_cells += 1;
-        self.item_count += 1;
-    }
-
-    fn finish(&mut self, total_height: &mut f32) {
-        if self.item_count == 0 {
-            return;
-        }
-        if self.row_cells > 0 {
-            let bottom = self.row_top + self.row_height;
-            self.rows.push(FormRow {
-                top: self.row_top,
-                bottom,
-                count: self.row_cells,
-            });
-            *total_height = bottom - self.origin.y;
-        } else if let Some(last) = self.rows.last() {
-            *total_height = last.bottom - self.origin.y;
-        }
-    }
-}
-
-/// 设置项网格：排满一行后换行；同一行设置项之间画竖向通栏分隔线，
-/// 每一行下方画通栏横线，最后一行不画下划线。
-pub fn form_grid(ui: &mut Ui, add_items: impl FnOnce(&mut FormGrid<'_>)) {
-    let columns = form_grid_columns(ui.available_width());
-    form_grid_with_columns(ui, columns, add_items);
-}
-
-pub fn form_grid_with_columns(
-    ui: &mut Ui,
-    columns: usize,
-    add_items: impl FnOnce(&mut FormGrid<'_>),
-) {
-    let width = ui.available_width().max(1.0);
-    let columns = columns.min(form_grid_columns(width)).max(1);
-    let cell_width = width / columns as f32;
-    let label_width = form_item_label_width(cell_width);
-    let origin = ui.cursor().min;
-    let mut rows: Vec<FormRow> = Vec::new();
-    let mut total_height = 0.0f32;
-    {
-        let mut grid = FormGrid {
-            ui,
-            origin,
-            width,
-            columns,
-            cell_width,
-            label_width,
-            item_count: 0,
-            row_top: origin.y,
-            row_height: 0.0,
-            row_cells: 0,
-            rows: &mut rows,
-        };
-        add_items(&mut grid);
-        grid.finish(&mut total_height);
-    }
-    if total_height <= 0.0 {
-        return;
-    }
-    let p = pal(ui);
-    let row_count = rows.len();
-    for (row_index, row) in rows.iter().enumerate() {
-        if row_index + 1 < row_count {
-            ui.painter().hline(
-                egui::Rangef::new(origin.x, origin.x + width),
-                row.bottom,
-                Stroke::new(1.0, p.rowline),
-            );
-        }
-        for column in 1..row.count {
-            let x = origin.x + cell_width * column as f32;
-            ui.painter().vline(
-                x,
-                egui::Rangef::new(row.top, row.bottom),
-                Stroke::new(1.0, p.rowline),
-            );
-        }
-    }
-    ui.allocate_space(Vec2::new(width, total_height));
-}
-
-fn form_item_content(
-    ui: &mut Ui,
-    cell_width: f32,
-    label_width: f32,
-    text: &str,
-    hint_text: Option<&str>,
-    hint_as_tooltip: bool,
-    add_control: impl FnOnce(&mut Ui),
-) -> Response {
-    let p = pal(ui);
-    let label_width = label_width.min(
-        (cell_width - FORM_ITEM_PAD_X * 2.0 - FORM_ITEM_GAP - 48.0).max(24.0),
-    );
-    let hover_hint = hint_text.map(str::to_string);
-    ui.vertical(|ui| {
-        ui.set_width(cell_width);
-        ui.add_space(FORM_ITEM_CONTROL_PAD_TOP);
-        let label_response = ui
-            .horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.add_space(FORM_ITEM_PAD_X);
-                let label_area = ui.allocate_ui_with_layout(
-                    Vec2::new(label_width, FORM_ITEM_LINE_HEIGHT),
-                    Layout::left_to_right(Align::Center),
-                    |ui| ui.add(egui::Label::new(label(text).strong()).wrap()),
-                );
-                ui.add_space(FORM_ITEM_GAP);
-                let control_width =
-                    (cell_width - FORM_ITEM_PAD_X * 2.0 - label_width - FORM_ITEM_GAP).max(0.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(control_width, FORM_ITEM_LINE_HEIGHT),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.set_width(control_width);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(12.0, 8.0);
-                            add_control(ui);
-                        });
-                    },
-                );
-                ui.add_space(FORM_ITEM_PAD_X);
-                label_area.inner
-            })
-            .inner;
-        if let Some(hint_text) = &hover_hint {
-            if hint_as_tooltip {
-                label_response.on_hover_text(hint_text.as_str());
-            } else {
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(FORM_ITEM_PAD_X);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(label_width, 16.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.add(
-                                egui::Label::new(hint(hint_text.as_str()).color(p.text3)).wrap(),
-                            );
-                        },
-                    );
-                });
-            }
-        }
-        ui.add_space(FORM_ITEM_CONTROL_PAD_BOTTOM);
-    })
-    .response
-}
-
-/// 独立表单行（如设置页 About 长文本行）：底部可选通栏分隔线。
-pub fn form_row_width_with_separator(
-    ui: &mut Ui,
-    label_width: f32,
-    text: &str,
-    hint_text: Option<&str>,
-    show_separator: bool,
-    add_control: impl FnOnce(&mut Ui),
-) {
-    let p = pal(ui);
-    let sep_x = ui.max_rect().x_range();
-    let cell_width = ui.available_width().max(1.0);
-    let response = form_item_content(
-        ui,
-        cell_width,
-        label_width,
-        text,
-        hint_text,
-        false,
-        add_control,
-    );
-    if show_separator {
-        ui.painter().hline(
-            sep_x,
-            response.rect.bottom(),
-            Stroke::new(1.0, p.rowline),
-        );
-    }
-}
-
-/// 受列宽约束的多列布局：每列严格限制在自己的宽度内绘制，内容不会越界覆盖相邻列。
-pub fn split_columns<R>(
-    ui: &mut Ui,
-    columns: usize,
-    gap: f32,
-    add_contents: impl FnOnce(&mut [Ui]) -> R,
-) -> R {
-    let columns = columns.max(1);
-    let width = ui.available_width().max(1.0);
-    let total_gap = gap * columns.saturating_sub(1) as f32;
-    let col_width = ((width - total_gap) / columns as f32).max(1.0);
-    let origin = ui.cursor().min;
-    let bottom = ui.max_rect().bottom().max(origin.y + 1.0);
-    let clip = ui.clip_rect();
-    let mut cols: Vec<Ui> = (0..columns)
-        .map(|index| {
-            let x = origin.x + index as f32 * (col_width + gap);
-            let rect = Rect::from_min_max(egui::pos2(x, origin.y), egui::pos2(x + col_width, bottom));
-            let mut col_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(("split_column", index))
-                    .max_rect(rect)
-                    .layout(Layout::top_down(Align::Min)),
-            );
-            col_ui.set_width(col_width);
-            col_ui.set_clip_rect(Rect::from_min_max(
-                egui::pos2(x, clip.top()),
-                egui::pos2(x + col_width, clip.bottom()),
-            ));
-            col_ui
-        })
-        .collect();
-    let result = add_contents(&mut cols);
-    let height = cols
-        .iter()
-        .map(|col| (col.min_rect().bottom() - origin.y).max(0.0))
-        .fold(0.0f32, f32::max);
-    ui.advance_cursor_after_rect(Rect::from_min_size(origin, Vec2::new(width, height)));
-    result
-}
-
-/// 键值行：左弱标签、右值（徽标/等宽文本），用于健康度与受保护模式等只读分区。
-pub fn kv_row(ui: &mut Ui, text: &str, add_value: impl FnOnce(&mut Ui)) {
-    let p = pal(ui);
-    let sep_x = ui.max_rect().x_range();
-    let response = ui.horizontal(|ui| {
-        ui.set_min_height(36.0);
-        ui.add_space(14.0);
-        ui.label(label(text));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(14.0);
-            add_value(ui);
-        });
-    });
-    ui.painter().hline(
-        sep_x,
-        response.response.rect.bottom(),
-        Stroke::new(1.0, p.rowline),
-    );
-}
-
-/* ============ 徽标 / 空状态 ============ */
+mod tests;
+#[cfg(test)]
+mod layout_tests;
 
 /// 徽标：手动测量并绘制圆点与文本，避免在右对齐布局中被拉伸或反序。
 pub fn chip(ui: &mut Ui, text: &str, tone: Tone) -> Response {
@@ -1058,161 +573,4 @@ pub fn num_cell(ui: &mut Ui, text: impl Into<String>) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.label(mono(text));
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stat_row_sizes_fill_last_row() {
-        assert_eq!(stat_row_sizes(0, 7), Vec::<usize>::new());
-        assert_eq!(stat_row_sizes(3, 7), vec![3]);
-        assert_eq!(stat_row_sizes(7, 7), vec![7]);
-        assert_eq!(stat_row_sizes(10, 7), vec![7, 3]);
-        assert_eq!(stat_row_sizes(14, 7), vec![7, 7]);
-        assert_eq!(stat_row_sizes(8, 7), vec![7, 1]);
-        assert_eq!(stat_row_sizes(5, 0), vec![5]);
-        assert_eq!(stat_row_height(14.0, 18.0), 48.0);
-        assert_eq!(stat_row_height(30.0, 36.0), 81.0);
-    }
-
-    #[test]
-    fn stats_row_wrap_width_uses_actual_row_cells() {
-        assert_eq!(stats_row_wrap_width(1000.0, 2), 472.0);
-        assert_eq!(stats_row_wrap_width(1000.0, 8), 97.0);
-        assert_eq!(stats_row_wrap_width(40.0, 1), 24.0);
-    }
-
-    #[test]
-    fn form_grid_columns_fill_rows_before_wrapping() {
-        assert_eq!(form_grid_columns(0.0), 1);
-        assert_eq!(form_grid_columns(399.0), 1);
-        assert_eq!(form_grid_columns(400.0), 1);
-        assert_eq!(form_grid_columns(799.0), 1);
-        assert_eq!(form_grid_columns(800.0), 2);
-        assert_eq!(form_grid_columns(1199.0), 2);
-        assert_eq!(form_grid_columns(1200.0), 3);
-        assert_eq!(form_grid_row_sizes(0, 3), Vec::<usize>::new());
-        assert_eq!(form_grid_row_sizes(1, 3), vec![1]);
-        assert_eq!(form_grid_row_sizes(3, 3), vec![3]);
-        assert_eq!(form_grid_row_sizes(5, 2), vec![2, 2, 1]);
-        assert_eq!(form_grid_row_sizes(8, 3), vec![3, 3, 2]);
-        assert_eq!(form_grid_row_sizes(4, 0), vec![4]);
-        assert!(form_item_label_width(200.0) >= 110.0);
-        assert_eq!(form_item_label_width(1000.0), 220.0);
-        assert!(form_item_label_width(400.0) > form_item_label_width(300.0));
-    }
-
-    #[test]
-    fn form_item_vertical_padding_is_halved() {
-        assert_eq!(FORM_ITEM_CONTROL_PAD_TOP, 4.0);
-        assert_eq!(FORM_ITEM_CONTROL_PAD_BOTTOM, 3.0);
-    }
-
-    #[test]
-    fn menu_bar_fill_is_fully_opaque() {
-        assert_eq!(menu_bar_fill(false).a(), 255);
-        assert_eq!(menu_bar_fill(true).a(), 255);
-        assert_eq!(menu_bar_fill(false), LIGHT.panel);
-        assert_eq!(menu_bar_fill(true), DARK.panel);
-    }
-
-    #[test]
-    fn palettes_differ_and_keep_contrast_roles() {
-        assert_ne!(LIGHT.panel, DARK.panel);
-        assert_ne!(LIGHT.text, LIGHT.panel);
-        assert_ne!(DARK.text, DARK.panel);
-        assert_ne!(LIGHT.accent, LIGHT.ok);
-        assert_ne!(LIGHT.bad, LIGHT.warn);
-        assert_eq!(palette(false), LIGHT);
-        assert_eq!(palette(true), DARK);
-    }
-
-    #[test]
-    fn tone_colors_pair_fg_with_bg() {
-        for tone in [Tone::Ok, Tone::Warn, Tone::Bad, Tone::Info, Tone::Mute] {
-            assert_ne!(tone.fg(&LIGHT), tone.bg(&LIGHT));
-            assert_ne!(tone.fg(&DARK), tone.bg(&DARK));
-        }
-    }
-
-    #[test]
-    fn install_sets_flat_table_and_no_shadow() {
-        let ctx = egui::Context::default();
-        install(&ctx, false);
-        let visuals = ctx.style_of(egui::Theme::Light).visuals.clone();
-        assert!(!visuals.table.striped);
-        assert_eq!(visuals.table.header_fill, LIGHT.thead);
-        assert_eq!(visuals.table.row_stroke, Stroke::new(1.0, LIGHT.rowline));
-        assert_eq!(visuals.window_shadow.color, Color32::TRANSPARENT);
-        assert_eq!(visuals.popup_shadow.color, Color32::TRANSPARENT);
-        assert_eq!(visuals.panel_fill, LIGHT.canvas);
-        // strong 文本取 active 前景色，必须保持主文本色，否则标题与强文本变蓝。
-        assert_eq!(visuals.widgets.active.fg_stroke.color, LIGHT.text);
-        install(&ctx, true);
-        let dark = ctx.style_of(egui::Theme::Dark).visuals.clone();
-        assert_eq!(dark.panel_fill, DARK.canvas);
-        assert_eq!(dark.widgets.inactive.corner_radius, CornerRadius::same(4));
-    }
-}
-#[cfg(test)]
-mod layout_tests {
-    use super::*;
-
-    /// 表单行必须保持紧凑高度（回归：控件块曾用 allocate_ui_with_layout 把行高撑到 69+）。
-    #[test]
-    fn form_row_keeps_compact_height() {
-        let ctx = egui::Context::default();
-        install(&ctx, false);
-        let mut plain = 0.0f32;
-        let mut hinted = 0.0f32;
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::pos2(0.0, 0.0),
-                Vec2::new(1000.0, 600.0),
-            )),
-            ..Default::default()
-        };
-        let mut output = ctx.run_ui(input, |ui_root| {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().inner_margin(Margin::symmetric(20, 16)))
-                .show(ui_root, |ui| {
-                    panel(ui, |ui| {
-                        panel_body(ui, |ui| {
-                            let mut a = false;
-                            let mut b = true;
-                            let before = ui.cursor().min.y;
-                            form_grid(ui, |grid| {
-                                grid.item("启用网络检测", None, |ui| {
-                                    ui.checkbox(&mut a, "启用");
-                                    ui.checkbox(&mut b, "弹窗通知");
-                                });
-                            });
-                            plain = ui.cursor().min.y - before;
-                            let before = ui.cursor().min.y;
-                            form_grid(ui, |grid| {
-                                grid.item(
-                                    "启用防火墙",
-                                    Some("关闭后撤销动态会话，已有规则保留。"),
-                                    |ui| {
-                                        ui.checkbox(&mut a, "已开启");
-                                    },
-                                );
-                            });
-                            hinted = ui.cursor().min.y - before;
-                        });
-                    });
-                });
-        });
-        output.textures_delta.clear();
-        assert!(
-            plain >= 20.0 && plain <= 44.0,
-            "无提示设置项高度应约 24–40，实际 {plain}"
-        );
-        assert!(
-            hinted >= 30.0 && hinted <= 70.0,
-            "带提示设置项高度应随提示增长但不异常，实际 {hinted}"
-        );
-    }
 }

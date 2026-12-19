@@ -29,4 +29,4 @@
 ## 相关功能代码
 
 - 功能文档：[../IP归属查询.md](../IP归属查询.md)
-- 核心文件：`crates/ui/src/ip_ownership.rs:is_queryable`、`crates/ui/src/ip_ownership.rs:build_request`、`crates/ui/src/ip_ownership.rs:IpOwnershipService`、`crates/ui/src/app.rs:UiSettings`、`crates/ui/src/app.rs:ownership_tooltip`
+- 核心文件：`crates/ui/src/ip_ownership.rs:is_queryable`、`crates/ui/src/ip_ownership.rs:build_request`、`crates/ui/src/ip_ownership.rs:IpOwnershipService`、`crates/ui/src/app.rs:UiSettings`、`crates/ui/src/app/format.rs:ownership_tooltip`

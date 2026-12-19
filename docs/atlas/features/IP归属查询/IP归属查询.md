@@ -13,7 +13,7 @@
 ## 2. 入口与调用链
 
 - 纯逻辑与后台服务：`crates/ui/src/ip_ownership.rs:is_queryable` 过滤非公网地址（含 IPv4-mapped IPv6 折叠）；`build_request` 生成 `begin/verbose/IP.../end`；`parse_response` 按 7 列解析并处理 NA/表头/注释；`IpOwnershipService` 维护 2000 条容量、24 小时 TTL/失败 120 秒重试缓存与后台 worker，每次最多 50 个 IP、连接 3 秒/读取 10 秒超时；不缓存或发送进程名/路径/PID/端口等其他信息。
-- 设置：`UiSettings` 新增 `ip_ownership_enabled`/`ip_ownership_notice_shown`（serde 默认 false，兼容旧设置文件）；`crates/ui/src/app.rs:settings_page` 复选框首次开启先显示隐私提示，确认后才保存开启；关闭时 `ownership_tooltip` 直接返回 None，不调用查询。
+- 设置：`UiSettings` 新增 `ip_ownership_enabled`/`ip_ownership_notice_shown`（serde 默认 false，兼容旧设置文件）；`crates/ui/src/app/pages/settings.rs:settings_page` 复选框首次开启先显示隐私提示，确认后才保存开启；关闭时 `ownership_tooltip` 直接返回 None，不调用查询。
 - 提示展示：`ownership_tooltip` 生成以 `IP 归属（来源：whois.cymru.com）` 开头的多行文本；连接页远端列、IDS 告警远端列、网络检测告警远端列在开启时挂 hover 提示；后台结果写入缓存后随 egui 200ms 重绘自动更新。
 
 ## 3. 涉及文件
@@ -22,7 +22,9 @@
 |---|---|---|---|
 | `crates/ui/src/ip_ownership.rs` | 查询逻辑/缓存/后台线程 | `is_queryable`、`build_request`、`parse_response`、`IpOwnershipService`、`OwnershipInfo` | 唯一主动外连 UI 模块；固定主机/端口 |
 | `crates/ui/src/main.rs` | 模块声明 | `mod ip_ownership` | — |
-| `crates/ui/src/app.rs` | 设置/提示挂接 | `UiSettings`、`settings_page`、`ownership_tooltip`、连接/IDS/网络检测表 | 默认关闭；确认后保存 |
+| `crates/ui/src/app.rs` | 设置字段 | `UiSettings` | 默认关闭；确认后保存 |
+| `crates/ui/src/app/pages/settings.rs` | 设置页入口 | `settings_page` | 默认关闭；确认后保存 |
+| `crates/ui/src/app/format.rs` | 远端 IP 归属 tooltip | `ownership_tooltip` | 连接/IDS/网络检测表共用 |
 | `crates/ui/src/refresh.rs` | 刷新任务 | `RefreshTask::Profiles`、`RefreshTask::DnsMonitor` | 相关页面刷新节流 |
 | `crates/contracts/src/process.rs` | 画像 DTO（共用健康页联动） | `ProcessProfileDto` 等 | 不属于查询请求，但联网权限页可展示画像数据 |
 
