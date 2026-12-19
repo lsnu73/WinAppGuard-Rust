@@ -259,8 +259,54 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
             signature_cell_text(&signatures, r"C:\Tools\Other.exe", Lang::En),
             "Checking…"
         );
-        assert_eq!(signature_cell_text(&signatures, "", Lang::Zh), "无法检查");
-        assert_eq!(signature_cell_text(&signatures, "   ", Lang::En), "Error");
+        assert_eq!(
+            signature_cell_text(&signatures, "", Lang::Zh),
+            "进程受保护，无法检查"
+        );
+        assert_eq!(
+            signature_cell_text(&signatures, "   ", Lang::En),
+            "Protected process; cannot verify"
+        );
+    }
+
+    #[test]
+    fn service_process_paths_fill_unknown_connections() {
+        let addr: SocketAddr = "203.0.113.10:443".parse().unwrap();
+        let connection = |pid: u32| TcpConnection {
+            ipv6: false,
+            local: addr,
+            remote: addr,
+            state: TcpState::Established,
+            pid,
+            process: corelib::ProcessIdentity {
+                pid,
+                path: String::new(),
+                process_name: String::new(),
+            },
+        };
+        let mut connections = vec![connection(5408), connection(5332)];
+        assert_eq!(missing_process_pids(&connections), vec![5408, 5332]);
+
+        let payload = json!({
+            "paths": {
+                "5332": r"C:\Windows\System32\svchost.exe",
+                "bad": r"C:\Bad.exe"
+            }
+        });
+        let paths = parse_process_paths_payload(&payload);
+        assert_eq!(
+            paths.get(&5332).map(String::as_str),
+            Some(r"C:\Windows\System32\svchost.exe")
+        );
+        assert_eq!(paths.len(), 1);
+        assert_eq!(apply_unknown_process_paths(&mut connections, &paths), 1);
+        assert!(connections[0].process.path.is_empty());
+        assert_eq!(
+            connections[1].process.path,
+            r"C:\Windows\System32\svchost.exe"
+        );
+        assert_eq!(connections[1].process.process_name, "svchost.exe");
+        assert!(missing_process_pids(&connections) == vec![5408]);
     }
 
     #[test]
@@ -450,6 +496,19 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
         assert_eq!(audit_kind_label("blocked", Lang::En), "Blocked");
         assert_eq!(audit_kind_label("", Lang::En), "-");
         assert_eq!(audit_kind_label("weird", Lang::Zh), "其它");
+        assert_eq!(
+            audit_process_placeholder("blocked", Lang::Zh),
+            Some("系统/内核流量")
+        );
+        assert_eq!(
+            audit_process_placeholder("blocked", Lang::En),
+            Some("System/kernel traffic")
+        );
+        assert_eq!(
+            audit_process_placeholder("connect", Lang::Zh),
+            Some("（系统/受保护进程）")
+        );
+        assert_eq!(audit_process_placeholder("weird", Lang::Zh), None);
         assert_eq!(audit_filter_label("", Lang::En), "All");
         assert_eq!(audit_filter_label("blocked", Lang::Zh), "拦截");
     }

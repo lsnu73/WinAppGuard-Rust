@@ -11,7 +11,7 @@
 | `crates/contracts/src/lib.rs` | [控制面协议](features/控制面协议/控制面协议.md) | — | 协议版本、管道名、服务名常量与 DTO 导出 |
 | `crates/contracts/src/protocol.rs` | [控制面协议](features/控制面协议/控制面协议.md) | 服务运行时 | 帧编解码、请求/响应/状态 DTO 与模块状态枚举 |
 | `crates/contracts/src/commands.rs` | [控制面协议](features/控制面协议/控制面协议.md) | 联网权限、新程序联网提醒、反扫描、局域网安全、测试数据清理 | 声明命令与 guard/安全检测/清理命令常量 |
-| `crates/contracts/src/policy.rs` | [控制面协议](features/控制面协议/控制面协议.md) | 服务运行时 | 权限等级、客户端身份与命令策略表 |
+| `crates/contracts/src/policy.rs` | [控制面协议](features/控制面协议/控制面协议.md) | 服务运行时 | 权限等级、客户端身份与命令策略表；`Write`/`Alert` 允许提权或受保护模式所有者 |
 | `crates/contracts/src/error.rs` | [控制面协议](features/控制面协议/控制面协议.md) | — | 稳定错误码字符串 |
 | `crates/contracts/src/client.rs` | [控制面协议](features/控制面协议/控制面协议.md) | 界面外壳与连接扫描 | 命名管道同步客户端 |
 | `crates/corelib/src/paths.rs` | [状态与日志存储](features/状态与日志存储/状态与日志存储.md) | 服务运行时、界面外壳与连接扫描 | 数据目录与环境变量解析 |
@@ -36,7 +36,7 @@
 | `crates/svc/src/main.rs` | [服务运行时](features/服务运行时/服务运行时.md) | — | 服务 CLI 入口与参数分发 |
 | `crates/svc/src/builtin.rs` | [服务运行时](features/服务运行时/服务运行时.md) | WFP过滤封装、新程序联网提醒、反扫描、局域网安全 | storage/wfp/rules/audit/dns/config/traffic/新程序/反扫描/局域网/control-plane 模块适配 |
 | `crates/svc/src/module.rs` | [服务运行时](features/服务运行时/服务运行时.md) | — | 模块宿主、失败隔离与有限重启 |
-| `crates/svc/src/router.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 控制面协议、联网权限、新程序联网提醒、反扫描、局域网安全、测试数据清理 | 命令路由器、注册对账与权限分发；各类命令注册在 `crates/svc/src/router/handlers_rules.rs`、`handlers_lan.rs`、`handlers_detect.rs` |
+| `crates/svc/src/router.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 控制面协议、联网权限、新程序联网提醒、反扫描、局域网安全、测试数据清理 | 命令路由器、注册对账、权限分发与 `WAG-OP-001`/`WAG-OP-002` 用户操作日志；各类命令注册在 `crates/svc/src/router/handlers_rules.rs`、`handlers_lan.rs`、`handlers_detect.rs` |
 | `crates/svc/src/router/handlers_rules.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 规则管理与严格模式、审计与DNS记录、新程序联网提醒、反扫描、独立DNS监控 | `register_rule_handlers`、`register_record_handlers`、`register_guard_handlers`、`register_antiscan_handlers`、`register_dns_monitor_handlers` |
 | `crates/svc/src/router/handlers_lan.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 局域网安全、事件链、联网权限、首次联网拦截询问 | `register_lan_handlers`、`register_process_handlers`、`register_first_request_handlers` |
 | `crates/svc/src/router/handlers_detect.rs` | [服务运行时](features/服务运行时/服务运行时.md) | IDS、网络检测、事件链、测试数据清理 | `register_ids_handlers`、`register_network_handlers`、`register_incident_handlers`、`register_cleanup_handlers` |
@@ -104,7 +104,7 @@
 | `crates/corelib/src/dns_etw.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | — | DNS Client ETW 实时会话与多订阅者 |
 | `crates/svc/src/records.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | 服务运行时 | 记录服务模块根与公共工具；设置/域名索引、审计与 DNS 服务拆到 `records/{settings,audit,dns}.rs` |
 | `crates/svc/src/records/settings.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | — | `SettingsStore` 审计/DNS 设置与 `DomainIndex` 域名候选索引 |
-| `crates/svc/src/records/audit.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | — | `AuditService` 连接轮询、WFP 拦截事件与域名推测 |
+| `crates/svc/src/records/audit.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | — | `AuditService` 连接轮询、WFP 拦截事件（过滤空路径 ICMPv6 端口 0 噪声）与域名推测 |
 | `crates/svc/src/records/dns.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | — | `DnsService` ETW 订阅、采集开关门控与看门狗 |
 | `crates/svc/src/config_integrity.rs` | [本机配置完整性](features/本机配置完整性/本机配置完整性.md) | 服务运行时 | 配置完整性状态/事件服务 |
 | `crates/wfp/src/block_events.rs` | [WFP过滤封装](features/WFP过滤封装/WFP过滤封装.md) | 审计与DNS记录 | WFP CLASSIFY_DROP 事件订阅 |

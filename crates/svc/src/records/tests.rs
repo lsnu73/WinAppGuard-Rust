@@ -242,6 +242,38 @@ use super::*;
     }
 
     #[test]
+    fn empty_path_block_events_skip_icmpv6_noise_but_keep_system_udp() {
+        let (audit, settings, db, base) = setup_audit("block-noise");
+        let now = corelib::clock::now_unix_ms();
+
+        let mut noise = block_event(900);
+        noise.process_path = String::new();
+        noise.remote_address = "2408:844d:908:c646::f4".to_string();
+        noise.remote_port = 0;
+        noise.protocol = 58;
+        audit.record_block_event(&noise, now);
+
+        let mut system_udp = block_event(901);
+        system_udp.process_path = String::new();
+        system_udp.remote_address = "2408:844d:908:c646::f4".to_string();
+        system_udp.remote_port = 13568;
+        system_udp.protocol = 17;
+        audit.record_block_event(&system_udp, now + 1);
+
+        let result = audit.query(&AuditQueryRequest {
+            kind: Some("blocked".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(result.total, 1);
+        let event = &result.events[0];
+        assert_eq!(event.process_path, "");
+        assert_eq!(event.protocol, 17);
+        assert_eq!(event.remote_port, 13568);
+
+        cleanup_audit(audit, settings, db, base);
+    }
+
+    #[test]
     fn legacy_audit_jsonl_migrates_on_construction_even_when_disabled_and_is_idempotent() {
         let (paths, base) = temp_paths("legacy-migrate");
         let log = FileLog::new("test", paths.service_logs_dir(), 1);

@@ -135,6 +135,9 @@ impl AuditInner {
         if !self.settings.current().enabled {
             return;
         }
+        if is_noise_block_event(event) {
+            return;
+        }
         let dto = AuditEventDto {
             time_unix_ms: now_ms,
             kind: "blocked".to_string(),
@@ -249,6 +252,10 @@ impl AuditInner {
         }
         self.apply_retention();
     }
+}
+
+fn is_noise_block_event(event: &wfp::BlockEvent) -> bool {
+    event.process_path.trim().is_empty() && event.remote_port == 0 && event.protocol == 58
 }
 
 fn is_eligible_connection(connection: &ConnectionSample) -> bool {

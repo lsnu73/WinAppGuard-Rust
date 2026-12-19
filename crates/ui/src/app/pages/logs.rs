@@ -232,7 +232,19 @@ impl WagApp {
                                     design::label_with_tooltip(ui, name, &event.process_path);
                                 }
                                 None => {
-                                    ui.label("-");
+                                    if let Some(label) =
+                                        audit_process_placeholder(&event.kind, lang)
+                                    {
+                                        let response = ui.label(design::muted(label));
+                                        if event.kind.eq_ignore_ascii_case("blocked") {
+                                            response.on_hover_text(lang.pick(
+                                                "该拦截事件没有进程映像路径，常见于系统或内核流量（如 ICMPv6、邻居发现等）。",
+                                                "This blocked event has no process image path, typically system or kernel traffic such as ICMPv6 or neighbor discovery.",
+                                            ));
+                                        }
+                                    } else {
+                                        ui.label("-");
+                                    }
                                 }
                             },
                             3 => {

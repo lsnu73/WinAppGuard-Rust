@@ -54,6 +54,83 @@ pub(crate) fn dns_query_params(search: &str, offset: u32) -> Value {
     Value::Object(params)
 }
 
+pub(crate) fn missing_process_pids(connections: &[TcpConnection]) -> Vec<u32> {
+    let mut seen = HashSet::new();
+    connections
+        .iter()
+        .filter(|connection| {
+            connection.pid != 0
+                && connection.process.path.trim().is_empty()
+                && seen.insert(connection.pid)
+        })
+        .map(|connection| connection.pid)
+        .collect()
+}
+
+pub(crate) fn parse_process_paths_payload(data: &Value) -> HashMap<u32, String> {
+    let mut paths = HashMap::new();
+    let Some(map) = data.get("paths").and_then(Value::as_object) else {
+        return paths;
+    };
+    for (pid_text, value) in map {
+        let Ok(pid) = pid_text.parse::<u32>() else {
+            continue;
+        };
+        let Some(path) = value
+            .as_str()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+        else {
+            continue;
+        };
+        paths.insert(pid, path.to_string());
+    }
+    paths
+}
+
+pub(crate) fn apply_unknown_process_paths(
+    connections: &mut [TcpConnection],
+    paths: &HashMap<u32, String>,
+) -> usize {
+    let mut filled = 0usize;
+    for connection in connections.iter_mut() {
+        if !connection.process.path.trim().is_empty() {
+            continue;
+        }
+        let Some(path) = paths
+            .get(&connection.pid)
+            .map(|path| path.trim())
+            .filter(|path| !path.is_empty())
+        else {
+            continue;
+        };
+        connection.process.path = path.to_string();
+        connection.process.process_name = Path::new(path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        filled += 1;
+    }
+    filled
+}
+
+fn fetch_service_process_paths(pids: &[u32]) -> Result<HashMap<u32, String>, String> {
+    if pids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let request = ServiceRequest::new(QUERY_PROCESS_PATHS, json!({ "pids": pids }));
+    let response = PipeClient::new()
+        .request(&request, Duration::from_millis(800))
+        .map_err(|err| err.to_string())?;
+    if !response.ok {
+        return Err(response
+            .message
+            .or(response.error_code)
+            .unwrap_or_else(|| "进程路径查询失败".to_string()));
+    }
+    Ok(parse_process_paths_payload(&response.data))
+}
+
 impl WagApp {
     pub(crate) fn spawn_status_request(&mut self) {
         let tx = self.status_tx.clone();
@@ -100,7 +177,16 @@ impl WagApp {
             .spawn(move || {
                 let started = Instant::now();
                 let result = corelib::scan_tcp_connections_with_cache(&mut cache)
-                    .map_err(|err| err.to_string());
+                    .map_err(|err| err.to_string())
+                    .map(|mut connections| {
+                        let missing = missing_process_pids(&connections);
+                        if !missing.is_empty() {
+                            if let Ok(paths) = fetch_service_process_paths(&missing) {
+                                apply_unknown_process_paths(&mut connections, &paths);
+                            }
+                        }
+                        connections
+                    });
                 if let Ok(connections) = &result {
                     for conn in connections {
                         let path = conn.process.path.as_str();

@@ -113,6 +113,16 @@ pub(crate) fn audit_kind_label(kind: &str, lang: Lang) -> &'static str {
     }
 }
 
+pub(crate) fn audit_process_placeholder(kind: &str, lang: Lang) -> Option<&'static str> {
+    if kind.eq_ignore_ascii_case("blocked") {
+        Some(lang.pick("系统/内核流量", "System/kernel traffic"))
+    } else if kind.eq_ignore_ascii_case("connect") {
+        Some(lang.text(Text::ProtectedProcess))
+    } else {
+        None
+    }
+}
+
 pub(crate) fn audit_filter_label(kind: &str, lang: Lang) -> &'static str {
     match kind {
         "connect" => lang.pick("连接", "Connect"),

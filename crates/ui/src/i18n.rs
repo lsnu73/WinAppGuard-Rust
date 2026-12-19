@@ -47,7 +47,7 @@ pub enum Text {
     SettingsFile,
     About,
     AboutBody,
-    UnknownProcess,
+    ProtectedProcess,
     Protocol,
 }
 
@@ -171,8 +171,8 @@ impl Lang {
             (Self::En, Text::AboutBody) => {
                 "P1 core firewall loop: connection scan with filters and summary, rule management, groups, expiry, import/export, strict mode and timed lockdown; P2 audit and DNS logging plus local config integrity; P3 traffic stats: per-program upload/download totals, live rates and a 5-minute chart (Npcap TCP/UDP header parsing without payload; totals persist across service restarts); P4 network permissions: per-application blocked and approval status with right-click whitelist management; P5 anti-scan: port scan detection, events and temporary blocks; P6 LAN security: ARP/DHCP device discovery plus IPv6, DNS and name resolution security events; P7 IDS and network detection: anomaly alerts, IOC matching, Suricata rule detection and temporary blocks; P8 incidents: script delivery, LOLBin C2 and block evasion correlation with verdicts; P9 protected mode: owner-key request signing and elevated command path."
             }
-            (Self::Zh, Text::UnknownProcess) => "(未知进程)",
-            (Self::En, Text::UnknownProcess) => "(unknown process)",
+            (Self::Zh, Text::ProtectedProcess) => "（系统/受保护进程）",
+            (Self::En, Text::ProtectedProcess) => "(system/protected process)",
             (Self::Zh, Text::Protocol) => "协议版本",
             (Self::En, Text::Protocol) => "Protocol",
         }
@@ -245,7 +245,7 @@ mod tests {
             SettingsFile,
             About,
             AboutBody,
-            UnknownProcess,
+            ProtectedProcess,
             Protocol,
         ];
         for lang in Lang::ALL {

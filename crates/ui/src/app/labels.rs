@@ -614,7 +614,7 @@ pub(crate) fn signature_cell_text(
     lang: Lang,
 ) -> &'static str {
     if path.trim().is_empty() {
-        return signature_label(SignatureStatus::Error(-1), lang);
+        return lang.pick("进程受保护，无法检查", "Protected process; cannot verify");
     }
     match signatures.get(path) {
         Some(status) => signature_label(*status, lang),

@@ -395,7 +395,7 @@ impl WagApp {
                                         ConnectionColumn::Process => row.col(|ui| {
                                             let process_name =
                                                 if conn.process.process_name.is_empty() {
-                                                    lang.text(Text::UnknownProcess)
+                                                    lang.text(Text::ProtectedProcess)
                                                 } else {
                                                     conn.process.process_name.as_str()
                                                 };
@@ -407,6 +407,11 @@ impl WagApp {
                                                 company_tooltip(&conn.process.path, &companies)
                                             {
                                                 response.on_hover_text(company);
+                                            } else if conn.process.path.trim().is_empty() {
+                                                response.on_hover_text(lang.pick(
+                                                    "系统或受保护进程，无法读取映像路径",
+                                                    "System or protected process; image path unavailable",
+                                                ));
                                             }
                                         }),
                                         ConnectionColumn::Pid => row.col(|ui| {
