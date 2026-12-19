@@ -216,6 +216,15 @@ pub struct NetworkBlockDto {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct NetworkCaptureDeviceDto {
+    pub device: String,
+    pub name: String,
+    #[serde(default)]
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct NetworkDetectionView {
     #[serde(default)]
     pub status: NetworkDetectionStatusDto,
@@ -225,6 +234,8 @@ pub struct NetworkDetectionView {
     pub alerts: Vec<NetworkAlertDto>,
     #[serde(default)]
     pub blocks: Vec<NetworkBlockDto>,
+    #[serde(default)]
+    pub devices: Vec<NetworkCaptureDeviceDto>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
