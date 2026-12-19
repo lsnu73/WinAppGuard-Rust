@@ -43,12 +43,13 @@ pub struct DnsCacheRecord {
 }
 
 /// 读取当前 DNS 客户端缓存中的 A/AAAA 记录。
-/// `allow_resolver_query` 为 false 时强制 `DNS_QUERY_NO_WIRE_QUERY`，绝不发包。
-pub fn read_dns_cache_snapshot(allow_resolver_query: bool) -> Vec<DnsCacheRecord> {
+/// 始终使用 `DNS_QUERY_NO_WIRE_QUERY` 仅查缓存，不向 DNS 服务器发包也不等待网络超时。
+pub fn read_dns_cache_snapshot() -> Vec<DnsCacheRecord> {
     let mut table: *const DnsCacheEntry = std::ptr::null();
     // SAFETY: 输出指针有效；返回表由 DnsFree(DnsFreeFlat) 释放。
-    let rc = unsafe { DnsGetCacheDataTable(&mut table) };
-    if rc != 0 || table.is_null() {
+    // DnsGetCacheDataTable 返回 BOOL：非零表示成功，而不是错误码 0 表示成功。
+    let ok = unsafe { DnsGetCacheDataTable(&mut table) };
+    if ok == 0 || table.is_null() {
         return Vec::new();
     }
 
@@ -74,28 +75,15 @@ pub fn read_dns_cache_snapshot(allow_resolver_query: bool) -> Vec<DnsCacheRecord
 
     let mut out = Vec::new();
     for name in names {
-        collect_records(&name, DNS_TYPE_A, allow_resolver_query, &mut out);
-        collect_records(&name, DNS_TYPE_AAAA, allow_resolver_query, &mut out);
+        collect_records(&name, DNS_TYPE_A, &mut out);
+        collect_records(&name, DNS_TYPE_AAAA, &mut out);
     }
     out
 }
 
-fn dns_query_options(allow_resolver_query: bool) -> DNS_QUERY_OPTIONS {
-    if allow_resolver_query {
-        0
-    } else {
-        DNS_QUERY_NO_WIRE_QUERY
-    }
-}
-
-fn collect_records(
-    name: &str,
-    record_type: u16,
-    allow_resolver_query: bool,
-    out: &mut Vec<DnsCacheRecord>,
-) {
+fn collect_records(name: &str, record_type: u16, out: &mut Vec<DnsCacheRecord>) {
     let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-    let options = dns_query_options(allow_resolver_query);
+    let options: DNS_QUERY_OPTIONS = DNS_QUERY_NO_WIRE_QUERY;
     let mut records: *mut DnsRecordHeader = std::ptr::null_mut();
     // SAFETY: wide 以 NUL 结尾；输出结果由 DnsFree(DnsFreeFlat) 释放。
     let rc = unsafe {
@@ -158,13 +146,7 @@ mod tests {
     #[test]
     fn snapshot_without_wire_query_does_not_panic() {
         // 结果取决于本机缓存；这里只验证调用路径安全且绝不发包。
-        let _ = read_dns_cache_snapshot(false);
-    }
-
-    #[test]
-    fn query_options_disable_wire_query_when_disallowed() {
-        assert_eq!(dns_query_options(false), DNS_QUERY_NO_WIRE_QUERY);
-        assert_eq!(dns_query_options(true), 0);
+        let _ = read_dns_cache_snapshot();
     }
 
     #[test]

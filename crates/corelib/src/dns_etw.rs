@@ -452,14 +452,70 @@ fn read_status(record: &EVENT_RECORD) -> String {
 }
 
 pub fn format_dns_status(status: u32) -> String {
-    match status {
-        0 => "OK".to_string(),
-        9002 => "SERVFAIL".to_string(),
-        9003 => "NXDOMAIN".to_string(),
-        9501 => "NO_RECORDS".to_string(),
-        1460 => "TIMEOUT".to_string(),
-        other => format!("0x{other:08X}"),
-    }
+    let code = if status & 0x8000_0000 != 0 {
+        status & 0xFFFF
+    } else {
+        status
+    };
+    let name = match code {
+        0 => "OK",
+        13 => "INVALID_DATA",
+        14 => "OUT_OF_MEMORY",
+        87 => "INVALID_PARAMETER",
+        122 => "INSUFFICIENT_BUFFER",
+        123 => "INVALID_NAME",
+        1223 => "CANCELLED",
+        1225 => "CONNECTION_REFUSED",
+        1231 => "NETWORK_UNREACHABLE",
+        1232 => "HOST_UNREACHABLE",
+        1233 => "PROTOCOL_UNREACHABLE",
+        1234 => "PORT_UNREACHABLE",
+        1235 => "REQUEST_ABORTED",
+        1236 => "CONNECTION_ABORTED",
+        1460 => "TIMEOUT",
+        9001 => "FORMERR",
+        9002 => "SERVFAIL",
+        9003 => "NXDOMAIN",
+        9004 => "NOTIMP",
+        9005 => "REFUSED",
+        9006 => "YXDOMAIN",
+        9007 => "YXRRSET",
+        9008 => "NXRRSET",
+        9009 => "NOTAUTH",
+        9010 => "NOTZONE",
+        9016 => "BADSIG",
+        9017 => "BADKEY",
+        9018 => "BADTIME",
+        9501 => "NO_RECORDS",
+        9502 => "BAD_PACKET",
+        9503 => "NO_PACKET",
+        9504 => "RCODE_ERROR",
+        9505 => "UNSECURE_PACKET",
+        9506 => "REQUEST_PENDING",
+        9551 => "INVALID_TYPE",
+        9552 => "INVALID_IP_ADDRESS",
+        9553 => "INVALID_PROPERTY",
+        9554 => "TRY_AGAIN_LATER",
+        9555 => "NOT_UNIQUE",
+        9556 => "NON_RFC_NAME",
+        9560 => "INVALID_NAME_CHAR",
+        9561 => "NUMERIC_NAME",
+        9701 => "RECORD_NOT_EXIST",
+        9702 => "RECORD_FORMAT",
+        9703 => "NODE_CREATION_FAILED",
+        9704 => "UNKNOWN_RECORD_TYPE",
+        9705 => "RECORD_TIMED_OUT",
+        9706 => "NAME_NOT_IN_ZONE",
+        9707 => "CNAME_LOOP",
+        9851 => "NO_TCPIP",
+        9852 => "NO_DNS_SERVERS",
+        11001 => "HOST_NOT_FOUND",
+        11002 => "TRY_AGAIN",
+        11003 => "NO_RECOVERY",
+        11004 => "NO_DATA",
+        _ => return format!("0x{status:08X}"),
+    };
+    name.to_string()
 }
 
 #[cfg(test)]
@@ -474,6 +530,11 @@ mod tests {
         assert_eq!(format_dns_status(9501), "NO_RECORDS");
         assert_eq!(format_dns_status(1460), "TIMEOUT");
         assert_eq!(format_dns_status(0x1234), "0x00001234");
+        assert_eq!(format_dns_status(0x0000_0057), "INVALID_PARAMETER");
+        assert_eq!(format_dns_status(0x0000_25E5), "RECORD_NOT_EXIST");
+        assert_eq!(format_dns_status(0x8007_232B), "NXDOMAIN");
+        assert_eq!(format_dns_status(9852), "NO_DNS_SERVERS");
+        assert_eq!(format_dns_status(11001), "HOST_NOT_FOUND");
     }
 
     #[test]

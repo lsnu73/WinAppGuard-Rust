@@ -15,7 +15,7 @@
 ## 已采用的修复
 
 - `crates/history/src/lib.rs:HistoryDb::open` 通过 `legacy_table_names` 检测旧列，并在同一事务内重命名旧表、建新表、复制转换后删除旧表，写 meta 标记 `legacy_csharp_db_migrated`；旧库只读时复制到内存库并 `init_schema` 完成迁移。
-- 状态文件由各服务在 `state_file.load()` 前先识别并转换旧格式：`crates/svc/src/lan.rs:load_legacy_csharp_state`、`crates/svc/src/antiscan.rs:load_legacy_csharp_state`；`crates/contracts/src/records.rs:AuditSettingsDto` 增加 PascalCase 别名，`crates/configguard/src/lib.rs:ConfigState` 支持 `baselineUtc` 等 ISO 时间别名。
+- 状态文件由各服务在 `state_file.load()` 前先识别并转换旧格式：`crates/svc/src/antiscan/legacy.rs:load_legacy_csharp_state`、`crates/svc/src/antiscan/legacy.rs:load_legacy_csharp_state`；`crates/contracts/src/records.rs:AuditSettingsDto` 增加 PascalCase 别名，`crates/configguard/src/lib.rs:ConfigState` 支持 `baselineUtc` 等 ISO 时间别名。
 - `crates/corelib/src/state_file.rs:JsonStateFile::load` 先剥离 UTF-8 BOM；`{schema, savedAtUtc, data}` 外壳存在但 `data` 类型不匹配时不退化按裸 T 解析；服务用 `last_persisted` 快照跳过无变化的保存，避免对只读旧文件反复写入。
 
 ## 复发防护
@@ -30,4 +30,4 @@
 ## 相关功能代码
 
 - 功能文档：[../审计与DNS记录.md](../审计与DNS记录.md)
-- 触发位置：`crates/history/src/lib.rs:HistoryDb::open`、`crates/history/src/lib.rs:legacy_table_names`、`crates/history/src/lib.rs:migrate_legacy_csharp_schema`、`crates/corelib/src/state_file.rs:JsonStateFile::load`
+- 触发位置：`crates/history/src/lib.rs:HistoryDb::open`、`crates/history/src/history/schema.rs:legacy_table_names`、`crates/history/src/history/schema.rs:migrate_legacy_csharp_schema`、`crates/corelib/src/state_file.rs:JsonStateFile::load`

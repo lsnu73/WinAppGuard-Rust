@@ -26,6 +26,10 @@ pub struct AuditEventDto {
     pub domain_is_guess: bool,
 }
 
+fn default_dns_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditSettingsDto {
@@ -37,6 +41,8 @@ pub struct AuditSettingsDto {
     pub retention_days: i64,
     #[serde(alias = "DnsRetentionDays")]
     pub dns_retention_days: i64,
+    #[serde(default = "default_dns_enabled", alias = "DnsEnabled")]
+    pub dns_enabled: bool,
 }
 
 impl Default for AuditSettingsDto {
@@ -46,6 +52,7 @@ impl Default for AuditSettingsDto {
             domain_lookup: true,
             retention_days: 7,
             dns_retention_days: 7,
+            dns_enabled: true,
         }
     }
 }
@@ -68,6 +75,10 @@ pub struct AuditQueryRequest {
 pub struct AuditQueryResult {
     pub events: Vec<AuditEventDto>,
     pub total: usize,
+    #[serde(default)]
+    pub connect_count: usize,
+    #[serde(default)]
+    pub blocked_count: usize,
     pub page: u32,
     pub size: u32,
     pub settings: AuditSettingsDto,
@@ -87,6 +98,8 @@ pub struct AuditConfigureRequest {
     pub audit_retention_days: Option<i64>,
     #[serde(default)]
     pub dns_retention_days: Option<i64>,
+    #[serde(default)]
+    pub dns_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -122,6 +135,8 @@ pub struct DnsQueryResult {
     pub records: Vec<DnsRecordDto>,
     pub total: usize,
     pub collecting: bool,
+    #[serde(default = "default_dns_enabled")]
+    pub enabled: bool,
     pub retention_days: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,

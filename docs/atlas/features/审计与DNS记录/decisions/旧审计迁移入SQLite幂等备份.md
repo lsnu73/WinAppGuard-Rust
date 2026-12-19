@@ -27,4 +27,4 @@
 ## 相关功能代码
 
 - 功能文档：[../审计与DNS记录.md](../审计与DNS记录.md)、[../features/受保护模式与交付/受保护模式与交付.md](../../受保护模式与交付/受保护模式与交付.md)
-- 核心文件：`crates/history/src/lib.rs:HistoryDb::migrate_audit_jsonl`、`crates/svc/src/records.rs:AuditService::new_with_audit_dirs`、`crates/svc/src/migration.rs:run_legacy_migration`
+- 核心文件：`crates/history/src/history/audit.rs:HistoryDb::migrate_audit_jsonl`、`crates/svc/src/records/audit.rs:AuditService::new_with_audit_dirs`、`crates/svc/src/migration.rs:run_legacy_migration`
