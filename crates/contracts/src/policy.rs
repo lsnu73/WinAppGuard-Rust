@@ -9,7 +9,7 @@ use std::fmt;
 pub enum AccessLevel {
     /// 任意交互用户可读。
     Read,
-    /// 需要提权客户端。
+    /// 需要提权客户端，或受保护模式所有者签名。
     Write,
     /// 告警元数据命令：提权客户端或受保护模式所有者可调用。
     Alert,
@@ -89,7 +89,7 @@ impl ClientPermissions {
     pub const fn allows(&self, level: AccessLevel) -> bool {
         match level {
             AccessLevel::Read => self.interactive,
-            AccessLevel::Write => self.elevated,
+            AccessLevel::Write => self.elevated || self.owner,
             AccessLevel::Alert => self.elevated || self.owner,
             AccessLevel::OwnerTemporaryWfp => self.owner,
         }
@@ -334,9 +334,9 @@ mod tests {
         assert!(!user.allows(AccessLevel::OwnerTemporaryWfp));
 
         let owner = ClientPermissions::owner_unelevated();
+        assert!(owner.allows(AccessLevel::Write));
         assert!(owner.allows(AccessLevel::Alert));
         assert!(owner.allows(AccessLevel::OwnerTemporaryWfp));
-        assert!(!owner.allows(AccessLevel::Write));
 
         let admin = ClientPermissions::elevated_admin();
         assert!(admin.allows(AccessLevel::Write));

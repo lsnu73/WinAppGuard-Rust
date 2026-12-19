@@ -1221,3 +1221,32 @@
         host.stop_all();
         let _ = std::fs::remove_dir_all(base);
     }
+
+    #[test]
+    fn owner_unelevated_write_actions_are_allowed_and_logged() {
+        let (host, router, shared, base) = setup();
+        let configure = ServiceRequest::new(CONFIGURE_DNS_MONITOR, json!({"enabled": false}));
+
+        let denied = router.dispatch(&configure);
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+
+        let allowed =
+            router.dispatch_with_permissions(&configure, ClientPermissions::owner_unelevated());
+        assert!(allowed.ok, "{allowed:?}");
+
+        host.stop_all();
+        let content: String = std::fs::read_dir(shared.paths.service_logs_dir())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+            .collect();
+        assert!(content.contains("WAG-OP-002"), "{content}");
+        assert!(content.contains("用户操作被拒绝"), "{content}");
+        assert!(content.contains("WAG-OP-001"), "{content}");
+        assert!(content.contains("修改 DNS 监控设置"), "{content}");
+        assert!(content.contains("\"enabled\":false"), "{content}");
+        let _ = std::fs::remove_dir_all(base);
+    }

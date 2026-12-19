@@ -135,6 +135,96 @@ fn map_text_error(err: String) -> HandlerError {
     HandlerError::new(code, err)
 }
 
+fn operation_label(command: &str) -> &'static str {
+    match command {
+        RULES_ADD_PROGRAM => "添加程序或目标规则",
+        RULES_ADD_IP => "添加 IP 阻止规则",
+        RULES_ADD_FOLDER => "添加文件夹规则",
+        RULES_DELETE => "删除规则",
+        RULES_DELETE_FOR_PROGRAM => "按程序删除规则",
+        RULES_DELETE_FOR_GROUP => "按分组删除规则",
+        RULES_CLEAR_BLOCKLIST => "清空阻止规则",
+        RULES_CLEAR_WHITELIST => "清空允许规则",
+        RULES_CLEAR_ALL => "清空全部规则",
+        RULES_SET_GROUP => "修改规则分组",
+        RULES_IMPORT => "导入规则",
+        RULES_PURGE_EXPIRED => "清理过期规则",
+        STRICT_ENABLE => "启用严格模式",
+        STRICT_DISABLE => "关闭严格模式",
+        STRICT_REFRESH => "刷新严格模式白名单",
+        STRICT_LOCKDOWN => "开启临时锁网",
+        AUDIT_CONFIGURE => "修改审计/DNS 设置",
+        AUDIT_CLEAR => "清空审计记录",
+        CLEAR_DNS => "清空 DNS 记录",
+        CLEAR_CONFIG_INTEGRITY => "清空配置完整性事件",
+        REBASELINE_CONFIG_INTEGRITY => "重新生成配置初始快照",
+        CLEAR_TRAFFIC => "清空流量统计",
+        CONFIGURE_TRAFFIC => "修改流量统计设置",
+        GUARD_NEW_PROGRAM_BLOCK => "临时阻止新程序",
+        GUARD_NEW_PROGRAM_RELEASE => "释放新程序阻止",
+        CONFIGURE_ANTISCAN => "修改反扫描设置",
+        RELEASE_ANTISCAN_BLOCK => "释放反扫描封禁",
+        CLEAR_ANTISCAN => "清空反扫描记录",
+        CONFIGURE_LAN => "修改局域网安全设置",
+        CLEAR_LAN => "清空局域网安全记录",
+        TRUST_LAN => "信任局域网设备",
+        UNTRUST_LAN => "取消信任局域网设备",
+        BLOCK_LAN_DHCP => "阻止局域网 DHCP 设备",
+        RESET_LAN_BASELINE => "重置局域网已知设备",
+        CLEAR_DNS_SECURITY => "清空 DNS 安全记录",
+        CLEAR_IPV6_SECURITY => "清空 IPv6 安全记录",
+        TRUST_IPV6 => "信任 IPv6 设备",
+        RESET_IPV6_BASELINE => "重置 IPv6 已学习记录",
+        BLOCK_IPV6 => "阻止 IPv6 设备",
+        CLEAR_NAME_RESOLUTION => "清空名称解析记录",
+        CONFIGURE_IDS => "修改 IDS 设置",
+        ACK_IDS_ALERT | ALERT_IDS_ACK => "确认 IDS 告警",
+        ALERT_IDS_ACK_ALL => "确认全部 IDS 告警",
+        SUPPRESS_IDS_ALERT | ALERT_IDS_SUPPRESS => "抑制 IDS 告警",
+        CLEAR_IDS | ALERT_IDS_CLEAR => "清空 IDS 告警",
+        BLOCK_IDS_ALERT => "封禁 IDS 告警目标",
+        CONFIGURE_NETWORK_DETECTION => "修改网络检测设置",
+        ACK_NETWORK_ALERT | ALERT_NETWORK_ACK => "确认网络检测告警",
+        ALERT_NETWORK_ACK_ALL => "确认全部网络检测告警",
+        CLEAR_NETWORK_ALERTS | ALERT_NETWORK_CLEAR => "清空网络检测告警",
+        BLOCK_NETWORK_ALERT => "封禁网络检测告警目标",
+        RELEASE_NETWORK_BLOCK => "解除网络检测封禁",
+        RELEASE_ALL_NETWORK_BLOCKS => "解除全部网络检测封禁",
+        CONFIGURE_DNS_MONITOR => "修改 DNS 监控设置",
+        CONFIGURE_INCIDENTS => "修改事件链设置",
+        INCIDENT_VERDICT => "提交事件链裁决",
+        CONFIGURE_FIRST_REQUEST_PROMPTS => "修改防火墙/局域网放行设置",
+        DECIDE_FIRST_REQUEST_PROMPT => "处理首次联网申请",
+        CLEANUP_TEST_DATA => "清理测试数据",
+        _ => "执行用户操作",
+    }
+}
+
+fn summarize_operation_params(params: &Value) -> String {
+    if params.is_null() {
+        return String::new();
+    }
+    if params.as_object().is_some_and(|map| map.is_empty()) {
+        return String::new();
+    }
+    let raw = params.to_string().replace(['\r', '\n'], " ");
+    let mut chars = raw.chars();
+    let mut preview: String = chars.by_ref().take(240).collect();
+    if chars.next().is_some() {
+        preview.push('…');
+    }
+    preview
+}
+
+fn describe_operation(command: &str, params: &Value) -> String {
+    let summary = summarize_operation_params(params);
+    if summary.is_empty() {
+        format!("{}（{command}）", operation_label(command))
+    } else {
+        format!("{}（{command}）参数={summary}", operation_label(command))
+    }
+}
+
 fn cleanup_service_files(root: &Path, notes: &mut Vec<String>) {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
@@ -416,7 +506,18 @@ impl CommandRouter {
             );
         };
 
+        let is_user_action = decl.policy != AccessLevel::Read;
         if !permissions.allows(decl.policy) {
+            if is_user_action {
+                self.shared.log.warn(
+                    "WAG-OP-002",
+                    format!(
+                        "用户操作被拒绝: {}: 权限不足（需要 {:?}）",
+                        describe_operation(&request.command, &request.params),
+                        decl.policy
+                    ),
+                );
+            }
             let code = if decl.policy == AccessLevel::Write && !permissions.elevated {
                 ErrorCode::NotElevated
             } else {
@@ -433,8 +534,31 @@ impl CommandRouter {
         }
 
         match (entry.handler)(request) {
-            Ok(data) => ServiceResponse::ok(request.id, data),
-            Err(err) => ServiceResponse::error(request.id, err.code, err.message),
+            Ok(data) => {
+                if is_user_action {
+                    self.shared.log.info(
+                        "WAG-OP-001",
+                        format!(
+                            "用户操作成功: {}",
+                            describe_operation(&request.command, &request.params)
+                        ),
+                    );
+                }
+                ServiceResponse::ok(request.id, data)
+            }
+            Err(err) => {
+                if is_user_action {
+                    self.shared.log.warn(
+                        "WAG-OP-002",
+                        format!(
+                            "用户操作失败: {}: {}",
+                            describe_operation(&request.command, &request.params),
+                            err.message
+                        ),
+                    );
+                }
+                ServiceResponse::error(request.id, err.code, err.message)
+            }
         }
     }
 }

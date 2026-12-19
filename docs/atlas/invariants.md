@@ -46,9 +46,9 @@
 
 - **INV-008** 规则、严格模式、审计、DNS、配置完整性、流量统计、新程序守卫、反扫描、局域网安全、IDS、网络检测、事件链、首次请求提示与受保护模式生命周期写命令只允许按策略授权的客户端调用，服务端必须依据管道客户端进程令牌、SID 与受保护签名判定，不得信任客户端自报。
   - 违反代价：普通权限进程可修改或清空防火墙规则、关闭严格模式、配置检测/封禁、创建临时阻止或篡改事件链裁决，导致防护被任意绕过。
-  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将全部 `write.*` 标记为 `AccessLevel::Write`（含 `write.ids.*`/`write.network-detection.*`/`write.incident.*`/`write.first-request-prompt.configure`），`alert.ids.*`/`alert.network.*`/`write.first-request-prompt.decide` 标记为 `AccessLevel::Alert`，两条 guard 命令标记为 `OwnerTemporaryWfp`；`crates/svc/src/control_plane.rs:authorize_and_dispatch` 通过 `GetNamedPipeClientProcessId`、`OpenProcessToken`、`TokenElevation` 与客户端 SID 生成权限（普通模式提权映射 owner；受保护模式仅匹配所有者 SID 才置 owner），`dispatch_with_permissions` 失败关闭；受保护模式所有非 challenge 请求须过 nonce+ECDSA 验签（`crates/svc/src/control_plane.rs:verify_request_auth`）。
+  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将全部 `write.*` 标记为 `AccessLevel::Write`（含 `write.ids.*`/`write.network-detection.*`/`write.incident.*`/`write.first-request-prompt.configure`），`alert.ids.*`/`alert.network.*`/`write.first-request-prompt.decide` 标记为 `AccessLevel::Alert`，两条 guard 命令标记为 `OwnerTemporaryWfp`；`crates/contracts/src/policy.rs:ClientPermissions::allows` 中 `Write` 与 `Alert` 允许 `elevated || owner`、`OwnerTemporaryWfp` 仅 `owner`；`crates/svc/src/control_plane.rs:authorize_and_dispatch` 通过 `GetNamedPipeClientProcessId`、`OpenProcessToken`、`TokenElevation` 与客户端 SID 生成权限（普通模式提权映射 owner；受保护模式仅匹配所有者 SID 且验签通过才置 owner），`dispatch_with_permissions` 失败关闭并对非 `Read` 命令写 `WAG-OP-001`/`WAG-OP-002` 操作日志；受保护模式所有非 challenge 请求须过 nonce+ECDSA 验签（`crates/svc/src/control_plane.rs:verify_request_auth`）。
   - 代码索引：见 [features/规则管理与严格模式/规则管理与严格模式.md](features/规则管理与严格模式/规则管理与严格模式.md)、[features/控制面协议/控制面协议.md](features/控制面协议/控制面协议.md)、[features/受保护模式与交付/受保护模式与交付.md](features/受保护模式与交付/受保护模式与交付.md)
-  - 修订缘由：P2/P3 扩展记录/流量，P4–P6 扩展检测安全，P7–P9 扩展 IDS/网络检测/事件链/首次请求与受保护模式授权。
+  - 修订缘由：P2/P3 扩展记录/流量，P4–P6 扩展检测安全，P7–P9 扩展 IDS/网络检测/事件链/首次请求与受保护模式授权；受保护模式所有者验签通过后可免提权执行 Write 类命令，所有非 Read 用户操作记录统一操作日志。
 
 - **INV-009** 严格模式与临时锁网必须只存在于动态 WFP 会话且不写入持久化状态；服务停止或会话关闭必须自动撤销。
   - 违反代价：落盘的严格模式会在服务重启后意外断网，用户无法通过预期路径恢复；进程崩溃残留持久阻止规则会让系统无法上网。
@@ -165,7 +165,7 @@
   - 代码索引：见 [features/受保护模式与交付/受保护模式与交付.md](features/受保护模式与交付/受保护模式与交付.md)
   - 修订缘由：空 —— 未修订
 
-- **INV-028** 独立 DNS 监控必须默认关闭且与流量统计分离：只有显式开启并确认后才启动独立 Npcap 会话；仅解析 UDP/53 DNS 响应与 53/853 绕过元数据，不保存原始报文或载荷，统计只驻留内存；不得并入流量统计字节口径；写命令需提权。
+- **INV-028** 独立 DNS 监控必须默认关闭且与流量统计分离：只有显式开启并确认后才启动独立 Npcap 会话；仅解析 UDP/53 DNS 响应与 53/853 绕过元数据，不保存原始报文或载荷，统计只驻留内存；不得并入流量统计字节口径；写命令需提权或受保护模式所有者签名。
   - 违反代价：默认开启会增加常驻抓包句柄/线程与隐私面；保存报文或混入流量口径会破坏隐私边界与统计一致性。
   - 强制点：`crates/contracts/src/dnsmon.rs:DnsMonitorSettingsDto` 默认 `enabled=false`；`crates/svc/src/dns_monitor.rs:DnsMonitorService::start` 未启用不启动线程；`crates/dnsmon/src/dns.rs` 仅元数据解析；`crates/contracts/src/commands.rs:CONFIGURE_DNS_MONITOR` 为 Write；`crates/svc/src/dns_monitor.rs` 仅持久化开关到 `%ProgramData%\WinAppGuard\dns-monitor\state.json`。
   - 代码索引：见 [features/独立DNS监控/独立DNS监控.md](features/独立DNS监控/独立DNS监控.md)

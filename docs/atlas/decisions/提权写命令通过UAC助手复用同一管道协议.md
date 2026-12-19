@@ -24,7 +24,7 @@
 
 ## 修订缘由
 
-P4–P6 新程序 guard、反扫描与局域网写命令继续复用同一 UAC 助手路径；所有者签名落地前 `client_permissions` 将提权客户端视为 owner，后续仍需回归验证。 P7–P9 复核：受保护模式所有者可直接签名免 UAC；传统模式写命令与 Alert 命令在 `forbidden/unauthorized/not_elevated` 时继续回退 UAC 助手，协议保持一致。
+P4–P6 新程序 guard、反扫描与局域网写命令继续复用同一 UAC 助手路径；所有者签名落地前 `client_permissions` 将提权客户端视为 owner，后续仍需回归验证。 P7–P9 复核：受保护模式所有者可直接签名免 UAC；传统模式写命令与 Alert 命令在 `forbidden/unauthorized/not_elevated` 时继续回退 UAC 助手，协议保持一致。 权限矩阵补齐：`AccessLevel::Write` 与 `Alert` 均允许受保护模式所有者（验签后 `owner=true`）免提权执行，只有传统模式或未提权交互用户才回退 UAC 助手。
 
 ## 相关功能代码
 
