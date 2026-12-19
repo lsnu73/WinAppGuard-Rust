@@ -22,7 +22,7 @@
 
 - **INV-004** 受保护进程只允许创建放行规则，禁止创建阻止规则。
   - 违反代价：用户或界面误阻止系统关键进程或 WinAppGuard 自身后可能断网、蓝屏或无法再通过界面解除拦截。
-  - 强制点：`crates/wfp/src/protection.rs:validate_program_path` 在 `for_blocking=true` 时调用 `protected_reason` 并返回 `ProtectedProcess`；`crates/wfp/src/engine.rs:program_filter_specs` 仅对 `FilterAction::Block` 传入阻止校验。
+  - 强制点：`crates/wfp/src/protection.rs:validate_program_path` 在 `for_blocking=true` 时调用 `protected_reason` 并返回 `ProtectedProcess`；`crates/wfp/src/engine/specs.rs:program_filter_specs` 仅对 `FilterAction::Block` 传入阻止校验。
   - 代码索引：见 [features/WFP过滤封装/WFP过滤封装.md](features/WFP过滤封装/WFP过滤封装.md)
   - 修订缘由：空 —— 未修订
 
@@ -64,7 +64,7 @@
 
 - **INV-011** 历史数据库只允许服务进程读写，界面必须通过 IPC 查询；数据库损坏时必须把原文件改名为 `.corrupt-<timestamp>` 后重建，禁止静默覆盖。
   - 违反代价：界面直连 SQLite 会造成多进程锁竞争、权限与路径越层；坏库被直接覆盖会永久丢失历史审计与 DNS 记录。
-  - 强制点：`crates/history/src/lib.rs:HistoryDb::open` 唯一打开入口与 `backup_corrupt` 改名逻辑；`crates/svc/src/module.rs:ServiceShared` 只在服务内打开数据库；`crates/ui/src/app.rs:logs_page` 与 `dns_page` 只调用 `query.audit`/`query.dns`。
+  - 强制点：`crates/history/src/lib.rs:HistoryDb::open` 唯一打开入口与 `backup_corrupt` 改名逻辑；`crates/svc/src/module.rs:ServiceShared` 只在服务内打开数据库；`crates/ui/src/app/pages/logs.rs:logs_page` 与 `dns_page` 只调用 `query.audit`/`query.dns`。
   - 代码索引：见 [features/审计与DNS记录/审计与DNS记录.md](features/审计与DNS记录/审计与DNS记录.md)
   - 修订缘由：空 —— 未修订
 
@@ -88,7 +88,7 @@
 
 - **INV-015** 联网权限页必须展示服务端聚合的规则、首次请求记录与程序画像状态；禁止恢复界面本地 `first-seen-programs.json` 作为联网审批记录，禁止继续生成新程序提醒队列或自动阻止队列。
   - 违反代价：界面本地记录与服务端规则/首次请求历史会产生不一致状态，导致用户看到错误的允许或禁止结论并越过统一权限来源。
-  - 强制点：`crates/svc/src/process.rs:build_network_permissions` 为唯一状态聚合点；`crates/svc/src/router.rs:register_process_handlers` 通过 `query.network-permissions` 暴露；`crates/ui/src/main.rs` 已移除 `new_programs` 模块、`crates/ui/src/app.rs` 已移除本地新程序存储与提醒队列，白名单操作只通过 `write.rules.addProgram`/`write.rules.deleteForProgram`。
+  - 强制点：`crates/svc/src/process.rs:build_network_permissions` 为唯一状态聚合点；`crates/svc/src/router/handlers_lan.rs:register_process_handlers` 通过 `query.network-permissions` 暴露；`crates/ui/src/main.rs` 已移除 `new_programs` 模块、`crates/ui/src/app.rs` 已移除本地新程序存储与提醒队列，白名单操作只通过 `write.rules.addProgram`/`write.rules.deleteForProgram`。
   - 代码索引：见 [features/联网权限/联网权限.md](features/联网权限/联网权限.md)
   - 修订缘由：原新程序本地记录与提醒页面已下线，页面合并为联网权限并由服务端聚合状态。
 
@@ -119,7 +119,7 @@
 
 - **INV-020** 首次联网提示决策命令只允许提权客户端或受保护模式所有者（`AccessLevel::Alert`）；目标 IP 规则必须同时约束程序路径与合法非 loopback/组播/未指定远端地址；`allow_target` 只写入目标高权重放行并由默认拦截阻止其余流量，`block`/`block_target` 仅移除已有规则且不得创建黑名单规则；守卫会话必须在 block 事件订阅成功后才启用，停止/关闭时必须撤销且不得遗留无提示拦截。
   - 违反代价：权限过宽会让任意本地进程静默改规则；“仅允许目标”若改为放行整程序会让策略失效；拒绝联网写成黑名单规则会偏离白名单语义并在解除后仍残留拦截；先启用会话再订阅失败会造成断网且无弹窗；错误目标或权重会让程序全通/全断。
-  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `DECIDE_FIRST_REQUEST_PROMPT` 声明为 `AccessLevel::Alert`；`crates/svc/src/rules.rs:RuleManager::apply_first_request_decision` 替换该程序既有规则并映射决策（拒绝不写黑名单）；`crates/wfp/src/engine.rs:add_program_target_filter_scoped` 拒绝非法目标且只写目标协议族层；`crates/wfp/src/first_request.rs:FirstRequestSession` 使用 `WEIGHT_BLOCK_ALL`、`WEIGHT_ALLOW` 与 `WEIGHT_ALLOW_TARGET`；`crates/svc/src/first_request.rs:FirstRequestGuardService::start_runtime` 先订阅后启动会话，失败清理并置 `active=false`。
+  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `DECIDE_FIRST_REQUEST_PROMPT` 声明为 `AccessLevel::Alert`；`crates/svc/src/rules/manager.rs:RuleManager::apply_first_request_decision` 替换该程序既有规则并映射决策（拒绝不写黑名单）；`crates/wfp/src/engine/filters.rs:add_program_target_filter_scoped` 拒绝非法目标且只写目标协议族层；`crates/wfp/src/first_request.rs:FirstRequestSession` 使用 `WEIGHT_BLOCK_ALL`、`WEIGHT_ALLOW` 与 `WEIGHT_ALLOW_TARGET`；`crates/svc/src/first_request.rs:FirstRequestGuardService::start_runtime` 先订阅后启动会话，失败清理并置 `active=false`。
   - 代码索引：见 [features/首次联网拦截询问/首次联网拦截询问.md](features/首次联网拦截询问/首次联网拦截询问.md)
   - 修订缘由：白名单防火墙改造后 `allow_target` 不再写 `RuleAllowOnlyBlock`，拒绝决策只移除程序规则；`subscribe_block_events` 需先启用网络事件收集。
 
@@ -131,19 +131,19 @@
 
 - **INV-022** 严格模式放行必须按白名单范围匹配：同一程序存在任意范围允许规则或属于 extras 时才可整程序放行，否则仅放行规则声明的协议/远端端口范围；`remote_ip` 目标允许规则不得扩大为整程序放行。规则篡改巡检不得在读取 WFP 失败或规则版本变化时重建，重建 Allow 后必须刷新严格模式会话且失败保留旧会话。
   - 违反代价：范围白名单被放大为整程序放行会造成安全回归；篡改巡检误判或删除新规则会破坏正在生效的规则；严格模式会话不同步会让旧白名单继续生效。
-  - 强制点：`crates/rules/src/strict.rs:plan_strict_entries` 实现 Any 覆盖/范围去重/跳过 `remote_ip`；`crates/wfp/src/strict.rs:StrictSession::build_specs` 对非 Any 项写 `with_scope(protocol, port_range)`；`crates/svc/src/rules.rs:RuleManager::check_tamper` 在锁外检查、锁内校验 revision 后补建并刷新严格模式。
+  - 强制点：`crates/rules/src/strict.rs:plan_strict_entries` 实现 Any 覆盖/范围去重/跳过 `remote_ip`；`crates/wfp/src/strict.rs:StrictSession::build_specs` 对非 Any 项写 `with_scope(protocol, port_range)`；`crates/svc/src/rules/manager.rs:RuleManager::check_tamper` 在锁外检查、锁内校验 revision 后补建并刷新严格模式。
   - 代码索引：见 [features/规则管理与严格模式/规则管理与严格模式.md](features/规则管理与严格模式/规则管理与严格模式.md)
   - 修订缘由：空 —— 未修订
 
 - **INV-023** 流量统计仅在采样前的真实捕获 PPS 超过 20 万时启用 1/2/4/8/16 采样，采样期间命中包字节按 factor 放大且 `TrafficStatusDto.sampled=true`，界面必须明确标注估算；PPS 回落到阈值以下、清空或停止后恢复精确并复位采样状态。
   - 违反代价：用采样后的 PPS 决策会周期性振荡或长期错误估算；不标注估算/不放大字节会误导用户与后续流量分析。
-  - 强制点：`crates/svc/src/traffic.rs:sample_factor_for_pps` 阈值规则；`crates/svc/src/traffic.rs:TrafficService::query_at` 优先用 `wire_pps` 并输出 `sampled`；`crates/ui/src/app.rs:traffic_page` 在 sampled 时显示采样估算提示与 `PPS ~`。
+  - 强制点：`crates/svc/src/traffic.rs:sample_factor_for_pps` 阈值规则；`crates/svc/src/traffic.rs:TrafficService::query_at` 优先用 `wire_pps` 并输出 `sampled`；`crates/ui/src/app/pages/traffic.rs:traffic_page` 在 sampled 时显示采样估算提示与 `PPS ~`。
   - 代码索引：见 [features/流量统计/流量统计.md](features/流量统计/流量统计.md)
   - 修订缘由：空 —— 未修订
 
 - **INV-024** 旧审计 JSONL 导入 SQLite 必须一次性事务提交并写 `audit_jsonl_migrated` 标记，坏行计数不中断其他行；事务失败整体回滚且不写标记/不移动文件；提交后源文件移到 backup，失败保留源文件并登记 backup_pending；迁移幂等且不受审计开关影响。
   - 违反代价：重复导入产生重复记录；失败时丢源文件或写半截数据会永久丢失历史；迁移依赖审计开启会导致关闭审计的用户无法升级。
-  - 强制点：`crates/history/src/lib.rs:HistoryDb::migrate_audit_jsonl` 事务/meta/备份实现；`crates/svc/src/records.rs:AuditService::new_with_audit_dirs` 在构造时调用迁移；`crates/svc/src/migration.rs:run_legacy_migration` 复用并记录导入结果。
+  - 强制点：`crates/history/src/history/audit.rs:HistoryDb::migrate_audit_jsonl` 事务/meta/备份实现；`crates/svc/src/records/audit.rs:AuditService::new_with_audit_dirs` 在构造时调用迁移；`crates/svc/src/migration.rs:run_legacy_migration` 复用并记录导入结果。
   - 代码索引：见 [features/审计与DNS记录/审计与DNS记录.md](features/审计与DNS记录/审计与DNS记录.md)
   - 修订缘由：空 —— 未修订
 
@@ -198,6 +198,6 @@
 
 - **INV-033** 测试数据清理必须通过提权写命令 `write.cleanup.test-data` 执行；服务端清空各模块数据并删除服务数据目录生成文件时必须保留 `protected-mode` 目录与 `winappguard.db*` 文件，界面本地清理必须保留 `settings.json`；清理前必须先停止 IDS 与网络检测运行态。
   - 违反代价：直接删除受保护模式目录或密钥会让服务无法验签并破坏所有者边界；删除运行中的 SQLite 文件会造成数据库损坏或后续写入失败；删除界面设置会丢失用户语言与主题偏好；未停子进程就删除网络检测目录会留下文件占用并导致清理失败。
-  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `CLEANUP_TEST_DATA` 声明为 Write；`crates/svc/src/router.rs:register_cleanup_handlers` 依次清空模块数据、停止 IDS/网络检测后调用 `cleanup_service_files`；`crates/svc/src/router.rs:cleanup_service_files` 跳过 `protected-mode` 与 `winappguard.db*`；`crates/ui/src/app.rs:should_preserve_local_data_file` 保留 `settings.json`。
+  - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `CLEANUP_TEST_DATA` 声明为 Write；`crates/svc/src/router/handlers_detect.rs:register_cleanup_handlers` 依次清空模块数据、停止 IDS/网络检测后调用 `cleanup_service_files`；`crates/svc/src/router.rs:cleanup_service_files` 跳过 `protected-mode` 与 `winappguard.db*`；`crates/ui/src/app/background.rs:should_preserve_local_data_file` 保留 `settings.json`。
   - 代码索引：见 [features/测试数据清理/测试数据清理.md](features/测试数据清理/测试数据清理.md)
   - 修订缘由：空 —— 未修订。

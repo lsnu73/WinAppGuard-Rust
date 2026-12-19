@@ -13,11 +13,11 @@ WFP 的 IPv4 地址条件使用 `FWP_UINT32`，期望按网络序数值比较，
 
 ## 已采用的修复
 
-`crates/wfp/src/engine.rs:ipv4_wfp_value` 统一使用 `u32::from_be_bytes(addr.octets())` 计算 IPv4 条件值，单地址与 `ip_range` 两处均改用该函数。同时 `crates/wfp/src/first_request.rs:lan_ipv4_ranges` 与 `lan_ipv6_ranges` 移除回环范围，回环流量不再随 `allow_lan` 放行。
+`crates/wfp/src/engine/specs.rs:ipv4_wfp_value` 统一使用 `u32::from_be_bytes(addr.octets())` 计算 IPv4 条件值，单地址与 `ip_range` 两处均改用该函数。同时 `crates/wfp/src/first_request.rs:lan_ipv4_ranges` 与 `lan_ipv6_ranges` 移除回环范围，回环流量不再随 `allow_lan` 放行。
 
 ## 复发防护
 
-`crates/wfp/src/engine.rs:ipv4_filter_values_use_network_order_numbers` 断言 `192.168.0.0` 编码为 `0xC0A80000`、`10/8` 范围不包含 `47.102.128.206`。新增或修改 IPv4 的 `FWP_UINT32` 条件时必须走 `ipv4_wfp_value`，不得使用 `from_ne_bytes`。
+`crates/wfp/src/engine/tests.rs:ipv4_filter_values_use_network_order_numbers` 断言 `192.168.0.0` 编码为 `0xC0A80000`、`10/8` 范围不包含 `47.102.128.206`。新增或修改 IPv4 的 `FWP_UINT32` 条件时必须走 `ipv4_wfp_value`，不得使用 `from_ne_bytes`。
 
 ## 修订缘由
 
@@ -26,4 +26,4 @@ WFP 的 IPv4 地址条件使用 `FWP_UINT32`，期望按网络序数值比较，
 ## 相关功能代码
 
 - 功能文档：[../features/WFP过滤封装/WFP过滤封装.md](../features/WFP过滤封装/WFP过滤封装.md)
-- 触发位置：`crates/wfp/src/engine.rs:ipv4_wfp_value`
+- 触发位置：`crates/wfp/src/engine/specs.rs:ipv4_wfp_value`

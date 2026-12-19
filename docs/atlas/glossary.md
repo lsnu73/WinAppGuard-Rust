@@ -21,13 +21,13 @@
 | 规则书 | 「规则列表」「rule book」 | `crates/rules/src/model.rs:RuleBook` | 内存规则集合与程序/文件夹/IP 增删、分组、清理操作 | WFP 过滤器 |
 | 规则作用范围 | 「协议端口限制」「scope」 | `crates/rules/src/scope.rs:RuleScope` | 规则限定的协议与远端端口范围，可为空表示任意 | 规则有效期 |
 | 严格模式 | 「只放行白名单」「strict mode」 | `crates/wfp/src/strict.rs:StrictSession` | 动态 WFP 会话内放行白名单并阻止其它出站连接的模式 | 临时锁网 |
-| 临时锁网 | 「定时严格模式」「lockdown」 | `crates/svc/src/rules.rs:RuleManager::lockdown` | 复用严格模式会话并按到期时间自动撤销的定时断网 | 手动严格模式 |
+| 临时锁网 | 「定时严格模式」「lockdown」 | `crates/svc/src/rules/strict.rs:RuleManager::lockdown` | 复用严格模式会话并按到期时间自动撤销的定时断网 | 手动严格模式 |
 | 提权助手 | 「UAC helper」「elevated-ipc」 | `crates/svc/src/elevated_ipc.rs:run_elevated_ipc` | 界面经 UAC 拉起的 `svc.exe --elevated-ipc` 进程，代发单个写请求 | 服务本体 |
 | 连接页汇总 | 「按程序汇总」 | `crates/ui/src/p1.rs:summarize_connections` | 按程序路径或 PID 聚合连接数与远端端点的视图模型 | 原始连接行列表 |
 | 历史数据库 | 「记录库」「winappguard.db」 | `crates/history/src/lib.rs:HistoryDb` | 服务端唯一读写的 SQLite 库，存审计与 DNS 历史 | 界面本地设置 |
-| 域名推测 | 「域名猜测」「DNS缓存推测」 | `crates/svc/src/records.rs:DomainIndex` | 用系统 DNS 缓存按 IP 与 TTL 推测连接域名的索引 | DNS ETW 查询记录 |
+| 域名推测 | 「域名猜测」「DNS缓存推测」 | `crates/svc/src/records/settings.rs:DomainIndex` | 用系统 DNS 缓存按 IP 与 TTL 推测连接域名的索引 | DNS ETW 查询记录 |
 | DNS ETW | 「DNS采集会话」「DnsEtwMonitor」 | `crates/corelib/src/dns_etw.rs:DnsEtwMonitor` | 订阅 Microsoft-Windows-DNS-Client 完成事件的实时会话与多订阅者机制 | 审计 DNS 缓存读取 |
-| 本机配置完整性 | 「配置基线」「配置篡改监控」 | `crates/configguard/src/lib.rs:ConfigAnalyzer` | 只读采集 hosts/代理/DNS/策略并与基线比较告警的监控 | 自动配置回滚 |
+| 本机配置完整性 | 「配置基线」「初始快照」「基线」「配置篡改监控」 | `crates/configguard/src/lib.rs:ConfigAnalyzer` | 只读采集 hosts/代理/DNS/策略并与基线比较告警的监控，界面把首次采集参考值显示为“初始快照” | 自动配置回滚 |
 | 流量统计 | 「流量页」「Traffic」 | `crates/svc/src/traffic.rs:TrafficService` | 基于 Npcap 的按程序/网卡 TCP/UDP 字节与包统计服务 | ETW 事件流、连接表轮询 |
 | Npcap 会话 | 「抓包会话」「NpcapSession」 | `crates/npcap/src/session.rs:NpcapSession` | 动态加载 wpcap 后打开的独占抓包句柄，可被 P5/P6 复用 | 静态链接驱动 |
 | 端口归属 | 「本地端口映射」「PortOwnerTable」 | `crates/traffic/src/owner.rs:PortOwnerTable` | 通过 TCP/UDP 本地端口表把包映射到 PID 与程序路径 | 五元组流归属 |
@@ -50,17 +50,17 @@
 | 事件链裁决 | 「误报/已解决/允许/阻断」 | `crates/incidents/src/export.rs:verdict_incident` | 对事件链追加 verdict 节点/边并更新状态的显式裁决 | 告警已读/抑制 |
 | 诊断包 | 「diagnostic bundle」「doctor」 | `crates/ui/src/cli.rs:run` | CLI 输出的状态/健康检查/环境/日志副本目录，不含私钥与受保护配置 | 服务数据备份 |
 | 严格模式范围放行 | 「按范围白名单」「StrictAllowEntry」 | `crates/rules/src/strict.rs:plan_strict_entries` | 将允许规则整理为(程序, RuleScope)条目，Any 覆盖窄范围、extras 强制 Any、跳过 remote_ip | 整程序放行 |
-| 规则篡改巡检 | 「篡改防护」「CheckTamper」 | `crates/svc/src/rules.rs:RuleManager::check_tamper` | 周期对比内存规则与 WFP 实际过滤器/子层，缺失时重建并刷新严格模式 | 正常规则写入 |
+| 规则篡改巡检 | 「篡改防护」「CheckTamper」 | `crates/svc/src/rules/manager.rs:RuleManager::check_tamper` | 周期对比内存规则与 WFP 实际过滤器/子层，缺失时重建并刷新严格模式 | 正常规则写入 |
 | 高PPS采样估算 | 「流量采样」「sampled」 | `crates/svc/src/traffic.rs:sample_factor_for_pps` | 采样前 PPS 超过 20 万时按 2/4/8/16 因子仅解析部分包并放大字节，界面标注估算 | 精确流量统计 |
-| 审计迁移状态 | 「audit_jsonl_migrated」「审计迁移」 | `crates/history/src/lib.rs:HistoryDb::audit_migration_state` | SQLite meta 中记录旧 JSONL 审计迁移完成/坏行/备份挂起状态的幂等标记 | 审计业务记录 |
+| 审计迁移状态 | 「audit_jsonl_migrated」「审计迁移」 | `crates/history/src/history/audit.rs:HistoryDb::audit_migration_state` | SQLite meta 中记录旧 JSONL 审计迁移完成/坏行/备份挂起状态的幂等标记 | 审计业务记录 |
 | 运行时修剪 | 「PruneRuntimeState」「局域网TTL」 | `crates/lan/src/analyzer.rs:LanAnalyzer::prune_runtime_state` | 按 30 分钟 TTL 与上限清理局域网运行时观察字典与冷却 | 显式重置基线 |
 | DNS 绕过 | 「DNS bypass」 | `crates/dnsmon/src/bypass.rs:BypassDetector` | 出站端口 53/853 且远端不在本机系统 DNS 列表的元数据观测，只计数不阻断 | 系统 DNS 正常查询 |
 | DNS TTL 追踪 | 「TTL tracker」「short/suspicious」 | `crates/dnsmon/src/ttl.rs:TtlTracker` | UDP/53 DNS 响应域名最小 TTL 聚合；短 <=60s，suspicious=短且 IP 变化或 TTL 差 >=60 | 缓存命中本身 |
 | 独立 DNS 监控 | 「独立可选 DNS 监控」 | `crates/svc/src/dns_monitor.rs:DnsMonitorService` | 默认关闭的独立 Npcap 会话，统计 DNS 绕过与 TTL，仅保存开关、不落原始报文 | 流量统计/审计 DNS 记录 |
 | IP 归属 | 「Team Cymru」「whois.cymru.com」 | `crates/ui/src/ip_ownership.rs:IpOwnershipService` | 默认关闭的界面后台 WHOIS 查询，仅发送公网 IP，结果缓存后用于远端 IP tooltip | 本地地址判定/未开启 |
-| 健康度 | 「health page」 | `crates/ui/src/app.rs:health_page` | 只读汇总进程监控、DNS 绕过/TTL、检测摘要与模块健康，模块状态区分已关闭/未采集/异常/停止 | 联网权限/设置页 |
+| 健康度 | 「health page」 | `crates/ui/src/app/pages/health.rs:health_page` | 只读汇总进程监控、DNS 绕过/TTL、检测摘要与模块健康，模块状态区分已关闭/未采集/异常/停止 | 联网权限/设置页 |
 | 程序画像 | 「Program profile」 | `crates/processmon/src/profile.rs:ProgramProfile` | 服务端记录程序路径/首次最近时间/运行次数/子进程/端口/域名/LOLBin 规则，供联网权限页聚合；界面不再单独展示画像页 | 进程表快照；联网权限 |
 | 虚拟网卡过滤 | 「virtual adapter filter」 | `crates/lan/src/environment.rs:is_virtual_adapter` | 按名称/描述关键词排除虚拟适配器（VPN 保留），用于局域网抓包与主动扫描 | 流量统计网卡选择 |
 | 主动扫描 | 「Scan now」 | `crates/lan/src/scan.rs:scan_lan` | 按适配器掩码有界枚举（<=1024）并 ICMP 探测+读 ARP 表，服务后台单飞执行可停止 | 被动抓包设备发现 |
 | 网关/DHCP 快照 | 「gateways」「dhcp_servers」 | `crates/lan/src/environment.rs:snapshot_environment` | 只读枚举适配器网关、DHCP 服务器、DNS 与租期并在界面展示 | 修改系统网络配置 |
-| 测试数据清理 | 「删除软件产生的数据」「清理防火墙测试数据」 | `crates/ui/src/app.rs:spawn_cleanup_test_data` | 设置页经提权命令清空服务模块数据并删除本地生成数据，保留界面设置、受保护模式密钥与数据库文件 | 卸载服务；受保护模式密钥删除 |
+| 测试数据清理 | 「删除软件产生的数据」「清理防火墙测试数据」 | `crates/ui/src/app/background.rs:spawn_cleanup_test_data` | 设置页经提权命令清空服务模块数据并删除本地生成数据，保留界面设置、受保护模式密钥与数据库文件 | 卸载服务；受保护模式密钥删除 |

@@ -1,0 +1,687 @@
+use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    fn source() -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9))
+    }
+
+    fn local_ip(index: u16) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::from(0x0A00_0000u32 + index as u32 + 1))
+    }
+
+    fn observe_ports(
+        analyzer: &mut AntiScanAnalyzer,
+        src: IpAddr,
+        local: IpAddr,
+        ports: impl IntoIterator<Item = u16>,
+        now_ms: i64,
+    ) -> Vec<Alert> {
+        ports
+            .into_iter()
+            .filter_map(|port| analyzer.observe(src, local, port, now_ms))
+            .collect()
+    }
+
+    fn trigger_medium_by_ips(
+        analyzer: &mut AntiScanAnalyzer,
+        src: IpAddr,
+        count: u16,
+        now_ms: i64,
+    ) -> Option<Alert> {
+        let mut last = None;
+        for index in 0..count {
+            last = analyzer.observe(src, local_ip(index), 445, now_ms);
+        }
+        last
+    }
+
+    fn udp_probe(src_port: u16, dst_port: u16) -> InboundProbe {
+        InboundProbe {
+            protocol: ProbeProtocol::Udp,
+            source_ip: source(),
+            source_port: src_port,
+            local_ip: local_ip(0),
+            local_port: dst_port,
+        }
+    }
+
+    fn icmp_probe(local: IpAddr) -> InboundProbe {
+        InboundProbe {
+            protocol: ProbeProtocol::Icmp,
+            source_ip: source(),
+            source_port: 0,
+            local_ip: local,
+            local_port: 0,
+        }
+    }
+
+    #[test]
+    fn sensitivity_parses_and_formats() {
+        assert_eq!(Sensitivity::default(), Sensitivity::Standard);
+        assert_eq!(
+            Sensitivity::from_str("standard"),
+            Some(Sensitivity::Standard)
+        );
+        assert_eq!(
+            Sensitivity::from_str("STANDARD"),
+            Some(Sensitivity::Standard)
+        );
+        assert_eq!(
+            Sensitivity::from_str("  Conservative "),
+            Some(Sensitivity::Conservative)
+        );
+        assert_eq!(
+            Sensitivity::from_str("conservative"),
+            Some(Sensitivity::Conservative)
+        );
+        assert_eq!(Sensitivity::from_str("strict"), None);
+        assert_eq!(Sensitivity::from_str(""), None);
+        assert_eq!(Sensitivity::Standard.as_str(), "standard");
+        assert_eq!(Sensitivity::Conservative.as_str(), "conservative");
+    }
+
+    #[test]
+    fn standard_medium_threshold_and_ten_second_window_boundary() {
+        // 19 个端口在 t=0 不足以触发；第 20 个端口在 t=9999 仍在 10 秒窗口内 => high。
+        let mut fast = AntiScanAnalyzer::new();
+        assert!(observe_ports(&mut fast, source(), local_ip(0), 1000..1019, 0).is_empty());
+        let alert = fast
+            .observe(source(), local_ip(0), 1019, 9_999)
+            .expect("20 ports within 10s should alert high");
+        assert_eq!(alert.source_ip, "203.0.113.9");
+        assert_eq!(alert.protocol, "tcp");
+        assert_eq!(alert.severity, "high");
+        assert_eq!(alert.unique_ports, 20);
+        assert_eq!(alert.unique_local_ips, 1);
+        assert_eq!(alert.probe_count, 20);
+        assert!(alert.summary.contains("203.0.113.9"));
+        assert!(alert.summary.contains("20"));
+        assert!(alert.summary.contains('1'));
+        assert!(alert.summary.contains("high"));
+
+        // 第 20 个端口在 t=10000 时，t=0 的 19 个端口已离开 10 秒窗口 => medium。
+        let mut medium = AntiScanAnalyzer::new();
+        assert!(observe_ports(&mut medium, source(), local_ip(0), 1000..1019, 0).is_empty());
+        let alert = medium
+            .observe(source(), local_ip(0), 1019, 10_000)
+            .expect("20 ports within 60s should alert medium");
+        assert_eq!(alert.severity, "medium");
+        assert_eq!(alert.unique_ports, 20);
+        assert_eq!(alert.unique_local_ips, 1);
+        assert!(alert.summary.contains("medium"));
+    }
+
+    #[test]
+    fn sixty_second_window_boundary_expires_old_ports() {
+        // t=59999 时 t=0 的记录仍在 60 秒窗口内。
+        let mut inside = AntiScanAnalyzer::new();
+        assert!(observe_ports(&mut inside, source(), local_ip(0), 2000..2019, 0).is_empty());
+        let alert = inside
+            .observe(source(), local_ip(0), 2019, 59_999)
+            .expect("record at t=0 is still inside 60s window at t=59999");
+        assert_eq!(alert.severity, "medium");
+        assert_eq!(alert.unique_ports, 20);
+
+        // t=60000 时 t=0 的记录已过期，只统计新端口，不应告警。
+        let mut expired = AntiScanAnalyzer::new();
+        assert!(observe_ports(&mut expired, source(), local_ip(0), 2000..2019, 0).is_empty());
+        assert!(expired
+            .observe(source(), local_ip(0), 2019, 60_000)
+            .is_none());
+        assert!(observe_ports(&mut expired, source(), local_ip(0), 3000..3018, 60_000).is_empty());
+    }
+
+    #[test]
+    fn standard_high_ports_threshold_escalates_from_medium() {
+        let mut analyzer = AntiScanAnalyzer::new();
+        let mut alerts = Vec::new();
+        // 每秒 1 个端口：10 秒窗口内最多 10 个端口，不会触发高速规则。
+        for index in 0..50u16 {
+            let now = i64::from(index) * 1_000;
+            if let Some(alert) = analyzer.observe(source(), local_ip(0), 4000 + index, now) {
+                alerts.push(alert);
+            }
+        }
+        assert_eq!(alerts.len(), 2);
+        assert_eq!(alerts[0].severity, "medium");
+        assert_eq!(alerts[0].unique_ports, 20);
+        assert_eq!(alerts[1].severity, "high");
+        assert_eq!(alerts[1].unique_ports, 50);
+    }
+
+    #[test]
+    fn standard_local_ip_thresholds() {
+        let mut analyzer = AntiScanAnalyzer::new();
+        let mut alerts = Vec::new();
+        for index in 0..30u16 {
+            if let Some(alert) = analyzer.observe(source(), local_ip(index), 445, 0) {
+                alerts.push(alert);
+            }
+        }
+        assert_eq!(alerts.len(), 2);
+        assert_eq!(alerts[0].severity, "medium");
+        assert_eq!(alerts[0].unique_local_ips, 10);
+        assert_eq!(alerts[0].unique_ports, 1);
+        assert_eq!(alerts[1].severity, "high");
+        assert_eq!(alerts[1].unique_local_ips, 30);
+    }
+
+    #[test]
+    fn conservative_port_thresholds_are_doubled() {
+        // 39 个端口（每秒 1 个）低于保守阈值 40。
+        let mut analyzer = AntiScanAnalyzer::new();
+        analyzer.set_sensitivity(Sensitivity::Conservative);
+        let mut alerts = Vec::new();
+        for index in 0..40u16 {
+            let now = i64::from(index) * 1_000;
+            if let Some(alert) = analyzer.observe(source(), local_ip(0), 5000 + index, now) {
+                alerts.push(alert);
+            }
+        }
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].severity, "medium");
+        assert_eq!(alerts[0].unique_ports, 40);
+
+        // 20 个端口在同一时刻也不会触发保守 fast 阈值 40。
+        let mut quiet = AntiScanAnalyzer::new();
+        quiet.set_sensitivity(Sensitivity::Conservative);
+        assert!(observe_ports(&mut quiet, source(), local_ip(0), 6000..6020, 0).is_empty());
+
+        // 40 个不同端口在 10 秒内 => 直接 high。
+        let mut fast = AntiScanAnalyzer::new();
+        fast.set_sensitivity(Sensitivity::Conservative);
+        assert!(observe_ports(&mut fast, source(), local_ip(0), 7000..7039, 5_000).is_empty());
+        let alert = fast
+            .observe(source(), local_ip(0), 7039, 5_000)
+            .expect("40 ports within 10s should alert high under conservative");
+        assert_eq!(alert.severity, "high");
+        assert_eq!(alert.unique_ports, 40);
+    }
+
+    #[test]
+    fn conservative_high_port_threshold_and_local_ip_thresholds() {
+        // 50 秒内 100 个不同端口（每秒 2 个），10 秒窗口约 20 个端口，最终达到 100 => high。
+        let mut analyzer = AntiScanAnalyzer::new();
+        analyzer.set_sensitivity(Sensitivity::Conservative);
+        let mut alerts = Vec::new();
+        for index in 0..100u16 {
+            let now = i64::from(index / 2) * 1_000;
+            if let Some(alert) = analyzer.observe(source(), local_ip(0), 8000 + index, now) {
+                alerts.push(alert);
+            }
+        }
+        assert_eq!(alerts.len(), 2);
+        assert_eq!(alerts[0].severity, "medium");
+        assert_eq!(alerts[0].unique_ports, 40);
+        assert_eq!(alerts[1].severity, "high");
+        assert_eq!(alerts[1].unique_ports, 100);
+
+        // 保守本机地址阈值：19 不告警，20 medium，60 high。
+        let mut ips = AntiScanAnalyzer::new();
+        ips.set_sensitivity(Sensitivity::Conservative);
+        let mut ip_alerts = Vec::new();
+        for index in 0..60u16 {
+            if let Some(alert) = ips.observe(source(), local_ip(index), 445, 0) {
+                ip_alerts.push(alert);
+            }
+        }
+        assert_eq!(ip_alerts.len(), 2);
+        assert_eq!(ip_alerts[0].severity, "medium");
+        assert_eq!(ip_alerts[0].unique_local_ips, 20);
+        assert_eq!(ip_alerts[1].severity, "high");
+        assert_eq!(ip_alerts[1].unique_local_ips, 60);
+    }
+
+    #[test]
+    fn same_level_cooldown_lasts_ten_minutes() {
+        let mut analyzer = AntiScanAnalyzer::new();
+        let first = trigger_medium_by_ips(&mut analyzer, source(), 10, 0)
+            .expect("10 local ips should alert medium");
+        assert_eq!(first.severity, "medium");
+
+        // 60 秒后新一轮（旧记录已过期）仍处于 10 分钟同级别冷却中。
+        assert!(trigger_medium_by_ips(&mut analyzer, source(), 10, 60_000).is_none());
+        // 冷却结束前 1ms 仍被抑制。
+        assert!(trigger_medium_by_ips(&mut analyzer, source(), 10, 599_999).is_none());
+        // 恰好满 10 分钟允许再次告警。
+        let again = trigger_medium_by_ips(&mut analyzer, source(), 1, 600_000)
+            .expect("cooldown should expire at exactly 10 minutes");
+        assert_eq!(again.severity, "medium");
+    }
+
+    #[test]
+    fn escalation_to_high_breaks_cooldown_but_high_repeats_are_suppressed() {
+        let mut analyzer = AntiScanAnalyzer::new();
+        let mut alerts = Vec::new();
+        for index in 0..50u16 {
+            let now = i64::from(index) * 1_000;
+            if let Some(alert) = analyzer.observe(source(), local_ip(0), 9000 + index, now) {
+                alerts.push(alert);
+            }
+        }
+        assert_eq!(alerts.len(), 2);
+        assert_eq!(alerts[0].severity, "medium");
+        assert_eq!(alerts[1].severity, "high");
+        assert_eq!(alerts[1].unique_ports, 50);
+
+        // high 冷却期内再次 high 不重复告警。
+        assert!(analyzer
+            .observe(source(), local_ip(0), 9100, 50_000)
+            .is_none());
+
+        // high 冷却期内出现 medium 级别候选也不会重复告警。
+        let mut burst = Vec::new();
+        for index in 0..20u16 {
+            let now = 110_000 + i64::from(index) * 1_000;
+            if let Some(alert) = analyzer.observe(source(), local_ip(0), 9500 + index, now) {
+                burst.push(alert);
+            }
+        }
+        assert!(burst.is_empty());
+    }
+
+    #[test]
+    fn ignores_loopback_multicast_and_unspecified_sources() {
+        let ignored = ["127.0.0.1", "::1", "224.0.0.1", "ff02::1", "0.0.0.0", "::"];
+        for raw in ignored {
+            let src: IpAddr = raw.parse().unwrap();
+            let mut analyzer = AntiScanAnalyzer::new();
+            let alerts = observe_ports(&mut analyzer, src, local_ip(0), 0..60, 0);
+            assert!(alerts.is_empty(), "source {raw} should be ignored");
+        }
+    }
+
+    #[test]
+    fn reset_source_clears_only_that_source_and_reset_clears_all() {
+        let src_a: IpAddr = "203.0.113.1".parse().unwrap();
+        let src_b: IpAddr = "203.0.113.2".parse().unwrap();
+        let mut analyzer = AntiScanAnalyzer::new();
+        assert_eq!(
+            trigger_medium_by_ips(&mut analyzer, src_a, 10, 0)
+                .expect("A alerts")
+                .severity,
+            "medium"
+        );
+        assert_eq!(
+            trigger_medium_by_ips(&mut analyzer, src_b, 10, 0)
+                .expect("B alerts")
+                .severity,
+            "medium"
+        );
+
+        analyzer.reset_source(src_a);
+        // B 的窗口与冷却不受影响。
+        assert!(analyzer.observe(src_b, local_ip(99), 445, 1).is_none());
+        // A 窗口与冷却均已清空，可立即重新告警。
+        assert_eq!(
+            trigger_medium_by_ips(&mut analyzer, src_a, 10, 1)
+                .expect("A alerts after reset_source")
+                .severity,
+            "medium"
+        );
+
+        analyzer.reset();
+        assert_eq!(
+            trigger_medium_by_ips(&mut analyzer, src_a, 10, 2)
+                .expect("A alerts after reset")
+                .severity,
+            "medium"
+        );
+        assert_eq!(
+            trigger_medium_by_ips(&mut analyzer, src_b, 10, 2)
+                .expect("B alerts after reset")
+                .severity,
+            "medium"
+        );
+    }
+
+    #[test]
+    fn sensitivity_switch_changes_following_detection() {
+        let mut analyzer = AntiScanAnalyzer::new();
+        analyzer.set_sensitivity(Sensitivity::Conservative);
+        let mut alerts = Vec::new();
+        for index in 0..20u16 {
+            if let Some(alert) = analyzer.observe(source(), local_ip(index), 445, 0) {
+                alerts.push(alert);
+            }
+        }
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].severity, "medium");
+        assert_eq!(alerts[0].unique_local_ips, 20);
+
+        analyzer.set_sensitivity(Sensitivity::Standard);
+        let other: IpAddr = "203.0.113.50".parse().unwrap();
+        let mut standard_alerts = Vec::new();
+        for index in 0..10u16 {
+            if let Some(alert) = analyzer.observe(other, local_ip(index), 445, 0) {
+                standard_alerts.push(alert);
+            }
+        }
+        assert_eq!(standard_alerts.len(), 1);
+        assert_eq!(standard_alerts[0].unique_local_ips, 10);
+    }
+
+    #[test]
+    fn supports_ipv6_source_and_local_addresses() {
+        let src: IpAddr = "2001:db8::9".parse::<Ipv6Addr>().unwrap().into();
+        let mut analyzer = AntiScanAnalyzer::new();
+        let mut alerts = Vec::new();
+        for index in 20..40u16 {
+            let local: IpAddr =
+                Ipv6Addr::from(0x2001_0db8_0000_0000_0000_0000_0000_0000u128 + u128::from(index))
+                    .into();
+            if let Some(alert) = analyzer.observe(src, local, 443, 0) {
+                alerts.push(alert);
+            }
+        }
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].source_ip, "2001:db8::9");
+        assert_eq!(alerts[0].severity, "medium");
+        assert_eq!(alerts[0].unique_local_ips, 10);
+        assert_eq!(alerts[0].unique_ports, 1);
+    }
+
+    // -------- 4.5 UDP / ICMP --------
+
+    #[test]
+    fn udp_standard_thresholds_medium_then_high() {
+        let mut analyzer = AntiScanAnalyzer::new();
+        let mut alerts = Vec::new();
+        // 每秒 1 个端口：10 秒内最多 11 个 < 12，不会触发高速规则。
+        for index in 0..15u32 {
+            let now = i64::from(index) * 1_000;
+            if let Some(alert) = analyzer.observe_probe(udp_probe(40000, 2000 + index as u16), now)
+            {
+                alerts.push(alert);
+            }
+        }
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].protocol, "udp");
+        assert_eq!(alerts[0].severity, "medium");
+        assert_eq!(alerts[0].unique_ports, 15);
+        assert_eq!(alerts[0].probe_count, 15);
+        assert_eq!(alerts[0].unique_local_ips, 1);
+        assert!(alerts[0].summary.contains("UDP"));
+
+        // 继续到 30 个端口 => high（同来源同协议 medium -> high 允许升级）。
+        for index in 15..30u32 {
+            let now = i64::from(index) * 1_000;
+            if let Some(alert) = analyzer.observe_probe(udp_probe(40000, 2000 + index as u16), now)
+            {
+                alerts.push(alert);
+            }
+        }
+        assert_eq!(alerts.len(), 2);
+        assert_eq!(alerts[1].protocol, "udp");
+        assert_eq!(alerts[1].severity, "high");
+        assert_eq!(alerts[1].unique_ports, 30);
+        assert_eq!(alerts[1].probe_count, 30);
+    }
+
+    #[test]
+    fn udp_fast_high_threshold_at_twelve_distinct_ports_in_ten_seconds() {
+        let mut analyzer = AntiScanAnalyzer::new();
+        let mut alerts = Vec::new();
+        for port in 0..11u16 {
+            if let Some(alert) = analyzer.observe_probe(udp_probe(40000, 3000 + port), 0) {
+                alerts.push(alert);
+            }
+        }
+        assert!(alerts.is_empty(), "11 UDP ports should not alert");
+        let alert = analyzer
+            .observe_probe(udp_probe(40000, 3011), 9_999)
+            .expect("12 UDP ports within 10s should alert high");
+        assert_eq!(alert.severity, "high");
+        assert_eq!(alert.protocol, "udp");
+        assert_eq!(alert.unique_ports, 12);
+        assert_eq!(alert.probe_count, 12);
+    }
+
+    #[test]
+    fn udp_conservative_thresholds() {
+        // 保守：30 中危 / 60 高危 / 24 快速高危 / 40 中危 ICMP / 80 高危 ICMP。
+        let mut analyzer = AntiScanAnalyzer::new();
+        analyzer.set_sensitivity(Sensitivity::Conservative);
+        let mut alerts = Vec::new();
+        for index in 0..30u32 {
+            let now = i64::from(index) * 1_000;
+            if let Some(alert) = analyzer.observe_probe(udp_probe(40000, 3000 + index as u16), now)
+            {
+                alerts.push(alert);
+            }
+        }
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].severity, "medium");
+        assert_eq!(alerts[0].unique_ports, 30);
+
+        for index in 30..60u32 {
+            let now = i64::from(index) * 1_000;
+            if let Some(alert) = analyzer.observe_probe(udp_probe(40000, 3000 + index as u16), now)
+            {
+                alerts.push(alert);
+            }
+        }
+        assert_eq!(alerts.len(), 2);
+        assert_eq!(alerts[1].severity, "high");
+        assert_eq!(alerts[1].unique_ports, 60);
+
+        // 24 个端口在 10 秒内 => 直接 high。
+        let mut fast = AntiScanAnalyzer::new();
+        fast.set_sensitivity(Sensitivity::Conservative);
+        let mut fast_alerts = Vec::new();
+        for port in 0..24u16 {
+            if let Some(alert) = fast.observe_probe(udp_probe(40000, 4000 + port), 0) {
+                fast_alerts.push(alert);
+            }
+        }
+        assert_eq!(fast_alerts.len(), 1);
+        assert_eq!(fast_alerts[0].severity, "high");
+        assert_eq!(fast_alerts[0].unique_ports, 24);
+    }
+
+    #[test]
+    fn udp_ignored_when_disabled_listening_or_invalid_ports() {
+        // 关闭 detect_udp。
+        let mut disabled = AntiScanAnalyzer::new();
+        disabled.set_detect_udp(false);
+        for port in 0..100u16 {
+            assert!(disabled
+                .observe_probe(udp_probe(40000, 1000 + port), 0)
+                .is_none());
+        }
+
+        // 监听端口过滤（有人监听的目标端口不计入）。
+        let mut filtered = AntiScanAnalyzer::new();
+        filtered.set_udp_port_filter(Some(Arc::new(|port| port == 53)));
+        for port in 0..100u16 {
+            assert!(filtered.observe_probe(udp_probe(40000, 53), 0).is_none());
+            let _ = port;
+        }
+        // 非监听端口仍可触发。
+        let mut alerts = Vec::new();
+        for port in 0..15u16 {
+            let now = i64::from(port) * 1_000;
+            if let Some(alert) = filtered.observe_probe(udp_probe(40000, 5000 + port), now) {
+                alerts.push(alert);
+            }
+        }
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].protocol, "udp");
+
+        // 源端口或目标端口为 0 不计入。
+        let mut invalid = AntiScanAnalyzer::new();
+        for port in 0..100u16 {
+            assert!(invalid
+                .observe_probe(udp_probe(0, 1000 + port), 0)
+                .is_none());
+            assert!(invalid.observe_probe(udp_probe(40000, 0), 0).is_none());
+        }
+        assert!(invalid.observe_probe(udp_probe(1, 1), 0).is_none());
+        assert_eq!(invalid.events_seen(), 1);
+    }
+
+    #[test]
+    fn icmp_standard_and_conservative_thresholds() {
+        // 标准：20 medium / 40 high。
+        let mut analyzer = AntiScanAnalyzer::new();
+        let mut alerts = Vec::new();
+        for index in 0..40u32 {
+            let now = i64::from(index) * 1_000;
+            let local = if index < 20 { local_ip(0) } else { local_ip(1) };
+            if let Some(alert) = analyzer.observe_probe(icmp_probe(local), now) {
+                alerts.push(alert);
+            }
+        }
+        assert_eq!(alerts.len(), 2, "{alerts:?}");
+        assert_eq!(alerts[0].protocol, "icmp");
+        assert_eq!(alerts[0].severity, "medium");
+        assert_eq!(alerts[0].probe_count, 20);
+        assert_eq!(alerts[0].unique_ports, 0);
+        assert_eq!(alerts[0].unique_local_ips, 1);
+        assert!(alerts[0].summary.contains("ICMP"));
+        assert_eq!(alerts[1].protocol, "icmp");
+        assert_eq!(alerts[1].severity, "high");
+        assert_eq!(alerts[1].probe_count, 40);
+
+        // 19 个不告警。
+        let mut below = AntiScanAnalyzer::new();
+        for index in 0..19u32 {
+            assert!(below
+                .observe_probe(icmp_probe(local_ip(0)), i64::from(index) * 1_000)
+                .is_none());
+        }
+
+        // 保守：40 medium / 80 high。
+        let mut conservative = AntiScanAnalyzer::new();
+        conservative.set_sensitivity(Sensitivity::Conservative);
+        let mut c_alerts = Vec::new();
+        for index in 0..40u32 {
+            let now = i64::from(index) * 500;
+            if let Some(alert) = conservative.observe_probe(icmp_probe(local_ip(0)), now) {
+                c_alerts.push(alert);
+            }
+        }
+        assert_eq!(c_alerts.len(), 1);
+        assert_eq!(c_alerts[0].severity, "medium");
+        assert_eq!(c_alerts[0].probe_count, 40);
+        for index in 40..80u32 {
+            let now = i64::from(index) * 500;
+            if let Some(alert) = conservative.observe_probe(icmp_probe(local_ip(0)), now) {
+                c_alerts.push(alert);
+            }
+        }
+        assert_eq!(c_alerts.len(), 2);
+        assert_eq!(c_alerts[0].severity, "medium");
+        assert_eq!(c_alerts[0].probe_count, 40);
+        assert_eq!(c_alerts[1].severity, "high");
+        assert_eq!(c_alerts[1].probe_count, 80);
+    }
+
+    #[test]
+    fn icmp_disabled_is_ignored() {
+        let mut analyzer = AntiScanAnalyzer::new();
+        analyzer.set_detect_icmp(false);
+        for index in 0..100u32 {
+            assert!(analyzer
+                .observe_probe(icmp_probe(local_ip(0)), i64::from(index) * 100)
+                .is_none());
+        }
+        assert_eq!(analyzer.events_seen(), 0);
+    }
+
+    #[test]
+    fn cooldown_is_keyed_by_source_and_protocol() {
+        let mut analyzer = AntiScanAnalyzer::new();
+        // TCP medium 告警。
+        let tcp = trigger_medium_by_ips(&mut analyzer, source(), 10, 0).expect("tcp alert");
+        assert_eq!(tcp.protocol, "tcp");
+
+        // 同一来源冷却内 TCP 再次 medium 被抑制。
+        let mut suppressed = Vec::new();
+        for index in 0..15u32 {
+            let now = 20_000 + i64::from(index) * 1_000;
+            if let Some(alert) = analyzer.observe(source(), local_ip(0), 2000 + index as u16, now) {
+                suppressed.push(alert);
+            }
+        }
+        assert!(suppressed.is_empty());
+
+        // TCP 中危告警在 t=0；70 秒后 TCP 窗口已过期但 10 分钟冷却仍有效，
+        // 此时独立的 UDP 扫描仍应告警。
+        let mut udp_alerts = Vec::new();
+        for index in 0..15u32 {
+            let now = 70_000 + i64::from(index) * 1_000;
+            if let Some(alert) = analyzer.observe_probe(udp_probe(40000, 3000 + index as u16), now)
+            {
+                udp_alerts.push(alert);
+            }
+        }
+        assert_eq!(udp_alerts.len(), 1);
+        assert_eq!(udp_alerts[0].protocol, "udp");
+        assert_eq!(udp_alerts[0].severity, "medium");
+
+        // 同冷却内 UDP 再次 medium 被抑制。
+        let mut udp_suppressed = Vec::new();
+        for index in 0..15u32 {
+            // 每秒 1 个新端口，放在 150 秒后（旧记录已过期，仍处于 UDP 冷却内）。
+            let now = 150_000 + i64::from(index) * 1_000;
+            if let Some(alert) = analyzer.observe_probe(udp_probe(40000, 4000 + index as u16), now)
+            {
+                udp_suppressed.push(alert);
+            }
+        }
+        assert!(udp_suppressed.is_empty());
+
+        // ICMP 也是独立冷却键（用新分析器避免其它协议候选干扰）：TCP 冷却期内 ICMP 仍告警。
+        let mut icmp_analyzer = AntiScanAnalyzer::new();
+        trigger_medium_by_ips(&mut icmp_analyzer, source(), 10, 0).expect("tcp alert");
+        let mut icmp_alerts = Vec::new();
+        for index in 0..20u32 {
+            let now = 70_000 + i64::from(index) * 1_000;
+            if let Some(alert) = icmp_analyzer.observe_probe(icmp_probe(local_ip(0)), now) {
+                icmp_alerts.push(alert);
+            }
+        }
+        assert_eq!(icmp_alerts.len(), 1);
+        assert_eq!(icmp_alerts[0].protocol, "icmp");
+        assert_eq!(icmp_alerts[0].severity, "medium");
+
+        // reset_source 清掉该来源所有协议的冷却。
+        analyzer.reset_source(source());
+        let mut again = Vec::new();
+        for index in 0..15u32 {
+            let now = 200_000 + i64::from(index) * 1_000;
+            if let Some(alert) = analyzer.observe_probe(udp_probe(40000, 7000 + index as u16), now)
+            {
+                again.push(alert);
+            }
+        }
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].protocol, "udp");
+    }
+
+    #[test]
+    fn memory_is_bounded_for_sources_and_hits() {
+        // 每个来源只发 1 个探测（低于阈值），来源数不超过 MaxSources。
+        let mut analyzer = AntiScanAnalyzer::new();
+        for index in 0..(MAX_SOURCES as u32 + 16) {
+            let ip = IpAddr::V4(Ipv4Addr::from(0x0B00_0000u32 + index));
+            assert!(analyzer
+                .observe(ip, local_ip(0), 445, i64::from(index))
+                .is_none());
+        }
+        assert_eq!(analyzer.source_count(), MAX_SOURCES);
+
+        // 单来源记录数不超过 MaxHitsPerSource。
+        let mut hits = AntiScanAnalyzer::new();
+        for index in 0..(MAX_HITS_PER_SOURCE as u16 + 100) {
+            let _ = hits.observe(
+                source(),
+                local_ip(0),
+                1 + (index % 1000),
+                i64::from(index) / 10,
+            );
+        }
+        let state = hits.sources.get(&source()).expect("source state");
+        assert!(state.observations.len() <= MAX_HITS_PER_SOURCE);
+    }

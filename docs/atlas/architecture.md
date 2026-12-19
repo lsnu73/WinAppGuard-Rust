@@ -1,6 +1,6 @@
 # 技术架构
 
-- 最后校验：2026-12-18
+- 最后校验：2026-12-20
 
 ## 技术栈与版本
 
@@ -91,7 +91,8 @@ corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、dns
 
 - 命名规范：crate 使用短名 `contracts`、`corelib`、`wfp`、`svc`、`ui`、`antiscan`、`lan`、`protected`、`ids`、`netdetect`、`processmon`、`incidents` 等；代码符号沿用英文，文档与用户文案用中文；禁止把 `corelib` 改回 `core`。
 - 分层规则：依赖方向为 `ui/svc → wfp/contracts/corelib`；`contracts` 不依赖 `wfp/svc/ui`，`wfp` 不依赖 `svc/ui`，`antiscan`/`lan` 为纯领域库不依赖 `svc/ui/npcap/wfp`；例如 `crates/contracts/src/lib.rs` 只导出协议常量与客户端类型，不引用 WFP。
-- 界面规范：视觉基线为 `design/ui-redesign.html`（工具属性、无阴影无动画、1px 边框分区）；浅/深色板与通用组件只能定义在 `crates/ui/src/design.rs`，页面统一经 `design::*` 取色、排版与绘制徽标，主题切换走 `theme::apply_resolved` → `design::install`，标题粗体用 `theme::bold_family`；页面函数禁止写死色值、阴影或自绘重复组件，新增组件先落 `design.rs` 并补无头布局/令牌单测。
+- 界面规范：视觉基线为 `design/ui-redesign.html`（工具属性、无阴影无动画、1px 边框分区）；浅/深色板、文本角色、按钮、面板、徽标与气泡确认定义在 `crates/ui/src/design.rs`，状态条/表单网格/弹性表单/分列等布局组件定义在 `crates/ui/src/design/layout.rs`，页面统一经 `design::*` 取色、排版与绘制徽标，主题切换走 `theme::apply_resolved` → `design::install`，标题粗体用 `theme::bold_family`；页面函数禁止写死色值、阴影或自绘重复组件，新增组件先落 `design.rs` 或 `crates/ui/src/design/layout.rs` 并补无头布局/令牌单测。
+- 模块拆分：单个源文件只承载单一职责；界面页面放入 `crates/ui/src/app/pages/`，界面通用逻辑按表格/标签/格式化/查询/后台拆到 `crates/ui/src/app/` 子模块，CLI 按解析/执行/输出/诊断拆分；服务与领域库超过约千行时按领域拆到同名目录子模块，私有共享项经父模块 re-export 或 `pub(super)` 暴露；内联测试移入同级 `tests.rs`，避免主源文件继续膨胀。
 - 错误处理：错误类型用 `thiserror` 派生并带上下文；权限或协议校验失败返回明确错误码；不在库代码 panic 作为控制流；FFI 返回码经 `map_error` 或 `win32_error` 转换；`RuleError` 在路由层映射为 `InvalidRequest`/`NotFound`/`Conflict`/`Internal`；非管理员下 WFP 订阅、DNS ETW 与 Npcap 抓包失败降级为错误状态与日志。
 - 日志规范：服务日志通过 `FileLog` 写入按天文件，固定级别 `INFO`/`WARN`/`ERROR`，错误码以 `WAG-` 开头；不在日志中记录凭据或大块原始报文。
 - 测试规范：纯逻辑和协议单测随 crate 放置，规则管理用 `MemoryBackend`、审计/配置/事件链用临时 SQLite/内存库与注入输入、检测用合成报文/事件与注入时钟避免依赖管理员/外部引擎；跨进程管道、受保护集成与 CLI 放 `crates/*/tests/`；需要管理员权限且会写系统状态的测试标 `#[ignore]`，不在普通 `cargo test` 中执行。

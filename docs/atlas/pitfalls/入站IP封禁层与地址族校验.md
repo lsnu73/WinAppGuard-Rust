@@ -26,4 +26,4 @@ P7–P9 复核：网络封禁服务复用同一入站/出站层校验逻辑，�
 ## 相关功能代码
 
 - 功能文档：[../features/反扫描/反扫描.md](../features/反扫描/反扫描.md)、[../features/局域网安全/局域网安全.md](../features/局域网安全/局域网安全.md)、[../features/WFP过滤封装/WFP过滤封装.md](../features/WFP过滤封装/WFP过滤封装.md)
-- 触发位置：`crates/wfp/src/engine.rs:validate_spec_fields`、`crates/wfp/src/engine.rs:WfpEngine::add_inbound_ip_block`、`crates/wfp/src/engine.rs:INBOUND_LAYERS`
+- 触发位置：`crates/wfp/src/engine/specs.rs:validate_spec_fields`、`crates/wfp/src/engine/filters.rs:WfpEngine::add_inbound_ip_block`、`crates/wfp/src/engine.rs:INBOUND_LAYERS`

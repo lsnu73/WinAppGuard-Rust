@@ -29,4 +29,4 @@ P7–P9 复核：schema v2 保留流量累计表与清空语义；进程/流轮�
 ## 相关功能代码
 
 - 功能文档：[../features/流量统计/流量统计.md](../features/流量统计/流量统计.md)
-- 核心文件：`crates/traffic/src/aggregator.rs:TrafficAggregator::series`、`crates/history/src/lib.rs:HistoryDb::save_traffic_programs`、`crates/svc/src/traffic.rs:TrafficService::persist_now`
+- 核心文件：`crates/traffic/src/aggregator.rs:TrafficAggregator::series`、`crates/history/src/history/traffic.rs:HistoryDb::save_traffic_programs`、`crates/svc/src/traffic.rs:TrafficService::persist_now`
