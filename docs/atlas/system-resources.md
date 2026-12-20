@@ -118,7 +118,7 @@
 - 当前没有安装器与卸载器，仅能通过 `svc.exe --install-service` / `--uninstall-service` 手动注册和移除服务，开机自启通过设置页写入 HKCU Run；Npcap 驱动由用户单独安装，不随本程序写入或卸载。
 - 原 C# 版 `WinAppGuardSvc` 与 Rust 版服务同名，旧服务未卸载时无法安装新服务；旧服务可能拉起 `suricata.exe` 并占用数百 MB 内存。
 - 控制面管道与单实例互斥体名称固定为 v5 / 当前常量，修改需同步协议版本与文档；提权助手复用默认管道，不新增监听端口。
-- WFP 持久对象不是文件资源，卸载服务不会自动删除，需通过 `WfpEngine::delete_all_our_filters` / `delete_sublayer` 或后续安装器清理；新程序守卫、反扫描与局域网临时封禁使用动态会话，服务停止自动清除，不在系统残留。
+- WFP 持久对象不是文件资源，卸载服务不会自动删除，需通过 `WfpEngine::delete_all_our_filters` / `delete_sublayer` 或后续安装器清理；新程序守卫、反扫描与局域网临时封禁使用动态会话，服务停止自动清除，不在系统残留。服务异常或状态文件丢失导致持久拦截残留时，可先停 `WinAppGuardSvc`，用管理员 PowerShell 运行 `tools/repair-stuck-blocks.ps1 -ListOnly` 核对，再加 `-RemoveSublayer` 按 `AppGuard|<版本>|` 描述前缀删除残留过滤器与子层，重启服务后重建。
 - 反扫描、局域网检测与独立 DNS 监控默认关闭，仅开启后占用 Npcap 抓包会话；它们与服务日志共用 `%ProgramData%\WinAppGuard\logs\`，反扫描/局域网事件与封禁保存在各自 state.json 中，DNS 监控仅保存开关、计数驻留内存，不写入 SQLite。
 - IDS 与网络检测默认关闭；IDS 状态存 ids/state.json，网络检测存 network-detection/state.json、规则与 eve.json，事件链存 SQLite v2 + incident-settings.json；首次请求提示存 first-request-prompts.json（enabled/allow_lan/pending/history/seq）；白名单防火墙内置放行与默认拦截随动态会话生效，用户 Allow/Block 规则随 rules-state.json 生效。
 - `svc --uninstall-service` 默认清理 WFP 全部本程序过滤器/子层与 ProgramData/LocalAppData 数据；`--keep-data` 保留业务数据但仍删除 `protected-mode` 密钥与配置。服务 DACL/文件 ACL 在受保护模式下收紧为 SYSTEM+所有者。
