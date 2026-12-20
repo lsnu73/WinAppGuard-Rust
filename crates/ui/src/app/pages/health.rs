@@ -4,6 +4,8 @@ impl WagApp {
     pub(crate) fn health_page(&mut self, ui: &mut egui::Ui) {
         use crate::design;
         let lang = self.lang;
+        let op_in_flight = self.op_in_flight;
+        let mut toggle_request: Option<(String, bool)> = None;
         match &self.service {
             ServiceState::Online(payload) => {
                 let running = payload.process_monitor_running;
@@ -181,12 +183,13 @@ impl WagApp {
                         lang.pick("模块", "Module"),
                         lang.pick("中文名称", "Chinese name"),
                         lang.pick("状态", "State"),
+                        lang.pick("开关", "Switch"),
                         lang.pick("重启", "Restarts"),
                         lang.pick("详情", "Detail"),
                     ];
-                    let widths = [150.0, 150.0, 90.0, 70.0, 320.0];
+                    let widths = [140.0, 140.0, 84.0, 84.0, 56.0, 300.0];
                     let mut plan_slot: Option<TablePlan> = None;
-                    design::panel_head(ui, lang.pick("模块健康", "Module health"), |ui| {
+                    design::panel_head(ui, lang.pick("功能总控", "Feature control"), |ui| {
                         if !modules.is_empty() {
                             plan_slot = Some(head_table_plan(
                                 ui,
@@ -220,7 +223,13 @@ impl WagApp {
                                 0 => module.name.clone(),
                                 1 => module_chinese_name(&module.name).to_string(),
                                 2 => module_state_text(module.state, lang).to_string(),
-                                3 => module.restarts.to_string(),
+                                3 => module
+                                    .enabled
+                                    .map(|enabled| {
+                                        feature_toggle_button_label(enabled, lang).to_string()
+                                    })
+                                    .unwrap_or_default(),
+                                4 => module.restarts.to_string(),
                                 _ => module_detail_text(&module.detail),
                             },
                             |ui, module, column| match column {
@@ -239,6 +248,40 @@ impl WagApp {
                                     design::chip(ui, module_state_text(module.state, lang), tone);
                                 }
                                 3 => {
+                                    let Some(enabled) = module.enabled else {
+                                        ui.label(
+                                            design::muted("—").color(design::pal(ui).text3),
+                                        );
+                                        return;
+                                    };
+                                    let label = feature_toggle_button_label(enabled, lang);
+                                    let response = ui
+                                        .add_enabled_ui(!op_in_flight, |ui| {
+                                            design::button(ui, label)
+                                        })
+                                        .inner;
+                                    if module.name == "dns-monitor" && !enabled {
+                                        let (confirmed, _) = design::confirm_popup_state(
+                                            ui,
+                                            &response,
+                                            "health_dns_monitor_enable",
+                                            lang.pick(
+                                                "开启后将启动独立 Npcap 抓包，仅解析 DNS 元数据（域名/TTL/绕过目标），不保存原始报文、不改变流量统计口径；启用后需重新确认隐私边界。",
+                                                "Enabling starts a separate Npcap capture for DNS metadata only (domains/TTL/bypass target); raw packets are not stored and traffic statistics are unchanged.",
+                                            ),
+                                            lang.pick("确认开启", "Confirm enable"),
+                                            lang.pick("取消", "Cancel"),
+                                        );
+                                        if confirmed {
+                                            toggle_request =
+                                                Some((module.name.clone(), true));
+                                        }
+                                    } else if response.clicked() {
+                                        toggle_request =
+                                            Some((module.name.clone(), !enabled));
+                                    }
+                                }
+                                4 => {
                                     design::num_cell(ui, module.restarts.to_string());
                                 }
                                 _ => {
@@ -261,6 +304,9 @@ impl WagApp {
             ServiceState::Connecting => {
                 ui.label(lang.pick("正在连接服务…", "Connecting to service…"));
             }
+        }
+        if let Some((feature, enabled)) = toggle_request {
+            self.spawn_feature_toggle(&feature, enabled);
         }
     }
 }
