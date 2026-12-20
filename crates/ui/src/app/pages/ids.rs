@@ -297,6 +297,7 @@ impl WagApp {
             ),
         ];
         let mut add_suppression = false;
+        let mut open_ip_detail: Option<String> = None;
         match selected_tab {
             IdsListTab::Alerts => {
                 let alerts_new = view.as_ref().map(|v| v.status.alerts_new).unwrap_or(0);
@@ -409,6 +410,7 @@ impl WagApp {
                                 let minutes = self.ids_block_minutes_input;
                                 let ip_ownership_enabled = self.ip_ownership_enabled;
                                 let ip_ownership = &self.ip_ownership;
+                                let ip_geo = &self.ip_geo;
                                 let list_h = list_height(ui);
                                 let Some(plan) = plan_slot else {
                                     return;
@@ -482,26 +484,16 @@ impl WagApp {
                                                 alert.remote_address.as_deref(),
                                                 alert.remote_port,
                                             );
-                                            let response = ui.add(
-                                                egui::Label::new(design::mono(remote.clone()))
-                                                    .show_tooltip_when_elided(false),
+                                            remote_ip_cell(
+                                                ui,
+                                                lang,
+                                                &remote,
+                                                alert.remote_address.as_deref().unwrap_or(""),
+                                                ip_ownership_enabled,
+                                                ip_ownership,
+                                                ip_geo,
+                                                &mut open_ip_detail,
                                             );
-                                            let mut tip = remote.clone();
-                                            if let Some(extra) = alert
-                                                .remote_address
-                                                .as_deref()
-                                                .and_then(|ip| {
-                                                    ownership_tooltip(
-                                                        lang,
-                                                        ip_ownership_enabled,
-                                                        ip_ownership,
-                                                        ip,
-                                                    )
-                                                })
-                                            {
-                                                tip = format!("{remote}\n{extra}");
-                                            }
-                                            response.hover_tip(tip);
                                         }
                                     },
                                     |alert, response| {
@@ -665,6 +657,9 @@ impl WagApp {
                     }
                 });
             }
+        }
+        if let Some(ip) = open_ip_detail {
+            self.ip_detail = Some(ip);
         }
         if next_tab != selected_tab {
             self.ids_list_tab = next_tab;

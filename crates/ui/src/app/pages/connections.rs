@@ -11,6 +11,8 @@ impl WagApp {
         let companies = self.company_cache.clone();
         let ip_ownership_enabled = self.ip_ownership_enabled;
         let ip_ownership = &self.ip_ownership;
+        let ip_geo = &self.ip_geo;
+        let mut open_ip_detail: Option<String> = None;
         let view_width = ui.available_width();
         let cell_margin_x = ui.visuals().table.cell_margin.sum().x;
 
@@ -426,18 +428,16 @@ impl WagApp {
                                         }),
                                         ConnectionColumn::Remote => row.col(|ui| {
                                             let remote = conn.remote.to_string();
-                                            let response = ui.add(
-                                                egui::Label::new(design::mono(remote))
-                                                    .show_tooltip_when_elided(false),
-                                            );
-                                            if let Some(tip) = ownership_tooltip(
+                                            remote_ip_cell(
+                                                ui,
                                                 lang,
+                                                &remote,
+                                                &conn.remote.ip().to_string(),
                                                 ip_ownership_enabled,
                                                 ip_ownership,
-                                                &conn.remote.ip().to_string(),
-                                            ) {
-                                                response.hover_tip(tip);
-                                            }
+                                                ip_geo,
+                                                &mut open_ip_detail,
+                                            );
                                         }),
                                         ConnectionColumn::State => row.col(|ui| {
                                             design::chip(
@@ -480,6 +480,9 @@ impl WagApp {
                 });
         }
         });
+        if let Some(ip) = open_ip_detail {
+            self.ip_detail = Some(ip);
+        }
         if let Some((column, ascending)) = pending_summary_sort {
             self.summary_sort_column = Some(column);
             self.summary_sort_ascending = ascending;

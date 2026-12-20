@@ -1,6 +1,6 @@
 # 术语表
 
-- 最后校验：2026-12-20
+- 最后校验：2026-12-21
 
 > 唯一作用「词 → 代码位置」；一行一实体；别名列收用户原话；锚不到代码的概念进 `README.md`「核心术语」。
 
@@ -60,7 +60,9 @@
 | DNS 绕过 | 「DNS bypass」 | `crates/dnsmon/src/bypass.rs:BypassDetector` | 出站端口 53/853 且远端不在本机系统 DNS 列表的元数据观测，只计数不阻断 | 系统 DNS 正常查询 |
 | DNS TTL 追踪 | 「TTL tracker」「short/suspicious」 | `crates/dnsmon/src/ttl.rs:TtlTracker` | UDP/53 DNS 响应域名最小 TTL 聚合；短 <=60s，suspicious=短且 IP 变化或 TTL 差 >=60 | 缓存命中本身 |
 | 独立 DNS 监控 | 「独立可选 DNS 监控」 | `crates/svc/src/dns_monitor.rs:DnsMonitorService` | 默认关闭的独立 Npcap 会话，统计 DNS 绕过与 TTL，仅保存开关、不落原始报文 | 流量统计/审计 DNS 记录 |
-| IP 归属 | 「Team Cymru」「whois.cymru.com」 | `crates/ui/src/ip_ownership.rs:IpOwnershipService` | 默认关闭的界面后台 WHOIS 查询，仅发送公网 IP，结果缓存后用于远端 IP tooltip | 本地地址判定/未开启 |
+| IP 归属 | 「Team Cymru」「whois.cymru.com」 | `crates/ui/src/ip_ownership.rs:IpOwnershipService` | 默认关闭的界面后台 WHOIS 查询，仅发送公网 IP，结果缓存后用于远端 IP 提示并补充 ASN、网段、注册局 | 本地地址判定/未开启；IP 地理位置 |
+| IP 地理位置 | 「可视化显示 IP 的地理位置」「IP 地图」「IP 详情弹窗」「基础信息/地理位置」 | `crates/ui/src/ip_geo.rs:IpGeoService` | 开启后通过 ipwho.is 查询公网 IP 实际接入地、运营商与经纬度，并在详情弹窗中用离线矢量地图展示 | IP 归属；在线地图瓦片 |
+| 离线矢量地图 | 「离线地图」「矢量地图」「省界线/城市点位」 | `crates/ui/src/ip_geo/map.rs:paint_map` | 基于内嵌 Natural Earth 国家、省界与城市数据在 egui 中本地绘制的可缩放地图，不发起瓦片或静态图请求 | 在线地图瓦片/静态图 |
 | 健康度 | 「health page」 | `crates/ui/src/app/pages/health.rs:health_page` | 只读汇总进程监控、DNS 绕过/TTL、检测摘要与模块健康，并提供功能总控开关，模块状态区分已关闭/未采集/异常/停止 | 联网权限/设置页 |
 | 程序画像 | 「Program profile」 | `crates/processmon/src/profile.rs:ProgramProfile` | 服务端记录程序路径/首次最近时间/运行次数/子进程/端口/域名/LOLBin 规则，供联网权限页聚合；界面不再单独展示画像页 | 进程表快照；联网权限 |
 | 虚拟网卡过滤 | 「virtual adapter filter」 | `crates/lan/src/environment.rs:is_virtual_adapter` | 按名称/描述关键词排除虚拟适配器（VPN 保留），用于局域网抓包与主动扫描 | 流量统计网卡选择 |

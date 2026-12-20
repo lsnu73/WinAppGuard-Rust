@@ -101,10 +101,10 @@ impl WagApp {
                 design::panel_head(ui, lang.pick("网络与隐私", "Network & privacy"), |_| {});
                 design::form_grid(ui, |grid| {
                     grid.item(
-                        lang.pick("IP 归属查询", "IP ownership lookup"),
+                        lang.pick("IP 地理位置与归属", "IP geolocation & ownership"),
                         Some(lang.pick(
-                            "Team Cymru WHOIS · 默认关闭；开启后仅向 whois.cymru.com:43 发送公网 IP。",
-                            "Team Cymru WHOIS · off by default; only public IPs are sent to whois.cymru.com:43.",
+                            "IP 地理位置与归属 · 默认关闭；开启后仅向 ipwho.is:443 与 whois.cymru.com:43 发送公网 IP。",
+                            "IP geolocation & ownership · off by default; only public IPs are sent to ipwho.is:443 and whois.cymru.com:43.",
                         )),
                         |ui| {
                             ui.vertical(|ui| {
@@ -112,7 +112,10 @@ impl WagApp {
                                 if ui
                                     .checkbox(
                                         &mut ip_enabled,
-                                        lang.pick("启用 IP 归属查询", "Enable IP ownership lookup"),
+                                        lang.pick(
+                                            "启用 IP 地理位置与归属查询",
+                                            "Enable IP geolocation & ownership lookup",
+                                        ),
                                     )
                                     .changed()
                                 {
@@ -128,8 +131,8 @@ impl WagApp {
                                     ui.colored_label(
                                         design::pal(ui).warn,
                                         lang.pick(
-                                            "隐私提示：开启后，程序只会把公网 IP 发送到 whois.cymru.com:43（TCP）用于查询 AS/国家/网段；私有、回环、链路本地、组播等地址绝不会发送。默认关闭，关闭时不会产生任何网络流量。",
-                                            "Privacy: when enabled, only public IPs are sent to whois.cymru.com:43 (TCP) to look up AS/country/prefix; private, loopback, link-local and multicast addresses are never sent. Off by default with zero network traffic.",
+                                            "隐私提示：开启后，程序只会把公网 IP 发送到 ipwho.is:443（HTTPS，查询地理位置/运营商/经纬度）与 whois.cymru.com:43（TCP，查询 ASN/网段）；私有、回环、链路本地、组播等地址绝不会发送。地图在本地离线绘制，不产生额外请求。默认关闭，关闭时不会产生任何网络流量。",
+                                            "Privacy: when enabled, only public IPs are sent to ipwho.is:443 (HTTPS, for geolocation/ISP/coordinates) and whois.cymru.com:43 (TCP, for ASN/prefix); private, loopback, link-local and multicast addresses are never sent. The map is drawn locally offline with no extra requests. Off by default with zero network traffic.",
                                         ),
                                     );
                                     ui.horizontal(|ui| {

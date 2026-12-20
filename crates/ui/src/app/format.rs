@@ -1,9 +1,11 @@
 use super::*;
+use crate::ip_geo::{combined_ip_tooltip, IpGeoService};
 
 pub(crate) fn ownership_tooltip(
     lang: Lang,
     enabled: bool,
-    service: &IpOwnershipService,
+    ownership: &IpOwnershipService,
+    geo: &IpGeoService,
     raw_ip: &str,
 ) -> Option<String> {
     if !enabled {
@@ -15,24 +17,57 @@ pub(crate) fn ownership_tooltip(
         .parse::<std::net::IpAddr>()
         .ok()?;
     let key = ip.to_string();
-    match service.lookup_or_enqueue(&key) {
-        Some(info) => {
-            let text = info.tooltip_text(lang == Lang::Zh);
-            if text.is_empty() {
-                None
-            } else {
-                Some(text)
+    let ownership_info = ownership.lookup_or_enqueue(&key);
+    let geo_info = geo.lookup_or_enqueue(&key);
+    Some(combined_ip_tooltip(
+        lang == Lang::Zh,
+        ownership_info.as_ref(),
+        geo_info.as_ref(),
+    ))
+}
+
+/// 远端 IP 单元格：开启归属查询时可悬浮查看合并信息、点击打开地理位置详情弹窗。
+pub(crate) fn remote_ip_cell(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    display: &str,
+    raw_ip: &str,
+    enabled: bool,
+    ownership: &IpOwnershipService,
+    geo: &IpGeoService,
+    open_detail: &mut Option<String>,
+) -> egui::Response {
+    let parsed = raw_ip
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .parse::<std::net::IpAddr>()
+        .ok();
+    let interactive = enabled && parsed.is_some();
+    let mut text = crate::design::mono(display.to_string());
+    if interactive {
+        text = text.color(crate::design::pal(ui).accent);
+    }
+    let mut label = egui::Label::new(text).show_tooltip_when_elided(false);
+    if interactive {
+        label = label.sense(egui::Sense::click());
+    }
+    let mut response = ui.add(label);
+    if enabled && parsed.is_some() {
+        response = response.on_hover_ui(|ui| {
+            if let Some(tip) = ownership_tooltip(lang, true, ownership, geo, raw_ip) {
+                crate::design::interactive_tooltip(ui, tip);
+            }
+        });
+    }
+    if interactive {
+        response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            if let Some(ip) = parsed {
+                *open_detail = Some(ip.to_string());
             }
         }
-        None => Some(format!(
-            "{}\n{}",
-            lang.pick(
-                "IP 归属（来源：whois.cymru.com）",
-                "IP ownership (source: whois.cymru.com)",
-            ),
-            lang.pick("查询中…", "Looking up…")
-        )),
     }
+    response
 }
 
 pub(crate) fn format_remote(address: Option<&str>, port: u32) -> String {

@@ -45,10 +45,11 @@
 | `crates/svc/src/scm.rs` | [服务运行时](features/服务运行时/服务运行时.md) | — | Windows 服务安装/启停/卸载与分派器 |
 | `crates/svc/src/selftest.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 控制面协议 | 临时管道端到端自检 |
 | `crates/ui/src/main.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 图形入口、单实例与 `--check` |
-| `crates/ui/src/app.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 规则管理与严格模式、联网权限、健康度与程序画像、反扫描、局域网安全、状态与日志存储、测试数据清理 | 应用状态 `WagApp`（含规则编辑器 `RuleEditorState`/进程选择状态）、帧循环、页面路由与按钮入口；页面在 `crates/ui/src/app/pages/`，通用逻辑在 `app/{table,labels,format,menus,lan_tables,background,queries,shell,tooltips}.rs` |
-| `crates/ui/src/app/pages/mod.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 页面列表页签切换 `tab_switch` 与列表剩余高度 `list_height` |
+| `crates/ui/src/app.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 规则管理与严格模式、联网权限、健康度与程序画像、反扫描、局域网安全、状态与日志存储、测试数据清理、IP归属查询 | 应用状态 `WagApp`（含规则编辑器 `RuleEditorState`/进程选择状态、IP 详情弹窗 `ip_detail`/`ip_map_view`）、帧循环、页面路由与按钮入口；页面在 `crates/ui/src/app/pages/`，通用逻辑在 `app/{table,labels,format,menus,lan_tables,background,queries,shell,tooltips}.rs` |
+| `crates/ui/src/app/pages/mod.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | IP归属查询 | 页面列表页签切换 `tab_switch`、列表剩余高度 `list_height` 与 `ip_detail` 页面模块声明 |
 | `crates/ui/src/app/tooltips.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 防护、IDS、网络检测、事件链、局域网安全、审计与DNS记录、本机配置完整性 | 专业标签与统计指标 tooltip 文案 `Tip`、`tip_text` |
-| `crates/ui/src/app/pages/connections.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | `connections_page` 连接页筛选/汇总/列显隐/右键菜单 |
+| `crates/ui/src/app/pages/connections.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | IP归属查询 | `connections_page` 连接页筛选/汇总/列显隐/右键菜单；远端 IP 经 `remote_ip_cell` 挂接归属提示与详情弹窗 |
+| `crates/ui/src/app/pages/ip_detail.rs` | [IP归属查询](features/IP归属查询/IP归属查询.md) | 界面外壳与连接扫描 | `ip_detail_modal` 弹窗、`render_basic_info` 六项基础信息、`render_location_map` 地图滚轮缩放/拖拽平移/双击复位与 `info_cell` |
 | `crates/ui/src/app/pages/health.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 健康度与程序画像 | `health_page` 健康度卡片、检测摘要、模块健康表与功能总控开关 |
 | `crates/ui/src/app/pages/profiles.rs` | [联网权限](features/联网权限/联网权限.md) | 界面外壳与连接扫描 | `profiles_page`、`apply_optimistic_permission_action`；右键“添加规则…”经 `open_rule_editor_from` 预填打开规则编辑器 |
 | `crates/ui/src/app/pages/protection.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 本机配置完整性、反扫描 | `protection_page`、`config_integrity_section`、`antiscan_section`；列表页签与右键封禁 |
@@ -57,14 +58,14 @@
 | `crates/ui/src/app/pages/logs.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | 界面外壳与连接扫描 | `logs_page` 记录页统计、即时搜索与气泡清空 |
 | `crates/ui/src/app/pages/dns.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | 界面外壳与连接扫描 | `dns_page` 采集开关提示、中文状态列与气泡清空 |
 | `crates/ui/src/app/pages/traffic.rs` | [流量统计](features/流量统计/流量统计.md) | 界面外壳与连接扫描 | `traffic_page` 流量曲线与表格 |
-| `crates/ui/src/app/pages/ids.rs` | [IDS](features/IDS检测/IDS检测.md) | 界面外壳与连接扫描 | `ids_page` IDS 设置、告警/抑制规则页签与右键处置 |
-| `crates/ui/src/app/pages/network_detection.rs` | [网络检测](features/网络检测/网络检测.md) | 界面外壳与连接扫描 | `network_detection_page` 弹性设置、网卡下拉、告警/封禁页签与右键解除 |
+| `crates/ui/src/app/pages/ids.rs` | [IDS](features/IDS检测/IDS检测.md) | 界面外壳与连接扫描、IP归属查询 | `ids_page` IDS 设置、告警/抑制规则页签与右键处置；远端 IP 经 `remote_ip_cell` 挂接归属提示与详情弹窗 |
+| `crates/ui/src/app/pages/network_detection.rs` | [网络检测](features/网络检测/网络检测.md) | 界面外壳与连接扫描、IP归属查询 | `network_detection_page` 弹性设置、网卡下拉、告警/封禁页签与右键解除；远端 IP 经 `remote_ip_cell` 挂接归属提示与详情弹窗 |
 | `crates/ui/src/app/pages/incidents.rs` | [事件链](features/事件链/事件链.md) | 界面外壳与连接扫描 | `incidents_page`、`incident_banner_bar`；事件链启用开关与 Story 开关 |
 | `crates/ui/src/app/pages/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/首次联网拦截询问.md) | 界面外壳与连接扫描 | `first_request_window` 独立视口与弹窗纯函数；“添加规则…”按钮经 `rule_editor_prefill` 预填并打开规则编辑器 |
 | `crates/ui/src/app/pages/settings.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 测试数据清理、IP归属查询 | `settings_page` 设置与清理入口 |
 | `crates/ui/src/app/table.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 通用表格计划、列显隐/排序、连接列集合与 `head_table_plan` |
 | `crates/ui/src/app/labels.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 规则管理与严格模式、健康度与程序画像、IDS、网络检测、事件链、反扫描 | 模块名与本地化显示名、规则标签/校验/编辑回填与 DTO 构造、规则筛选 `rule_matches_filters`、分组 `collect_rule_groups`/`auto_rule_group`、预填 `rule_editor_prefill`、冲突详情 `conflicts_for_rule`/`conflict_rule_detail_rows`、功能总控按钮文案、告警/规则/反扫描/事件链状态标签与列表过滤纯函数 |
-| `crates/ui/src/app/format.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 审计与DNS记录、本机配置完整性、流量统计、IP归属查询 | 时间/字节/范围格式化、DNS 状态码映射、配置生效范围 SID/网卡名称解析与流量曲线 |
+| `crates/ui/src/app/format.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 审计与DNS记录、本机配置完整性、流量统计、IP归属查询 | 时间/字节/范围格式化、DNS 状态码映射、配置生效范围 SID/网卡名称解析、流量曲线，以及 IP 归属合并提示 `ownership_tooltip` 与点击入口 `remote_ip_cell` |
 | `crates/ui/src/app/menus.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 联网权限、反扫描、IDS、网络检测、局域网安全 | 连接/联网权限与各列表行右键菜单，通过提权写命令处置规则、告警与封禁；规则写请求携带 `auto_rule_group` 分组，“添加规则…”经 `rule_editor_prefill` 预填编辑器 |
 | `crates/ui/src/app/lan_tables.rs` | [局域网安全](features/局域网安全/局域网安全.md) | 界面外壳与连接扫描 | 局域网事件/封禁表格构造与渲染 |
 | `crates/ui/src/app/background.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 测试数据清理、健康度与程序画像 | `poll_background`、刷新调度、写操作线程、功能总控 `spawn_feature_toggle`/`reset_feature_input_sync` 与清理入口 |
@@ -199,7 +200,11 @@
 | `crates/svc/src/dns_monitor.rs` | [独立DNS监控](features/独立DNS监控/独立DNS监控.md) | [测试数据清理](features/测试数据清理/测试数据清理.md)、[服务运行时](features/服务运行时/服务运行时.md) | DnsMonitorService 独立 Npcap 会话、状态、统计清空与模块（order 45）；测试在 `crates/svc/src/dns_monitor/tests.rs` |
 | `crates/lan/src/environment.rs` | [局域网安全](features/局域网安全/局域网安全.md) | — | 虚拟网卡过滤、网关/DHCP 环境快照 |
 | `crates/lan/src/scan.rs` | [局域网安全](features/局域网安全/局域网安全.md) | [局域网安全](features/局域网安全/局域网安全.md) | 有界主机枚举、ICMP 主动扫描与 NetBIOS 名称解析 |
-| `crates/ui/src/ip_ownership.rs` | [IP归属查询](features/IP归属查询/IP归属查询.md) | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | Team Cymru WHOIS 后台查询、隐私过滤与缓存 |
+| `crates/ui/src/ip_ownership.rs` | [IP归属查询](features/IP归属查询/IP归属查询.md) | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | Team Cymru WHOIS 后台查询、隐私过滤 `is_queryable`/`canonical_key` 与缓存 |
+| `crates/ui/src/ip_geo.rs` | [IP归属查询](features/IP归属查询/IP归属查询.md) | 界面外壳与连接扫描 | ipwho.is 地理位置查询、WinHTTP 请求、缓存、经纬度/ASN/广播地址格式化、六项详情与合并 tooltip |
+| `crates/ui/src/ip_geo/map.rs` | [IP归属查询](features/IP归属查询/IP归属查询.md) | — | 离线矢量地图视窗、缩放/平移、省界与城市阈值、耳切三角剖分 `ear_clip` 与绘制 `paint_map` |
+| `crates/ui/src/ip_geo/detail.rs` | [IP归属查询](features/IP归属查询/IP归属查询.md) | — | 内嵌详细地图二进制解析 `parse_detail_map`/`detail_map`，省界环与城市点位 |
+| `crates/ui/src/ip_geo/map_data.rs` | [IP归属查询](features/IP归属查询/IP归属查询.md) | — | Natural Earth 1:50m 国家边界与中文名静态数据，供离线地图绘制 |
 | `crates/contracts/src/features.rs` | [健康度与程序画像](features/健康度与程序画像/健康度与程序画像.md) | [控制面协议](features/控制面协议/控制面协议.md) | 功能总控可切换名单 `TOGGLEABLE_FEATURES`、`FeatureSwitchRequest`、`FeatureSwitchResult` |
 | `crates/contracts/src/iprange.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | [控制面协议](features/控制面协议/控制面协议.md) | 目标 IP 单地址/CIDR/起止范围规范化 `parse_ip_range_entry`、范围重叠 `ip_ranges_overlap` 与排除差集 `subtract_ip_ranges`/`full_ip_ranges`/`ip_range_entry_from_bounds` |
 | `crates/rules/src/conflicts.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 策略与旧规则冲突检测 `detect_conflicts`；按扣除排除 IP 后的剩余范围计算重叠 |

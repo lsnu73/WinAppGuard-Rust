@@ -1,6 +1,7 @@
 use crate::autostart;
 use crate::elevation;
 use crate::i18n::{Lang, Text};
+use crate::ip_geo::IpGeoService;
 use crate::ip_ownership::IpOwnershipService;
 use crate::p1::{
     filtered_connections, sort_summaries, summarize_connections, ConnectionFilter, SortColumn,
@@ -797,6 +798,9 @@ pub struct WagApp {
     dns_monitor_error: Option<String>,
     dns_monitor_confirm_enable: bool,
     ip_ownership: IpOwnershipService,
+    ip_geo: IpGeoService,
+    ip_detail: Option<String>,
+    ip_map_view: Option<(String, crate::ip_geo::map::MapViewport)>,
     ip_ownership_enabled: bool,
     ip_ownership_notice_shown: bool,
     ip_ownership_confirm: bool,
@@ -1078,6 +1082,9 @@ impl WagApp {
             dns_monitor_error: None,
             dns_monitor_confirm_enable: false,
             ip_ownership: IpOwnershipService::new(),
+            ip_geo: IpGeoService::new(),
+            ip_detail: None,
+            ip_map_view: None,
             ip_ownership_enabled,
             ip_ownership_notice_shown,
             ip_ownership_confirm: false,
@@ -1252,6 +1259,7 @@ impl eframe::App for WagApp {
         }
         self.toast_overlay(ui);
         self.first_request_window(ui.ctx());
+        self.ip_detail_modal(ui);
     }
 }
 

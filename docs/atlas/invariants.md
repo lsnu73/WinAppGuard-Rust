@@ -171,11 +171,11 @@
   - 代码索引：见 [features/独立DNS监控/独立DNS监控.md](features/独立DNS监控/独立DNS监控.md)
   - 修订缘由：由用户选择“独立可选 DNS 监控，默认关闭”。
 
-- **INV-029** IP 归属查询默认关闭且必须显式确认开启；只允许连接固定 `whois.cymru.com:43`（TCP）并发送公网 IP 字符串（每批最多 50 个），不得发送进程/路径/PID/端口或私网信息；私有、回环、链路本地、CGNAT、组播与保留地址必须在本地判定 `LocalOnly` 且不出网；查询不得阻塞 UI。
-  - 违反代价：默认外连或发送内网地址会泄露主机拓扑；UI 阻塞会卡死界面。
-  - 强制点：`crates/ui/src/app.rs:UiSettings` 默认 `ip_ownership_enabled=false` 且设置页需确认；`crates/ui/src/ip_ownership.rs:is_queryable` 过滤非公网地址、`build_request` 仅 IP、`IpOwnershipService` 后台 worker 与 2000 条缓存；`ownership_tooltip` 关闭时直接返回 None。
+- **INV-029** IP 归属与地理位置查询默认关闭且必须显式确认开启；只允许连接固定 `whois.cymru.com:43`（TCP，公网 IP 字符串，每批最多 50 个）与 `ipwho.is:443`（HTTPS，单个公网 IP），不得发送进程/路径/PID/端口或私网信息；私有、回环、链路本地、CGNAT、组播与保留地址必须在本地判定 `LocalOnly` 且不出网；地图必须由内嵌数据本地绘制，不得请求瓦片或静态图；查询不得阻塞 UI。
+  - 违反代价：默认外连、发送内网地址或新增地图请求会泄露主机拓扑与查看位置；UI 阻塞会卡死界面。
+  - 强制点：`crates/ui/src/app.rs:UiSettings` 默认 `ip_ownership_enabled=false` 且设置页需确认；`crates/ui/src/ip_ownership.rs:is_queryable` 过滤非公网地址、`build_request` 仅 IP、`IpOwnershipService` 后台 worker 与 2000 条缓存；`crates/ui/src/ip_geo.rs:IpGeoService::lookup_or_enqueue` 复用 `is_queryable`、`parse_geo_response` 校验响应、`https_get` 固定主机；`crates/ui/src/ip_geo/map.rs:paint_map` 只读 `detail_map` 与内嵌国家数据；`crates/ui/src/app/format.rs:remote_ip_cell`、`ownership_tooltip` 与 `crates/ui/src/app/pages/ip_detail.rs:ip_detail_modal` 关闭时不调用查询。
   - 代码索引：见 [features/IP归属查询/IP归属查询.md](features/IP归属查询/IP归属查询.md)
-  - 修订缘由：由用户选择“默认关闭、用户显式开启”。
+  - 修订缘由：由用户选择“默认关闭、用户显式开启”；新增 ipwho.is 地理位置来源、离线矢量地图与详情弹窗后同步固定主机列表、地图本地绘制要求与展示入口强制点。
 
 - **INV-030** 局域网主动扫描必须后台单飞执行并可停止，按每适配器最多 1024 主机枚举、250ms 探测/并发 32；扫描与抓包必须排除虚拟网卡（Hyper-V/vEthernet/VMware/VirtualBox/WSL/Docker/loopback/Bluetooth/Npcap Loopback，VPN 保留）；网关/DHCP 快照只读采集，不修改系统网络配置；设备/网关/DHCP 的 trusted 标记由信任列表计算，受信任 MAC 抑制 DHCP 告警/自动封禁。
   - 违反代价：同步扫描阻塞控制面/界面；无界枚举或抓虚拟网卡造成资源消耗与重复发现；自动修改网络配置会断网。

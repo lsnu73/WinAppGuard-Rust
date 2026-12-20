@@ -57,7 +57,7 @@ corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、dns
 | `crates/protected/` | ECDSA P-256 CNG 密钥/签名/验签、DPAPI、所有者 ACL/SDDL、ProtectedStore 生命周期与旧版配置/PKCS#8 兼容 | 服务管道、SCM、规则/检测业务 |
 | `crates/rules/` | 程序/IP/文件夹规则与通用策略规则模型、规则冲突检测、规则名、到期与作用域编码、分组清理、导入导出文档、文件夹 `.exe` 快照扫描、严格模式放行名单规划 | WFP 会话调用、服务持久化、UI 控件状态 |
 | `crates/svc/` | 服务入口与 SCM 集成、模块宿主（18 模块，含 order 45 dns-monitor）、控制面管道服务器（含受保护签名）、命令路由、规则/功能总控/审计/DNS/独立 DNS 监控/配置/流量/新程序/反扫描/局域网/进程/网络封禁/首次请求/IDS/网络检测/事件链服务、受保护运行时、迁移、提权助手、自检 | UI 渲染、规则展示、界面直连数据库 |
-| `crates/ui/` | egui 应用外壳（12 页，含规则/健康度/联网权限）、统一 5 秒刷新调度、顶部菜单无页名标题、规则页与页签弹窗/进程选择窗口/系统文件对话框、健康度功能总控开关、连接页筛选/汇总/列显示/横向滚动/右键阻止菜单/公司名悬浮/签名缓存、通用列表最小宽度/排序三角/列显示/横向滚动/内部滚动、列表页签内嵌面板标题、列表行右键菜单与气泡确认、防护/IDS/网络检测无外层滚动、底部状态栏模块状态悬浮网格、专业设置与统计标签 tooltip、联网权限页防火墙开关与白名单右键菜单、独立视口联网申请弹窗（主窗口隐藏仍显示）、记录页、DNS 页、流量 10 分钟曲线与并排统计、防护配置完整性/反扫描/局域网安全子页、IDS/网络检测/事件链页、IP 归属后台查询与设置、CLI/doctor/诊断包、受保护签名器初始化、提权调用、开机自启、托盘（原版 app.ico）、主题三档跟随系统、本地化、设置持久化 | 直接调用 WFP、直接打开 SQLite 或服务端数据文件、直接加载 Npcap（IP 归属固定只连 whois.cymru.com:43 且默认关闭）、收集 protected-mode 私钥 |
+| `crates/ui/` | egui 应用外壳（12 页，含规则/健康度/联网权限）、统一 5 秒刷新调度、顶部菜单无页名标题、规则页与页签弹窗/进程选择窗口/系统文件对话框、健康度功能总控开关、连接页筛选/汇总/列显示/横向滚动/右键阻止菜单/公司名悬浮/签名缓存、通用列表最小宽度/排序三角/列显示/横向滚动/内部滚动、列表页签内嵌面板标题、列表行右键菜单与气泡确认、防护/IDS/网络检测无外层滚动、底部状态栏模块状态悬浮网格、专业设置与统计标签 tooltip、联网权限页防火墙开关与白名单右键菜单、独立视口联网申请弹窗（主窗口隐藏仍显示）、记录页、DNS 页、流量 10 分钟曲线与并排统计、防护配置完整性/反扫描/局域网安全子页、IDS/网络检测/事件链页、IP 归属与地理位置后台查询、离线矢量地图详情弹窗与设置、CLI/doctor/诊断包、受保护签名器初始化、提权调用、开机自启、托盘（原版 app.ico）、主题三档跟随系统、本地化、设置持久化 | 直接调用 WFP、直接打开 SQLite 或服务端数据文件、直接加载 Npcap（IP 归属与地理位置固定只连 whois.cymru.com:43 与 ipwho.is:443，默认关闭；地图只读内嵌数据）、收集 protected-mode 私钥 |
 | `docs/` | 重写分析与基线文档、本 atlas 项目地图 | 生成的 API 文档或临时草稿 |
 | `tools/` | PowerShell 内存测量脚本 | 业务运行时逻辑 |
 
@@ -65,7 +65,7 @@ corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、dns
 
 | 库 | 用途 | 引入原因（一句话） | 注意事项 |
 |---|---|---|---|
-| `windows-sys` 0.61 | 直接调用 Win32 API | 保持零额外运行时依赖并精确控制句柄和 WFP 结构 | 各 crate 只开所需 feature；原始句柄需 RAII 封装 |
+| `windows-sys` 0.61 | 直接调用 Win32 API 与 WinHTTP | 保持零额外运行时依赖并精确控制句柄、WFP 结构与 HTTPS 请求 | 各 crate 只开所需 feature；原始句柄需 RAII 封装；UI 的 WinHTTP 用于固定主机地理查询，测试进程可能被本机防火墙拦截 |
 | `eframe` / `egui_extras` 0.38 | 桌面窗口、虚拟化表格 | 比 WinForms 常驻内存低且纯 Rust | 0.38 的 `eframe::App` 必须实现 `ui` 方法；字体需自行挂 CJK 回退 |
 | `tray-icon` 0.25 | 系统托盘图标与菜单 | 提供 Windows 托盘入口与显示/退出动作 | 默认特性关闭；事件通过全局 receiver 在主循环轮询 |
 | `serde` / `serde_json` | 协议帧、状态与事件序列化 | 与 IPC JSON 负载一致，便于调试 | 帧长度上限 4 MiB（与原版 ServiceProtocol.MaxMessageBytes 一致）；枚举字符串是协议的一部分 |
@@ -74,6 +74,7 @@ corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、dns
 | `rusqlite` 0.32（bundled） | SQLite 审计/DNS/流量累计仓储 | 无需系统预装 SQLite，事务/索引/迁移可控 | 仅服务进程打开；bundled 需要本机 C 编译器构建 |
 | Npcap（运行时 DLL） | 网卡抓包与包头解析 | 唯一字节/包流量口径，并复用于反扫描 TCP/UDP/ICMP、局域网帧抓包、可选独立 DNS 监控与网络检测设备枚举 | 需用户安装 Npcap；通过 `LoadLibraryW` 动态加载，不做静态链接；各服务使用独立会话 |
 | Suricata（可选外部 exe） | 网络被动检测告警 | 复用规则生态；不随仓库分发 | 默认关闭，按 settings/`WAG_SURICATA_EXE` 查找，缺失只记录 last_error；不自动更新规则 |
+| `ipwho.is`（第三方 HTTPS 服务） | IP 地理位置、运营商、ASN 与经纬度查询 | 免 Key 且返回实际接入地，修正 WHOIS 注册国家偏差 | 默认关闭，仅在设置页确认开启后由界面进程发送公网 IP；见 [interfaces.md](interfaces.md) 与 INV-029 |
 | `chrono` 0.4 | 本地时间与日志时间戳 | 日志和备份文件名按本地时间展示 | 状态文件 schema 与时间格式不混用 |
 | Windows CNG/DPAPI | ECDSA P-256、DPAPI 用户级加密 | 受保护模式避免引入第三方密码学依赖 | 旧 C# PKCS#8 私钥需 DER 解析转换；私钥不落日志/诊断包 |
 

@@ -324,6 +324,7 @@ impl WagApp {
             (NetworkListTab::Alerts, NetworkListTab::Alerts.label(lang)),
             (NetworkListTab::Blocks, NetworkListTab::Blocks.label(lang)),
         ];
+        let mut open_ip_detail: Option<String> = None;
         match selected_tab {
             NetworkListTab::Alerts => {
                 let alerts_new = view.as_ref().map(|v| v.status.alerts_new).unwrap_or(0);
@@ -590,6 +591,7 @@ impl WagApp {
                                 let mut clicked_alert: Option<String> = None;
                                 let ip_ownership_enabled = self.ip_ownership_enabled;
                                 let ip_ownership = &self.ip_ownership;
+                                let ip_geo = &self.ip_geo;
                                 let list_h = list_height(ui);
                                 let Some(plan) = plan_slot else {
                                     return;
@@ -662,18 +664,16 @@ impl WagApp {
                                                 Some(&alert.remote_address),
                                                 alert.remote_port,
                                             );
-                                            let response = ui.add(
-                                                egui::Label::new(design::mono(remote))
-                                                    .show_tooltip_when_elided(false),
-                                            );
-                                            if let Some(tip) = ownership_tooltip(
+                                            remote_ip_cell(
+                                                ui,
                                                 lang,
+                                                &remote,
+                                                &alert.remote_address,
                                                 ip_ownership_enabled,
                                                 ip_ownership,
-                                                &alert.remote_address,
-                                            ) {
-                                                response.hover_tip(tip);
-                                            }
+                                                ip_geo,
+                                                &mut open_ip_detail,
+                                            );
                                         }
                                         8 => {
                                             let name = if alert.process_name.trim().is_empty() {
@@ -840,6 +840,9 @@ impl WagApp {
                     }
                 });
             }
+        }
+        if let Some(ip) = open_ip_detail {
+            self.ip_detail = Some(ip);
         }
         if next_tab != selected_tab {
             self.network_list_tab = next_tab;
