@@ -5,11 +5,13 @@ pub(crate) fn permission_row_context_menu(
     program: &NetworkPermissionDto,
     lang: Lang,
     pending: &mut Vec<PendingAction>,
+    open_editor: &mut Option<RuleEditorState>,
 ) {
     let path = program.path.trim();
     if path.is_empty() {
         return;
     }
+    let group = auto_rule_group(path);
     response.container_context_menu(|ui| {
         ui.set_min_width(190.0);
         if program.allowed {
@@ -27,11 +29,15 @@ pub(crate) fn permission_row_context_menu(
             if ui.button(label).clicked() {
                 pending.push(PendingAction {
                     command: RULES_ADD_PROGRAM,
-                    params: json!({"value": path, "action": "allow"}),
+                    params: json!({"value": path, "action": "allow", "group": group.as_str()}),
                     label: format!("{label} {path}"),
                 });
                 ui.close();
             }
+        }
+        if ui.button(lang.pick("添加规则…", "Add rule…")).clicked() {
+            *open_editor = Some(rule_editor_prefill(Some(path), None, None));
+            ui.close();
         }
     });
 }
@@ -40,10 +46,13 @@ pub(crate) fn connection_row_context_menu(
     response: &egui::Response,
     path: &str,
     target_ip: Option<&str>,
+    target_port: Option<u16>,
     lang: Lang,
     pending: &mut Vec<PendingAction>,
+    open_editor: &mut Option<RuleEditorState>,
 ) {
     let path = path.trim();
+    let group = auto_rule_group(path);
     response.container_context_menu(|ui| {
         ui.set_min_width(180.0);
         let block_app_label = lang.pick("取消联网权限", "Revoke network permission");
@@ -55,7 +64,7 @@ pub(crate) fn connection_row_context_menu(
         {
             pending.push(PendingAction {
                 command: RULES_ADD_PROGRAM,
-                params: json!({"value": path, "action": "block"}),
+                params: json!({"value": path, "action": "block", "group": group.as_str()}),
                 label: format!("{block_app_label} {path}"),
             });
             ui.close();
@@ -69,11 +78,19 @@ pub(crate) fn connection_row_context_menu(
             if let Some(ip) = target_ip {
                 pending.push(PendingAction {
                     command: RULES_ADD_PROGRAM,
-                    params: json!({"value": path, "action": "block", "remoteIp": ip}),
+                    params: json!({"value": path, "action": "block", "remoteIp": ip, "group": group.as_str()}),
                     label: format!("{block_ip_label} {ip}"),
                 });
                 ui.close();
             }
+        }
+        if ui.button(lang.pick("添加规则…", "Add rule…")).clicked() {
+            *open_editor = Some(rule_editor_prefill(
+                if path.is_empty() { None } else { Some(path) },
+                target_ip,
+                target_port,
+            ));
+            ui.close();
         }
     });
 }

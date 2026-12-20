@@ -1,10 +1,12 @@
 use super::super::*;
+use crate::design::ResponseTooltipExt as _;
 
 impl WagApp {
     pub(crate) fn connections_page(&mut self, ui: &mut egui::Ui) {
         use crate::design;
         let lang = self.lang;
         let mut pending: Vec<PendingAction> = Vec::new();
+        let mut open_editor: Option<RuleEditorState> = None;
         let signatures = self.signature_cache.clone();
         let companies = self.company_cache.clone();
         let ip_ownership_enabled = self.ip_ownership_enabled;
@@ -240,7 +242,7 @@ impl WagApp {
                                             if let Some(company) =
                                                 company_tooltip(&summary.path, &companies)
                                             {
-                                                response.on_hover_text(company);
+                                                response.hover_tip(company);
                                             }
                                         }),
                                         ConnectionColumn::Pid => row.col(|ui| {
@@ -291,8 +293,10 @@ impl WagApp {
                                     &response,
                                     &summary.path,
                                     summary_context_target_ip(summary).as_deref(),
+                                    None,
                                     lang,
                                     &mut pending,
+                                    &mut open_editor,
                                 );
                             });
                         });
@@ -406,9 +410,9 @@ impl WagApp {
                                             if let Some(company) =
                                                 company_tooltip(&conn.process.path, &companies)
                                             {
-                                                response.on_hover_text(company);
+                                                response.hover_tip(company);
                                             } else if conn.process.path.trim().is_empty() {
-                                                response.on_hover_text(lang.pick(
+                                                response.hover_tip(lang.pick(
                                                     "系统或受保护进程，无法读取映像路径",
                                                     "System or protected process; image path unavailable",
                                                 ));
@@ -432,7 +436,7 @@ impl WagApp {
                                                 ip_ownership,
                                                 &conn.remote.ip().to_string(),
                                             ) {
-                                                response.on_hover_text(tip);
+                                                response.hover_tip(tip);
                                             }
                                         }),
                                         ConnectionColumn::State => row.col(|ui| {
@@ -466,8 +470,10 @@ impl WagApp {
                                     &response,
                                     &conn.process.path,
                                     blockable_target_ip(conn.remote.ip()).as_deref(),
+                                    (conn.remote.port() > 0).then_some(conn.remote.port()),
                                     lang,
                                     &mut pending,
+                                    &mut open_editor,
                                 );
                             });
                         });
@@ -483,6 +489,10 @@ impl WagApp {
             self.sort_column = Some(column);
             self.sort_ascending = ascending;
             ui.ctx().request_repaint();
+        }
+        if let Some(prefill) = open_editor {
+            let ctx = ui.ctx().clone();
+            self.open_rule_editor_from(Some(&ctx), prefill);
         }
         self.flush_actions(pending);
     }

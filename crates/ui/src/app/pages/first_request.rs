@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::design::ResponseTooltipExt as _;
 
 impl WagApp {
     pub(crate) fn first_request_pending_prompt(&self) -> Option<FirstRequestPromptDto> {
@@ -36,6 +37,7 @@ impl WagApp {
             .with_active(true);
         let mut action: Option<&'static str> = None;
         let mut dismiss = false;
+        let mut open_custom_rule = false;
         ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
             if ui.input(|i| i.viewport().close_requested()) {
                 dismiss = true;
@@ -83,7 +85,7 @@ impl WagApp {
                                 for spec in &actions {
                                     let clicked = ui
                                         .button(spec.label)
-                                        .on_hover_text(spec.hint)
+                                        .hover_tip(spec.hint)
                                         .clicked();
                                     if clicked {
                                         action = Some(spec.action);
@@ -91,10 +93,20 @@ impl WagApp {
                                 }
                                 if ui
                                     .button(first_request_dismiss_label(lang))
-                                    .on_hover_text(first_request_dialog_hint(lang))
+                                    .hover_tip(first_request_dialog_hint(lang))
                                     .clicked()
                                 {
                                     dismiss = true;
+                                }
+                                if ui
+                                    .button(lang.pick("添加规则…", "Add rule…"))
+                                    .hover_tip(lang.pick(
+                                        "打开规则编辑器并预填当前程序、目标地址与端口",
+                                        "Open the rule editor with this program, remote address and port prefilled",
+                                    ))
+                                    .clicked()
+                                {
+                                    open_custom_rule = true;
                                 }
                             });
                             ui.add_space(metrics.item_gap);
@@ -110,7 +122,19 @@ impl WagApp {
         if let Some(action) = action {
             self.spawn_first_request_decision(&prompt, action);
         }
-        if dismiss {
+        if open_custom_rule {
+            self.first_request_dismissed.insert(prompt.id.clone());
+            let port = u16::try_from(prompt.remote_port)
+                .ok()
+                .filter(|port| *port > 0);
+            let prefill = rule_editor_prefill(
+                Some(&prompt.process_path),
+                Some(&prompt.remote_address),
+                port,
+            );
+            self.open_rule_editor_from(Some(ctx), prefill);
+            ctx.request_repaint();
+        } else if dismiss {
             self.first_request_dismissed.insert(prompt.id.clone());
             ctx.request_repaint();
         }

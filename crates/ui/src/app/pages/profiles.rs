@@ -5,6 +5,7 @@ impl WagApp {
         use crate::design;
         let lang = self.lang;
         let mut pending: Vec<PendingAction> = Vec::new();
+        let mut open_editor: Option<RuleEditorState> = None;
 
         fn permission_matches(
             program: &NetworkPermissionDto,
@@ -105,8 +106,8 @@ impl WagApp {
                 grid.item_tooltip(
                     lang.pick("允许局域网流量", "Allow LAN traffic"),
                     lang.pick(
-                        "放行私网/链路本地/组播范围，不含回环地址。",
-                        "Allows private/link-local/multicast ranges; loopback excluded.",
+                        "放行私网/链路本地/组播与回环范围。",
+                        "Allows private/link-local/multicast and loopback ranges.",
                     ),
                     |ui| {
                         let check_label = if allow_lan {
@@ -396,7 +397,13 @@ impl WagApp {
                                 });
                             }
                             let response = row.response();
-                            permission_row_context_menu(&response, program, lang, &mut pending);
+                            permission_row_context_menu(
+                                &response,
+                                program,
+                                lang,
+                                &mut pending,
+                                &mut open_editor,
+                            );
                         });
                     });
             });
@@ -406,6 +413,10 @@ impl WagApp {
             for action in &pending {
                 self.apply_optimistic_permission_action(action);
             }
+        }
+        if let Some(prefill) = open_editor {
+            let ctx = ui.ctx().clone();
+            self.open_rule_editor_from(Some(&ctx), prefill);
         }
         self.flush_actions(pending);
     }
