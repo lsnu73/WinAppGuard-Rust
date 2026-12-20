@@ -19,7 +19,7 @@
 - DNS 采集：`crates/svc/src/records/dns.rs:DnsService::start` 为 `corelib::DnsEtwMonitor` 注册写入订阅并启动 ETW 会话；`DnsInner::record_event` 在 `settings.dns_enabled=false` 时丢弃写入，`query` 返回 `enabled` 且 `collecting=running && enabled`；看门狗线程每 30 秒检查 `is_running`，失败会重试并限流记录日志；`crates/corelib/src/dns_etw.rs:on_event` 在 ETW 回调线程按事件发生时的 PID 解析进程路径，读取 `QueryName` 与状态码，只保留有状态码的完成事件，再在锁外逐个通知订阅者并用 `catch_unwind` 隔离订阅者 panic。
 - DNS 状态码：`crates/corelib/src/dns_etw.rs:format_dns_status` 记录时把常见 DNS_STATUS 与 Win32 错误码转为符号名，含 `0x57→INVALID_PARAMETER`、`0x25E5→RECORD_NOT_EXIST` 并把高位 HRESULT 归一到低 16 位；`crates/ui/src/app/format.rs:canonical_dns_status` 同时解析旧记录里的十六进制/十进制状态码与符号名，`dns_status_label` 输出中文或英文含义，`dns_status_tone` 决定状态色，未知数字码显示 `未知错误（0xXXXX）`，未知文本显示 `未知状态（原值）`，悬浮保留原始状态码。
 - 历史仓储：`crates/history/src/lib.rs:HistoryDb::open` 打开 `<服务数据目录>/winappguard.db`，设置 `journal_mode=DELETE` 与 `busy_timeout`，创建 `meta`/`audit_events`/`dns_events` 等表；检测到非数据库/损坏错误时把原文件改名为 `.corrupt-<timestamp>` 后重建；服务打开失败退回内存库并记录警告。审计查询/迁移、DNS 查询、流量累计、事件链与 schema 迁移分别位于 `crates/history/src/history/{audit,dns,traffic,schema}.rs`；检测到旧 C# schema 时在 `schema.rs` 同事务内重命名旧表、建新表并迁移审计切换/DNS/流量累计/事件链，旧库只读时复制到内存库完成迁移。
-- 界面入口：`crates/ui/src/app/pages/logs.rs:logs_page` 调 `crates/ui/src/app/queries.rs:WagApp::spawn_audit_query` 发送 `query.audit`，状态条显示总条数/连接数/拦截数/采集状态，搜索输入变化即清空分页重新查询，列显示与清空记录按钮位于面板标题右侧且清空经 `design::confirm_popup` 气泡确认；进程列为空时 `audit_process_placeholder` 把 `blocked` 显示为“系统/内核流量”（悬浮说明无进程路径常见于 ICMPv6/邻居发现等系统流量），`connect` 显示“（系统/受保护进程）”；`crates/ui/src/app/pages/dns.rs:dns_page` 调 `WagApp::spawn_dns_query` 发送 `query.dns`，“采集设置”含 DNS 采集开关与保留期，修改后经 `write.audit.configure` 保存 `dnsEnabled`/`dnsRetentionDays`，清空 DNS 记录同样使用气泡确认；界面不直接打开 SQLite 文件。
+- 界面入口：`crates/ui/src/app/pages/logs.rs:logs_page` 调 `crates/ui/src/app/queries.rs:WagApp::spawn_audit_query` 发送 `query.audit`，状态条显示总条数/连接数/拦截数/采集状态，搜索输入变化即清空分页重新查询，列显示与清空记录按钮位于面板标题右侧且清空经 `design::confirm_popup` 气泡确认；进程列为空时 `audit_process_placeholder` 把 `blocked` 显示为“系统/内核流量”（悬浮说明无进程路径常见于 ICMPv6/邻居发现等系统流量），`connect` 显示“（系统/受保护进程）”；`crates/ui/src/app/pages/dns.rs:dns_page` 调 `WagApp::spawn_dns_query` 发送 `query.dns`，“采集设置”含 DNS 采集开关与保留期，DNS 采集开关与状态条“采集”项带 tooltip，保留期不添加提示；修改后经 `write.audit.configure` 保存 `dnsEnabled`/`dnsRetentionDays`，清空 DNS 记录同样使用气泡确认；界面不直接打开 SQLite 文件。
 
 ## 3. 涉及文件
 
@@ -40,7 +40,8 @@
 | `crates/svc/src/router/handlers_rules.rs` | 记录类 IPC 处理器 | `register_record_handlers` | `query.*` 读；`write.*` 需提权 |
 | `crates/svc/src/builtin.rs` | 审计/DNS 模块 | `AuditModule`、`DnsModule` | order 30/40，不可重启 |
 | `crates/ui/src/app/pages/logs.rs` | 记录页 | `logs_page` | 状态条统计、即时搜索、气泡清空确认、空路径拦截显示“系统/内核流量” |
-| `crates/ui/src/app/pages/dns.rs` | DNS 页 | `dns_page` | 采集开关/保留期设置、中文状态列、气泡清空确认 |
+| `crates/ui/src/app/pages/dns.rs` | DNS 页 | `dns_page` | 采集开关（带提示）与保留期设置、中文状态列、气泡清空确认 |
+| `crates/ui/src/app/tooltips.rs` | DNS 页提示文案 | `tip_text` | DNS 采集与采集状态说明 |
 | `crates/ui/src/app/format.rs` | 审计/DNS 显示纯函数 | `dns_status_label`、`dns_status_tone`、`canonical_dns_status`、`audit_domain_label`、`audit_process_placeholder` | 名称/十六进制/十进制/HRESULT 状态码归一为中文或英文含义；空路径审计进程列占位文案 |
 | `crates/ui/src/app/queries.rs` | 审计/DNS 查询线程 | `spawn_audit_query`、`spawn_dns_query`、`audit_query_params`、`dns_query_params` | 查询后台线程回 UI |
 | `crates/ui/src/design.rs` | 通用气泡确认 | `confirm_popup` | 清空记录与清空 DNS 记录确认弹窗 |

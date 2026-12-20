@@ -22,7 +22,8 @@ impl WagApp {
                 design::Tone::Warn,
             ),
             None => design::stat_tone(lang.pick("采集", "Collecting"), "-", design::Tone::Mute),
-        };
+        }
+        .with_tooltip(tip_text(Tip::DnsCollectingStat, lang));
         design::stats_strip(
             ui,
             &[
@@ -47,12 +48,16 @@ impl WagApp {
         design::panel(ui, |ui| {
             design::panel_head(ui, lang.pick("采集设置", "Collection settings"), |_| {});
             design::form_grid(ui, |grid| {
-                grid.item(lang.pick("DNS 采集", "DNS collection"), None, |ui| {
-                    ui.checkbox(
-                        &mut self.dns_enabled_input,
-                        lang.pick("启用", "Enable"),
-                    );
-                });
+                grid.item_tooltip(
+                    lang.pick("DNS 采集", "DNS collection"),
+                    tip_text(Tip::DnsCollection, lang),
+                    |ui| {
+                        ui.checkbox(
+                            &mut self.dns_enabled_input,
+                            lang.pick("启用", "Enable"),
+                        );
+                    },
+                );
                 grid.item(lang.pick("DNS 保留期", "DNS retention"), None, |ui| {
                     let selected = retention_label(self.dns_retention_input, lang);
                     egui::ComboBox::from_id_salt("dns_retention")
