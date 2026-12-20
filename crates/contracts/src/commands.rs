@@ -27,6 +27,8 @@ pub const RULES_CLEAR_ALL: &str = "write.rules.clearAll";
 pub const RULES_SET_GROUP: &str = "write.rules.setGroup";
 pub const RULES_IMPORT: &str = "write.rules.import";
 pub const RULES_PURGE_EXPIRED: &str = "write.rules.purgeExpired";
+pub const RULES_SAVE_POLICY: &str = "write.rules.savePolicy";
+pub const RULES_SET_ENABLED: &str = "write.rules.setEnabled";
 
 /// 审计、DNS 与本机配置完整性（P2）。
 pub const QUERY_AUDIT: &str = "query.audit";
@@ -118,6 +120,9 @@ pub const STRICT_LOCKDOWN: &str = "write.strict.lockdown";
 /// 测试数据清理。
 pub const CLEANUP_TEST_DATA: &str = "write.cleanup.test-data";
 
+/// 健康度总控：统一切换各功能开关。
+pub const SET_FEATURE_ENABLED: &str = "write.feature.set-enabled";
+
 /// 当前协议版本声明的全部命令。`CommandPolicyTable` 启动期会校验
 /// “声明命令集合 == 已注册 Handler 集合”。
 pub const DECLARED_COMMANDS: &[CommandDecl] = &[
@@ -139,6 +144,8 @@ pub const DECLARED_COMMANDS: &[CommandDecl] = &[
     CommandDecl::new(RULES_SET_GROUP, "rules", AccessLevel::Write),
     CommandDecl::new(RULES_IMPORT, "rules", AccessLevel::Write),
     CommandDecl::new(RULES_PURGE_EXPIRED, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_SAVE_POLICY, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_SET_ENABLED, "rules", AccessLevel::Write),
     CommandDecl::new(STRICT_ENABLE, "strict", AccessLevel::Write),
     CommandDecl::new(STRICT_DISABLE, "strict", AccessLevel::Write),
     CommandDecl::new(STRICT_REFRESH, "strict", AccessLevel::Write),
@@ -243,6 +250,7 @@ pub const DECLARED_COMMANDS: &[CommandDecl] = &[
         AccessLevel::Alert,
     ),
     CommandDecl::new(CLEANUP_TEST_DATA, "cleanup", AccessLevel::Write),
+    CommandDecl::new(SET_FEATURE_ENABLED, "features", AccessLevel::Write),
 ];
 
 pub fn declared_commands() -> &'static [CommandDecl] {

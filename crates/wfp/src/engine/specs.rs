@@ -60,6 +60,16 @@ pub(super) fn validate_spec_fields(spec: &FilterSpec) -> WfpResult<()> {
             ));
         }
     }
+    if let Some((from, to)) = spec.local_port_range {
+        if from == 0 || to == 0 || from > to {
+            return Err(WfpError::InvalidFilter("本地端口范围不合法".to_string()));
+        }
+        if spec.protocol.is_none() {
+            return Err(WfpError::InvalidFilter(
+                "指定本地端口范围时必须指定协议".to_string(),
+            ));
+        }
+    }
     Ok(())
 }
 

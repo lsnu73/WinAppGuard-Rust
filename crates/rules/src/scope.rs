@@ -135,6 +135,20 @@ impl RuleScope {
     }
 }
 
+pub fn parse_scope_list(tokens: &[String]) -> Result<Vec<RuleScope>, String> {
+    let mut scopes = Vec::new();
+    for token in tokens {
+        let scope = RuleScope::parse(token)?;
+        if scope.is_any() {
+            return Ok(Vec::new());
+        }
+        if !scopes.iter().any(|existing: &RuleScope| existing.encode() == scope.encode()) {
+            scopes.push(scope);
+        }
+    }
+    Ok(scopes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

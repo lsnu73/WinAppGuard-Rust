@@ -85,6 +85,9 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
         let mut failed = 0usize;
         let mut first_error: Option<String> = None;
         for rule in &rules {
+            if !rule.enabled {
+                continue;
+            }
             match self.backend.apply_rule(rule) {
                 Ok(()) => applied += 1,
                 Err(err) => {
@@ -116,6 +119,7 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
         RulesView {
             rules: core.book.to_dtos(),
             revision: core.revision,
+            conflicts: detect_conflicts(core.book.list()),
         }
     }
 
@@ -123,11 +127,20 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
     pub fn allows_program_any(&self, path: &str) -> bool {
         let core = self.lock();
         core.book.list().iter().any(|rule| {
-            rule.enabled
-                && rule.kind == RuleKind::Program
-                && rule.action == RuleAction::Allow
-                && rule.remote_ip.is_none()
-                && paths_equal(&rule.value, path)
+            if !rule.enabled || rule.action != RuleAction::Allow {
+                return false;
+            }
+            match rule.kind {
+                RuleKind::Program => rule.remote_ip.is_none() && paths_equal(&rule.value, path),
+                RuleKind::Policy => {
+                    rule.direction.includes_outbound()
+                        && rule.remote_ips.is_empty()
+                        && rule.effective_scopes().iter().all(|scope| scope.is_any())
+                        && (rule.all_programs
+                            || rule.programs.iter().any(|item| paths_equal(item, path)))
+                }
+                RuleKind::Ip => false,
+            }
         })
     }
 
@@ -135,11 +148,20 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
     pub fn blocks_program_any(&self, path: &str) -> bool {
         let core = self.lock();
         core.book.list().iter().any(|rule| {
-            rule.enabled
-                && rule.kind == RuleKind::Program
-                && rule.action == RuleAction::Block
-                && rule.remote_ip.is_none()
-                && paths_equal(&rule.value, path)
+            if !rule.enabled || rule.action != RuleAction::Block {
+                return false;
+            }
+            match rule.kind {
+                RuleKind::Program => rule.remote_ip.is_none() && paths_equal(&rule.value, path),
+                RuleKind::Policy => {
+                    rule.direction.includes_outbound()
+                        && rule.remote_ips.is_empty()
+                        && rule.effective_scopes().iter().all(|scope| scope.is_any())
+                        && (rule.all_programs
+                            || rule.programs.iter().any(|item| paths_equal(item, path)))
+                }
+                RuleKind::Ip => false,
+            }
         })
     }
 
@@ -571,6 +593,173 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
         })
     }
 
+    pub fn save_policy(
+        &self,
+        request: &contracts::RulePolicyRequest,
+    ) -> Result<RuleWriteResult, RuleError> {
+        let action = RuleAction::parse(&request.action)?;
+        let direction = RuleDirection::parse(&request.direction)?;
+        let scopes = parse_scope_list(&request.scopes).map_err(RuleError::Invalid)?;
+        let expiry = RuleExpiry::parse(request.expiry.as_deref().unwrap_or(""));
+        let mut rule = Rule::new_policy(
+            action,
+            direction,
+            request.all_programs,
+            &request.programs,
+            &request.remote_ips,
+            &scopes,
+            expiry,
+            &request.group,
+        )?;
+        let custom_name = request.name.as_deref().map(str::trim).unwrap_or("");
+        let using_custom_name = !custom_name.is_empty();
+        if using_custom_name {
+            rule.name = normalize_rule_name(custom_name)?;
+        }
+        rule.comment = normalize_rule_comment(request.comment.as_deref().unwrap_or(""))?;
+        let replace_name = request
+            .replace_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        let mut core = self.lock();
+        if let Some(existing) = core.book.find(&rule.name) {
+            let is_old = replace_name.is_some_and(|name| existing.name.eq_ignore_ascii_case(name));
+            if !is_old && (using_custom_name || replace_name.is_some()) {
+                return Err(RuleError::Conflict(format!(
+                    "规则名称已存在：{}",
+                    rule.name
+                )));
+            }
+        }
+        let old_rule = match replace_name {
+            Some(name) => {
+                let old = core
+                    .book
+                    .find(name)
+                    .cloned()
+                    .ok_or_else(|| RuleError::NotFound(format!("没有找到规则：{name}")))?;
+                if !old.is_policy() {
+                    return Err(RuleError::Invalid(
+                        "只能编辑由规则页创建的策略规则。".to_string(),
+                    ));
+                }
+                if old.name.eq_ignore_ascii_case(&rule.name) {
+                    None
+                } else {
+                    Some(old)
+                }
+            }
+            None => core.book.find(&rule.name).cloned(),
+        };
+        let mut working = core.book.clone();
+        if let Some(old) = &old_rule {
+            if !old.name.eq_ignore_ascii_case(&rule.name) {
+                let _ = working.delete_by_name(&old.name);
+            }
+        }
+        working.upsert(rule.clone());
+        self.backend.apply_rule(&rule).map_err(RuleError::Backend)?;
+        if let Some(old) = &old_rule {
+            if !old.name.eq_ignore_ascii_case(&rule.name) {
+                if let Err(err) = self.backend.remove_rule(old) {
+                    let _ = self.backend.remove_rule(&rule);
+                    return Err(RuleError::Backend(err));
+                }
+            }
+        }
+        self.commit(&mut core, working)?;
+        if action == RuleAction::Allow
+            || old_rule
+                .as_ref()
+                .is_some_and(|old| old.action == RuleAction::Allow)
+        {
+            self.refresh_strict_locked(&mut core);
+        }
+        let conflicts = detect_conflicts(core.book.list());
+        drop(core);
+        if action == RuleAction::Block {
+            let _ = self.terminate_blocked_connections();
+        }
+        self.log.info(
+            "WAG-RULE-012",
+            format!(
+                "策略规则已保存: {} ({})，冲突 {} 处",
+                rule.name,
+                action.as_str(),
+                conflicts.len()
+            ),
+        );
+        Ok(RuleWriteResult {
+            affected: 1 + usize::from(old_rule.is_some()),
+            skipped: 0,
+            failed: 0,
+            message: if conflicts.is_empty() {
+                None
+            } else {
+                Some(format!(
+                    "规则已保存，但检测到 {} 处规则冲突；默认按阻止生效，请在规则页处理。",
+                    conflicts.len()
+                ))
+            },
+        })
+    }
+
+    pub fn set_enabled(
+        &self,
+        name: &str,
+        enabled: bool,
+    ) -> Result<RuleWriteResult, RuleError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(RuleError::Invalid("没有提供规则名。".to_string()));
+        }
+        let mut core = self.lock();
+        let existing = core
+            .book
+            .find(name)
+            .cloned()
+            .ok_or_else(|| RuleError::NotFound(format!("没有找到规则：{name}")))?;
+        if existing.enabled == enabled {
+            return Ok(RuleWriteResult {
+                affected: 0,
+                skipped: 0,
+                failed: 0,
+                message: None,
+            });
+        }
+        if enabled {
+            self.backend
+                .apply_rule(&existing)
+                .map_err(RuleError::Backend)?;
+        } else {
+            self.backend
+                .remove_rule(&existing)
+                .map_err(RuleError::Backend)?;
+        }
+        let mut working = core.book.clone();
+        if let Some(rule) = working.find_mut(name) {
+            rule.enabled = enabled;
+        }
+        self.commit(&mut core, working)?;
+        if existing.action == RuleAction::Allow {
+            self.refresh_strict_locked(&mut core);
+        }
+        self.log.info(
+            "WAG-RULE-013",
+            format!(
+                "规则已{}: {name}",
+                if enabled { "启用" } else { "停用" }
+            ),
+        );
+        Ok(RuleWriteResult {
+            affected: 1,
+            skipped: 0,
+            failed: 0,
+            message: None,
+        })
+    }
+
     pub fn add_folder(
         &self,
         dir: &str,
@@ -811,7 +1000,15 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
     pub fn check_tamper(&self) -> usize {
         let (rules, revision) = {
             let core = self.lock();
-            (core.book.list().to_vec(), core.revision)
+            (
+                core.book
+                    .list()
+                    .iter()
+                    .filter(|rule| rule.enabled)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                core.revision,
+            )
         };
         if rules.is_empty() {
             return 0;

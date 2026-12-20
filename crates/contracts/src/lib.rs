@@ -7,8 +7,10 @@ pub mod client;
 pub mod commands;
 pub mod dnsmon;
 pub mod error;
+pub mod features;
 pub mod ids;
 pub mod incidents;
+pub mod iprange;
 pub mod network;
 pub mod policy;
 pub mod process;
@@ -23,8 +25,10 @@ pub mod traffic;
 pub use client::{ClientError, PipeClient};
 pub use dnsmon::*;
 pub use error::ErrorCode;
+pub use features::*;
 pub use ids::*;
 pub use incidents::*;
+pub use iprange::*;
 pub use network::*;
 pub use policy::{AccessLevel, CatalogError, CommandDecl, CommandPolicyTable, RegisteredCommand};
 pub use process::*;
@@ -39,10 +43,10 @@ pub use protocol::{
 };
 pub use records::*;
 pub use rules::{
-    RuleAddRequest, RuleClearRequest, RuleDeleteForGroupRequest, RuleDeleteForProgramRequest,
-    RuleDeleteRequest, RuleDto, RuleExportRequest, RuleExportResult, RuleFolderRequest,
-    RuleImportRequest, RuleSetGroupRequest, RuleWriteResult, RulesView, StrictCommandRequest,
-    StrictStatusResult,
+    RuleAddRequest, RuleClearRequest, RuleConflictDto, RuleDeleteForGroupRequest,
+    RuleDeleteForProgramRequest, RuleDeleteRequest, RuleDto, RuleExportRequest, RuleExportResult,
+    RuleFolderRequest, RuleImportRequest, RulePolicyRequest, RuleSetEnabledRequest,
+    RuleSetGroupRequest, RuleWriteResult, RulesView, StrictCommandRequest, StrictStatusResult,
 };
 pub use security::*;
 pub use traffic::*;

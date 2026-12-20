@@ -412,24 +412,52 @@ pub(crate) fn build_network_permissions(
     }
 
     for rule in rules {
-        if !rule.enabled || !rule.kind.eq_ignore_ascii_case("program") || rule.remote_ip.is_some() {
+        if !rule.enabled {
             continue;
         }
         let action = rule.action.trim().to_ascii_lowercase();
         if action != "allow" && action != "block" {
             continue;
         }
-        if rule.value.trim().is_empty() {
-            continue;
-        }
-        let entry = permission_entry(&mut map, &rule.value, "");
-        if action == "allow" {
-            entry.dto.allowed = true;
-            if !rule.group.trim().is_empty() {
-                entry.dto.group = rule.group.trim().to_string();
+        let apply_to_path = |map: &mut HashMap<String, PermissionEntry>, path: &str| {
+            if path.trim().is_empty() {
+                return;
             }
-        } else {
-            entry.dto.blocked = true;
+            let entry = permission_entry(map, path, "");
+            if action == "allow" {
+                entry.dto.allowed = true;
+                if !rule.group.trim().is_empty() {
+                    entry.dto.group = rule.group.trim().to_string();
+                }
+            } else {
+                entry.dto.blocked = true;
+            }
+        };
+        if rule.kind.eq_ignore_ascii_case("program") {
+            if rule.remote_ip.is_some() {
+                continue;
+            }
+            apply_to_path(&mut map, &rule.value);
+        } else if rule.kind.eq_ignore_ascii_case("policy") {
+            let direction = rule.direction.trim().to_ascii_lowercase();
+            let outbound = direction.is_empty() || direction == "outbound" || direction == "both";
+            if !outbound
+                || !rule.remote_ips.is_empty()
+                || !rule.scopes.is_empty()
+                || !rule.remote_ip.is_none()
+            {
+                continue;
+            }
+            if rule.all_programs {
+                let paths: Vec<String> = map.keys().cloned().collect();
+                for path in paths {
+                    apply_to_path(&mut map, &path);
+                }
+            } else {
+                for path in &rule.programs {
+                    apply_to_path(&mut map, path);
+                }
+            }
         }
     }
 

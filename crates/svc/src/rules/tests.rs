@@ -860,3 +860,229 @@
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(base);
     }
+
+    #[test]
+    fn save_policy_validates_conflicts_and_toggles_enabled() {
+        let (base, paths, log) = temp_paths("policy");
+        let backend = MemoryBackend::new();
+        let manager = RuleManager::new(&paths, log, Arc::new(backend.clone()));
+        let (dir, exe) = temp_exe("policy", "Browser.exe");
+
+        let allow = contracts::RulePolicyRequest {
+            replace_name: None,
+            name: Some("浏览器 HTTPS".to_string()),
+            comment: Some("只允许浏览器访问指定地址".to_string()),
+            action: "allow".to_string(),
+            direction: "outbound".to_string(),
+            all_programs: false,
+            programs: vec![exe.clone()],
+            remote_ips: vec!["203.0.113.9".to_string()],
+            scopes: vec!["tcp-443-443".to_string()],
+            expiry: Some("permanent".to_string()),
+            group: "web".to_string(),
+        };
+        let saved = manager.save_policy(&allow).unwrap();
+        assert_eq!(saved.affected, 1);
+        let view = manager.list();
+        assert_eq!(view.rules.len(), 1);
+        let rule = &view.rules[0];
+        assert_eq!(rule.name, "浏览器 HTTPS");
+        assert_eq!(rule.comment, "只允许浏览器访问指定地址");
+        assert_eq!(rule.kind, "policy");
+        assert_eq!(rule.direction, "outbound");
+        assert_eq!(rule.programs, vec![exe.clone()]);
+        assert_eq!(rule.remote_ips, vec!["203.0.113.9".to_string()]);
+        assert_eq!(rule.scopes, vec!["tcp-443-443".to_string()]);
+        assert!(view.conflicts.is_empty());
+
+        let duplicate = manager.save_policy(&allow);
+        assert!(matches!(duplicate, Err(RuleError::Conflict(_))));
+
+        let block = contracts::RulePolicyRequest {
+            replace_name: None,
+            name: None,
+            comment: None,
+            action: "block".to_string(),
+            direction: "outbound".to_string(),
+            all_programs: false,
+            programs: vec![exe.clone()],
+            remote_ips: vec!["203.0.113.9".to_string()],
+            scopes: vec!["tcp-443-443".to_string()],
+            expiry: Some("permanent".to_string()),
+            group: String::new(),
+        };
+        let saved_block = manager.save_policy(&block).unwrap();
+        assert!(saved_block
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("冲突")));
+        let view = manager.list();
+        assert_eq!(view.rules.len(), 2);
+        assert_eq!(view.conflicts.len(), 1);
+        assert_eq!(view.conflicts[0].direction, "outbound");
+
+        let allow_name = rule.name.clone();
+        let toggle = manager.set_enabled(&allow_name, false).unwrap();
+        assert_eq!(toggle.affected, 1);
+        assert!(!manager.list().rules.iter().any(|item| item.name == allow_name && item.enabled));
+        assert!(backend.state().removed.iter().any(|name| name == &allow_name));
+        let toggle_back = manager.set_enabled(&allow_name, true).unwrap();
+        assert_eq!(toggle_back.affected, 1);
+        assert!(manager
+            .list()
+            .rules
+            .iter()
+            .any(|item| item.name == allow_name && item.enabled));
+
+        let mut edited = allow.clone();
+        edited.replace_name = Some(allow_name.clone());
+        edited.name = Some("浏览器全协议".to_string());
+        edited.comment = Some("已编辑".to_string());
+        edited.action = "block".to_string();
+        edited.direction = "both".to_string();
+        edited.remote_ips.clear();
+        edited.scopes.clear();
+        let saved_edit = manager.save_policy(&edited).unwrap();
+        assert_eq!(saved_edit.affected, 2);
+        assert!(!manager.list().rules.iter().any(|item| item.name == allow_name));
+        assert!(manager
+            .list()
+            .rules
+            .iter()
+            .any(|item| item.name == "浏览器全协议"
+                && item.comment == "已编辑"
+                && item.kind == "policy"
+                && item.action == "block"
+                && item.direction == "both"));
+
+        let invalid = contracts::RulePolicyRequest {
+            action: "allow".to_string(),
+            direction: "outbound".to_string(),
+            all_programs: false,
+            programs: vec![],
+            ..Default::default()
+        };
+        assert!(manager.save_policy(&invalid).is_err());
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn policy_specs_expand_direction_ports_and_implicit_opposite_block() {
+        let dir = std::env::temp_dir().join(format!(
+            "wag-rules-policy-specs-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("App.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let path = exe.to_string_lossy().into_owned();
+
+        let allow = Rule::new_policy(
+            RuleAction::Allow,
+            RuleDirection::Outbound,
+            false,
+            std::slice::from_ref(&path),
+            &["203.0.113.9".to_string()],
+            &[RuleScope::new(RuleProtocol::Tcp, 443, 443)],
+            RuleExpiry::Never,
+            "",
+        )
+        .unwrap();
+        let specs = policy_rule_specs(&allow).unwrap();
+        assert_eq!(specs.len(), 3, "出站 IPv4 放行 1 条 + 隐式入站阻止 2 条");
+        let allow_spec = specs
+            .iter()
+            .find(|spec| spec.action == FilterAction::Permit)
+            .unwrap();
+        assert!(wfp::guid_eq(&allow_spec.layer_key, &OUTBOUND_LAYERS[0]));
+        assert_eq!(allow_spec.app_path.as_deref(), Some(path.as_str()));
+        assert_eq!(
+            allow_spec.ip_address,
+            Some("203.0.113.9".parse::<IpAddr>().unwrap())
+        );
+        assert_eq!(allow_spec.protocol, Some(6));
+        assert_eq!(allow_spec.port_range, Some((443, 443)));
+        assert!(allow_spec.local_port_range.is_none());
+        assert_eq!(allow_spec.weight, WEIGHT_ALLOW);
+        let implicit: Vec<_> = specs
+            .iter()
+            .filter(|spec| spec.action == FilterAction::Block)
+            .collect();
+        assert_eq!(implicit.len(), 2);
+        for spec in implicit {
+            assert_eq!(spec.weight, WEIGHT_BLOCK);
+            assert!(spec.ip_address.is_none());
+            assert!(spec.port_range.is_none());
+            assert!(INBOUND_LAYERS
+                .iter()
+                .any(|layer| wfp::guid_eq(&spec.layer_key, layer)));
+        }
+
+        let both = Rule::new_policy(
+            RuleAction::Allow,
+            RuleDirection::Both,
+            true,
+            &[],
+            &["203.0.113.9".to_string(), "2001:db8::1".to_string()],
+            &[RuleScope::new(RuleProtocol::Udp, 53, 53)],
+            RuleExpiry::Never,
+            "",
+        )
+        .unwrap();
+        let specs = policy_rule_specs(&both).unwrap();
+        assert_eq!(specs.len(), 4, "双向 IPv4/IPv6 各一出一入");
+        assert!(specs.iter().all(|spec| spec.app_path.is_none()));
+        let out = specs
+            .iter()
+            .find(|spec| wfp::guid_eq(&spec.layer_key, &OUTBOUND_LAYERS[0]))
+            .unwrap();
+        assert_eq!(out.port_range, Some((53, 53)));
+        assert!(out.local_port_range.is_none());
+        let inbound = specs
+            .iter()
+            .find(|spec| {
+                spec.action == FilterAction::Permit
+                    && wfp::guid_eq(&spec.layer_key, &INBOUND_LAYERS[0])
+            })
+            .unwrap();
+        assert!(inbound.port_range.is_none());
+        assert_eq!(inbound.local_port_range, Some((53, 53)));
+        assert_eq!(inbound.protocol, Some(17));
+
+        let again = policy_rule_specs(&both).unwrap();
+        let keys: Vec<_> = specs.iter().map(|spec| spec.key).collect();
+        let again_keys: Vec<_> = again.iter().map(|spec| spec.key).collect();
+        assert_eq!(keys.len(), again_keys.len());
+        for (left, right) in keys.iter().zip(again_keys.iter()) {
+            assert!(wfp::guid_eq(left, right));
+        }
+
+        let cidr = Rule::new_policy(
+            RuleAction::Allow,
+            RuleDirection::Outbound,
+            true,
+            &[],
+            &["192.168.1.1/24".to_string()],
+            &[],
+            RuleExpiry::Never,
+            "",
+        )
+        .unwrap();
+        assert_eq!(cidr.remote_ips, vec!["192.168.1.0/24".to_string()]);
+        let specs = policy_rule_specs(&cidr).unwrap();
+        let permit = specs
+            .iter()
+            .find(|spec| spec.action == FilterAction::Permit)
+            .unwrap();
+        assert!(permit.ip_address.is_none());
+        assert_eq!(
+            permit.ip_range,
+            Some((
+                "192.168.1.0".parse::<IpAddr>().unwrap(),
+                "192.168.1.255".parse::<IpAddr>().unwrap()
+            ))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }

@@ -201,3 +201,9 @@
   - 强制点：`crates/contracts/src/commands.rs:DECLARED_COMMANDS` 将 `CLEANUP_TEST_DATA` 声明为 Write；`crates/svc/src/router/handlers_detect.rs:register_cleanup_handlers` 依次清空模块数据、停止 IDS/网络检测后调用 `cleanup_service_files`；`crates/svc/src/router.rs:cleanup_service_files` 跳过 `protected-mode` 与 `winappguard.db*`；`crates/ui/src/app/background.rs:should_preserve_local_data_file` 保留 `settings.json`。
   - 代码索引：见 [features/测试数据清理/测试数据清理.md](features/测试数据清理/测试数据清理.md)
   - 修订缘由：空 —— 未修订。
+
+- **INV-034** 策略规则必须在写入 WFP 前整条校验并展开：程序、IP 范围、协议端口与方向组合数不得超过上限；IP 条目支持单地址、CIDR 与起止范围并拒绝回环、组播、未指定地址及越界范围；阻止动作及仅出站/仅入站允许规则不得针对受保护进程；仅出站或仅入站允许规则必须生成反方向阻止过滤器；策略允许与阻止冲突时阻止优先并把冲突返回给界面。
+  - 违反代价：巨大的组合会把 WFP 与内存拖垮；非法网段会命中错误流量；受保护进程被阻止可能导致系统异常或无法解除拦截；冲突时允许覆盖阻止会放宽防火墙策略；静默覆盖冲突会让用户无法判断实际生效行为。
+  - 强制点：`crates/contracts/src/iprange.rs:parse_ip_range_entry`、`crates/rules/src/model.rs:Rule::new_policy`、`crates/rules/src/conflicts.rs:detect_conflicts`、`crates/svc/src/rules.rs:policy_rule_specs`、`crates/svc/src/rules/manager.rs:RuleManager::save_policy`。
+  - 代码索引：见 [features/规则管理与严格模式/规则管理与严格模式.md](features/规则管理与严格模式/规则管理与严格模式.md)
+  - 修订缘由：新增通用策略规则、方向限制、多 IP/端口与冲突提示后固化边界。

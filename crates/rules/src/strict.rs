@@ -1,6 +1,5 @@
 use crate::model::{Rule, RuleAction, RuleKind};
-use crate::scope::RuleScope;
-use std::collections::HashMap;
+use crate::scope::RuleScope;use std::collections::HashMap;
 use std::path::Path;
 
 /// 严格模式里的一条放行项：程序路径 + 允许的范围。
@@ -65,12 +64,35 @@ pub fn plan_strict_entries(allow_rules: &[Rule], extras: &[String]) -> Vec<Stric
     };
 
     for rule in allow_rules {
-        if rule.kind == RuleKind::Program && rule.action == RuleAction::Allow {
-            // 带目标 IP 的允许规则不得扩大为整程序放行（也不把其 scope 当作整程序范围）。
-            if rule.remote_ip.is_some() {
-                continue;
+        if !rule.enabled || rule.action != RuleAction::Allow {
+            continue;
+        }
+        match rule.kind {
+            RuleKind::Program => {
+                // 带目标 IP 的允许规则不得扩大为整程序放行（也不把其 scope 当作整程序范围）。
+                if rule.remote_ip.is_some() {
+                    continue;
+                }
+                track(&rule.value, rule.scope, false);
             }
-            track(&rule.value, rule.scope, false);
+            RuleKind::Policy => {
+                if rule.all_programs
+                    || !rule.direction.includes_outbound()
+                    || !rule.remote_ips.is_empty()
+                {
+                    continue;
+                }
+                for path in &rule.programs {
+                    if rule.scopes.is_empty() {
+                        track(path, RuleScope::ANY, false);
+                    } else {
+                        for scope in &rule.scopes {
+                            track(path, *scope, false);
+                        }
+                    }
+                }
+            }
+            RuleKind::Ip => {}
         }
     }
     for path in extras {

@@ -3,18 +3,21 @@ use contracts::{
 };
 use corelib::{clock, AppPaths, FileLog, JsonStateFile};
 use rules::{
-    paths_equal, plan_strict_entries, Rule, RuleAction, RuleBook, RuleError, RuleExpiry, RuleKind,
-    RuleProtocol, RuleScope,
+    detect_conflicts, normalize_rule_comment, normalize_rule_name, parse_scope_list, paths_equal,
+    plan_strict_entries, Rule, RuleAction, RuleBook, RuleDirection, RuleError, RuleExpiry,
+    RuleKind, RuleProtocol, RuleScope,
 };
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use wfp::{
-    ip_filter_key, program_filter_key, program_target_filter_key, validate_program_path,
-    FilterAction, StrictAllowItem, StrictSession, WfpEngine, WfpError, OUTBOUND_LAYERS,
-    WEIGHT_ALLOW, WEIGHT_ALLOW_TARGET, WEIGHT_BLOCK,
+    build_filter_key, display_name, filter_description, format_guid, guid_eq, ip_filter_key,
+    program_filter_key, program_target_filter_key, validate_program_path, FilterAction,
+    FilterSpec, StrictAllowItem, StrictSession, WfpEngine, WfpError, INBOUND_LAYERS,
+    OUTBOUND_LAYERS, WEIGHT_ALLOW, WEIGHT_ALLOW_TARGET, WEIGHT_BLOCK,
 };
+use windows_sys::core::GUID;
 
 const RULES_SCHEMA: u32 = 1;
 
@@ -92,6 +95,175 @@ fn is_permission_block_rule(rule: &Rule) -> bool {
         && rule.action == RuleAction::Block
         && rule.remote_ip.is_none()
         && rule.scope.is_any()
+}
+
+fn layer_ip_family_matches(layer: &GUID, ip: Option<&contracts::IpRangeEntry>) -> bool {
+    match ip {
+        None => true,
+        Some(entry) if entry.low.is_ipv4() => {
+            guid_eq(layer, &OUTBOUND_LAYERS[0]) || guid_eq(layer, &INBOUND_LAYERS[0])
+        }
+        Some(_) => {
+            guid_eq(layer, &OUTBOUND_LAYERS[1]) || guid_eq(layer, &INBOUND_LAYERS[1])
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn policy_spec(
+    feature: &str,
+    description_detail: &str,
+    layer: GUID,
+    action: FilterAction,
+    weight: u64,
+    program: Option<&str>,
+    ip: Option<&contracts::IpRangeEntry>,
+    scope: RuleScope,
+    inbound: bool,
+) -> FilterSpec {
+    let key_seed = format!(
+        "policy|{}|{}|{}|{}|{}|{}|{}",
+        feature,
+        description_detail,
+        program
+            .map(|p| p.to_ascii_lowercase())
+            .unwrap_or_else(|| "*".to_string()),
+        ip.map(|value| value.normalized.clone())
+            .unwrap_or_else(|| "*".to_string()),
+        if scope.is_any() {
+            "*".to_string()
+        } else {
+            scope.encode()
+        },
+        if inbound { "in" } else { "out" },
+        format_guid(&layer)
+    );
+    let key = build_filter_key(&key_seed);
+    let payload = format!(
+        "{}|{}|{}",
+        description_detail,
+        program.unwrap_or("all"),
+        ip.map(|value| value.normalized.as_str())
+            .unwrap_or("any")
+    );
+    let mut spec = FilterSpec::new(key, display_name(feature), layer, action, weight)
+        .with_description(filter_description(feature, &payload))
+        .with_persistent(true);
+    if let Some(path) = program {
+        spec = spec.with_app_path(path.to_string());
+    }
+    if let Some(entry) = ip {
+        if entry.low == entry.high {
+            spec = spec.with_ip_address(entry.low);
+        } else {
+            spec = spec.with_ip_range(entry.low, entry.high);
+        }
+    }
+    let protocol = scope.protocol.ip_protocol();
+    if inbound {
+        spec = spec.with_scope(protocol, None);
+        if scope.has_port() {
+            spec = spec.with_local_port_range((scope.port_from, scope.port_to));
+        }
+    } else if scope.has_port() {
+        spec = spec.with_scope(protocol, Some((scope.port_from, scope.port_to)));
+    } else {
+        spec = spec.with_scope(protocol, None);
+    }
+    spec
+}
+
+fn policy_rule_specs(rule: &Rule) -> Result<Vec<FilterSpec>, String> {
+    if rule.kind != RuleKind::Policy {
+        return Err("不是策略规则。".to_string());
+    }
+    let programs: Vec<Option<&str>> = if rule.all_programs {
+        vec![None]
+    } else {
+        rule.programs.iter().map(|path| Some(path.as_str())).collect()
+    };
+    let ips: Vec<Option<contracts::IpRangeEntry>> = if rule.remote_ips.is_empty() {
+        vec![None]
+    } else {
+        let mut values = Vec::new();
+        for raw in &rule.remote_ips {
+            let entry = contracts::parse_ip_range_entry(raw)?;
+            values.push(Some(entry));
+        }
+        values
+    };
+    let scopes = rule.effective_scopes();
+    let allow = rule.action == RuleAction::Allow;
+    let action = if allow {
+        FilterAction::Permit
+    } else {
+        FilterAction::Block
+    };
+    let weight = if allow { WEIGHT_ALLOW } else { WEIGHT_BLOCK };
+    let feature = if allow {
+        "RulePolicyAllow"
+    } else {
+        "RulePolicyBlock"
+    };
+    let mut specs = Vec::new();
+    let directions: Vec<(bool, [GUID; 2])> = match rule.direction {
+        RuleDirection::Outbound => vec![(false, OUTBOUND_LAYERS)],
+        RuleDirection::Inbound => vec![(true, INBOUND_LAYERS)],
+        RuleDirection::Both => vec![
+            (false, OUTBOUND_LAYERS),
+            (true, INBOUND_LAYERS),
+        ],
+    };
+    for (inbound, layers) in &directions {
+        for program in &programs {
+            for ip in &ips {
+                for layer in layers {
+                    if !layer_ip_family_matches(layer, ip.as_ref()) {
+                        continue;
+                    }
+                    for scope in &scopes {
+                        specs.push(policy_spec(
+                            feature,
+                            &rule.name,
+                            *layer,
+                            action,
+                            weight,
+                            *program,
+                            ip.as_ref(),
+                            *scope,
+                            *inbound,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if allow {
+        if let Some(opposite) = rule.direction.opposite() {
+            let inbound = opposite == RuleDirection::Inbound;
+            let layers = if inbound {
+                INBOUND_LAYERS
+            } else {
+                OUTBOUND_LAYERS
+            };
+            for program in &programs {
+                for layer in &layers {
+                    specs.push(policy_spec(
+                        "RulePolicyFlowBlock",
+                        &rule.name,
+                        *layer,
+                        FilterAction::Block,
+                        WEIGHT_BLOCK,
+                        *program,
+                        None,
+                        RuleScope::ANY,
+                        inbound,
+                    ));
+                }
+            }
+        }
+    }
+    Ok(specs)
 }
 
 /// 新增或切换整程序权限时与现有整程序规则冲突的集合。
@@ -243,6 +415,13 @@ impl FirewallBackend for WfpBackend {
                     .add_ip_block("RuleIp", ip, true, &rule.name)
                     .map_err(|e| e.to_string())?;
             }
+            RuleKind::Policy => {
+                let specs = policy_rule_specs(rule)?;
+                let keys: Vec<GUID> = specs.iter().map(|spec| spec.key).collect();
+                engine
+                    .replace_filters(&keys, &specs)
+                    .map_err(|e| e.to_string())?;
+            }
         }
         Ok(())
     }
@@ -292,6 +471,13 @@ impl FirewallBackend for WfpBackend {
                     .map_err(|_| format!("IP 地址不合法: {}", rule.value))?;
                 engine
                     .delete_ip_filter("RuleIp", ip)
+                    .map_err(|e| e.to_string())?;
+            }
+            RuleKind::Policy => {
+                let specs = policy_rule_specs(rule)?;
+                let keys: Vec<GUID> = specs.iter().map(|spec| spec.key).collect();
+                engine
+                    .replace_filters(&keys, &[])
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -375,6 +561,17 @@ impl FirewallBackend for WfpBackend {
                 let key = ip_filter_key("RuleIp", &ip.to_string(), &layer);
                 if !engine.filter_exists(&key).map_err(|e| e.to_string())? {
                     return Ok(false);
+                }
+            }
+            RuleKind::Policy => {
+                let specs = policy_rule_specs(rule)?;
+                for spec in &specs {
+                    if !engine
+                        .filter_exists(&spec.key)
+                        .map_err(|e| e.to_string())?
+                    {
+                        return Ok(false);
+                    }
                 }
             }
         }

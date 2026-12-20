@@ -7,7 +7,7 @@ mod profile;
 
 pub use lolbin::LolbinMatcher;
 pub use monitor::ProcessMonitor;
-pub use process_table::{query_process_paths, ProcessTable};
+pub use process_table::{query_process_paths, snapshot_processes, ProcessTable};
 pub use profile::{ProgramProfile, ProgramProfileStore};
 
 use serde::{Deserialize, Serialize};

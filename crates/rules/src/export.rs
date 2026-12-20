@@ -1,5 +1,8 @@
 use crate::expiry::RuleExpiry;
-use crate::model::{normalize_group, paths_equal, Rule, RuleAction, RuleBook, RuleError, RuleKind};
+use crate::model::{
+    normalize_group, normalize_rule_comment, paths_equal, Rule, RuleAction, RuleBook,
+    RuleDirection, RuleError, RuleKind,
+};
 use crate::scope::RuleScope;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
@@ -10,7 +13,11 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const MAX_RULES: usize = 5000;
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct RuleExportEntry {
     pub kind: String,
@@ -22,6 +29,18 @@ pub struct RuleExportEntry {
     /// 可选目标 IP；旧导出文件没有该字段时默认为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub all_programs: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_ips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub direction: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,14 +62,46 @@ pub fn build_export_document(
     let entries = rules
         .iter()
         .filter(|r| r.action == action)
-        .map(|r| RuleExportEntry {
-            kind: r.kind.as_str().to_string(),
-            value: r.value.clone(),
-            action: r.action.as_str().to_string(),
-            expiry: r.expiry.encode(),
-            group: r.group.clone(),
-            scope: r.scope.encode(),
-            remote_ip: r.remote_ip.clone(),
+        .map(|r| {
+            let policy = r.kind == RuleKind::Policy;
+            RuleExportEntry {
+                kind: r.kind.as_str().to_string(),
+                value: r.value.clone(),
+                action: r.action.as_str().to_string(),
+                expiry: r.expiry.encode(),
+                group: r.group.clone(),
+                scope: if policy {
+                    r.scopes
+                        .first()
+                        .map(|scope| scope.encode())
+                        .unwrap_or_default()
+                } else {
+                    r.scope.encode()
+                },
+                remote_ip: r.remote_ip.clone(),
+                programs: if policy {
+                    r.programs.clone()
+                } else {
+                    Vec::new()
+                },
+                all_programs: policy && r.all_programs,
+                remote_ips: if policy {
+                    r.remote_ips.clone()
+                } else {
+                    Vec::new()
+                },
+                scopes: if policy {
+                    r.scopes.iter().map(|scope| scope.encode()).collect()
+                } else {
+                    Vec::new()
+                },
+                direction: if policy {
+                    r.direction.as_str().to_string()
+                } else {
+                    String::new()
+                },
+                comment: r.comment.clone(),
+            }
         })
         .collect();
     RuleExportDocument {
@@ -126,17 +177,57 @@ pub fn parse_export_document(
             )));
         }
         let value = entry.value.trim();
-        if value.is_empty() {
-            return Err(RuleError::Invalid(format!(
-                "{position}没有值（路径或 IP）。"
-            )));
-        }
-        let scope = RuleScope::parse(&entry.scope)
-            .map_err(|e| RuleError::Invalid(format!("{position}：{e}")))?;
         let expiry = RuleExpiry::parse(&entry.expiry);
         let group = normalize_group(&entry.group);
         match kind {
+            RuleKind::Policy => {
+                let direction = RuleDirection::parse(&entry.direction)
+                    .map_err(|e| RuleError::Invalid(format!("{position}：{e}")))?;
+                let mut scopes = Vec::new();
+                for token in &entry.scopes {
+                    scopes.push(
+                        RuleScope::parse(token)
+                            .map_err(|e| RuleError::Invalid(format!("{position}：{e}")))?,
+                    );
+                }
+                let parsed = Rule::new_policy(
+                    action,
+                    direction,
+                    entry.all_programs,
+                    &entry.programs,
+                    &entry.remote_ips,
+                    &scopes,
+                    expiry,
+                    &group,
+                );
+                match parsed {
+                    Ok(mut rule) => {
+                        rule.comment = normalize_rule_comment(&entry.comment)
+                            .map_err(|e| RuleError::Invalid(format!("{position}：{e}")))?;
+                        rules.push(rule);
+                    }
+                    Err(RuleError::Protected(_)) => skipped_protected += 1,
+                    Err(err) => return Err(RuleError::Invalid(format!("{position}：{err}"))),
+                }
+            }
             RuleKind::Program => {
+                if value.is_empty() {
+                    return Err(RuleError::Invalid(format!(
+                        "{position}没有值（路径或 IP）。"
+                    )));
+                }
+                let scope = RuleScope::parse(&entry.scope)
+                    .map_err(|e| RuleError::Invalid(format!("{position}：{e}")))?;
+                if !entry.programs.is_empty()
+                    || entry.all_programs
+                    || !entry.remote_ips.is_empty()
+                    || !entry.scopes.is_empty()
+                    || !entry.direction.trim().is_empty()
+                {
+                    return Err(RuleError::Invalid(format!(
+                        "{position}的普通程序规则不支持策略扩展字段。"
+                    )));
+                }
                 if !Path::new(value).is_absolute() {
                     return Err(RuleError::Invalid(format!(
                         "{position}的程序路径不是完整路径：{value}"
@@ -149,12 +240,23 @@ pub fn parse_export_document(
                     None => Rule::new_program(value, action, expiry, scope, &group),
                 };
                 match parsed {
-                    Ok(rule) => rules.push(rule),
+                    Ok(mut rule) => {
+                        rule.comment = normalize_rule_comment(&entry.comment)
+                            .map_err(|e| RuleError::Invalid(format!("{position}：{e}")))?;
+                        rules.push(rule);
+                    }
                     Err(RuleError::Protected(_)) => skipped_protected += 1,
                     Err(err) => return Err(RuleError::Invalid(format!("{position}：{err}"))),
                 }
             }
             RuleKind::Ip => {
+                if value.is_empty() {
+                    return Err(RuleError::Invalid(format!(
+                        "{position}没有值（路径或 IP）。"
+                    )));
+                }
+                let _scope = RuleScope::parse(&entry.scope)
+                    .map_err(|e| RuleError::Invalid(format!("{position}：{e}")))?;
                 if action != RuleAction::Block {
                     return Err(RuleError::Invalid(format!(
                         "{position}的 IP 规则只支持 block 动作。"
@@ -170,7 +272,9 @@ pub fn parse_export_document(
                         "{position}的 IP 不合法：{value}"
                     )));
                 }
-                let rule = Rule::new_ip(value, expiry, &group)
+                let mut rule = Rule::new_ip(value, expiry, &group)
+                    .map_err(|e| RuleError::Invalid(format!("{position}：{e}")))?;
+                rule.comment = normalize_rule_comment(&entry.comment)
                     .map_err(|e| RuleError::Invalid(format!("{position}：{e}")))?;
                 rules.push(rule);
             }
@@ -300,6 +404,7 @@ mod tests {
                 group: String::new(),
                 scope: String::new(),
                 remote_ip: None,
+                ..Default::default()
             }],
         };
         let json = serde_json::to_string(&allow_doc).unwrap();
@@ -334,6 +439,7 @@ mod tests {
             group: String::new(),
             scope: String::new(),
             remote_ip: None,
+            ..Default::default()
         };
 
         let mut bad_format = doc(vec![base.clone()]);
@@ -375,6 +481,7 @@ mod tests {
             group: "g".to_string(),
             scope: String::new(),
             remote_ip: None,
+            ..Default::default()
         };
         let (rules, skipped) =
             parse_export_document(&doc(vec![base, protected]), RuleAction::Block).unwrap();
@@ -465,6 +572,7 @@ mod tests {
             group: String::new(),
             scope: String::new(),
             remote_ip: Some("not-an-ip".to_string()),
+            ..Default::default()
         };
         assert!(matches!(
             parse_export_document(&doc(vec![base.clone()]), RuleAction::Allow),
@@ -491,6 +599,7 @@ mod tests {
             group: String::new(),
             scope: String::new(),
             remote_ip: Some("203.0.113.10".to_string()),
+            ..Default::default()
         };
         let block_doc = serde_json::to_string(&RuleExportDocument {
             format: FORMAT_NAME.to_string(),
@@ -504,6 +613,38 @@ mod tests {
             parse_export_document(&block_doc, RuleAction::Block),
             Err(RuleError::Invalid(_))
         ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn export_roundtrips_policy_rules_with_new_fields() {
+        let (dir, path) = temp_exe("policy-export", "App.exe");
+        let mut book = RuleBook::new();
+        let rule = Rule::new_policy(
+            RuleAction::Allow,
+            RuleDirection::Inbound,
+            false,
+            std::slice::from_ref(&path),
+            &["203.0.113.9".to_string()],
+            &[RuleScope::new(crate::scope::RuleProtocol::Tcp, 443, 443)],
+            RuleExpiry::Never,
+            "policy",
+        )
+        .unwrap();
+        book.upsert(rule.clone());
+        let json = book
+            .export(RuleAction::Allow, "2026-12-20T00:00:00Z")
+            .unwrap();
+        assert!(json.contains("\"Kind\": \"policy\""));
+        assert!(json.contains("\"Programs\""));
+        assert!(json.contains("\"RemoteIps\""));
+        assert!(json.contains("\"Scopes\""));
+        assert!(json.contains("\"Direction\": \"inbound\""));
+        let mut target = RuleBook::new();
+        let outcome = target.import(RuleAction::Allow, &json).unwrap();
+        assert_eq!(outcome.added.len(), 1);
+        let restored = &target.list()[0];
+        assert_eq!(restored, &rule);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

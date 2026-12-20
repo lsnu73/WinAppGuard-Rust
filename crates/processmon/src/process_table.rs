@@ -153,7 +153,7 @@ pub fn query_process_paths(pids: &[u32]) -> HashMap<u32, String> {
     result
 }
 
-fn snapshot_processes(now_ms: i64) -> Option<Vec<ProcessInfo>> {
+pub fn snapshot_processes(now_ms: i64) -> Option<Vec<ProcessInfo>> {
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {

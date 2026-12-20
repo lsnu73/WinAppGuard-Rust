@@ -1,5 +1,8 @@
 use crate::expiry::RuleExpiry;
-use crate::naming::{build_ip_rule_name, build_program_rule_name, build_program_rule_name_target};
+use crate::naming::{
+    build_ip_rule_name, build_policy_rule_name, build_program_rule_name,
+    build_program_rule_name_target,
+};
 use crate::scope::RuleScope;
 use contracts::RuleDto;
 use serde::{Deserialize, Serialize};
@@ -8,11 +11,25 @@ use std::net::IpAddr;
 use std::path::Path;
 use wfp::WfpError;
 
+pub const MAX_POLICY_PROGRAMS: usize = 64;
+pub const MAX_POLICY_IPS: usize = 64;
+pub const MAX_POLICY_SCOPES: usize = 8;
+pub const MAX_POLICY_FILTERS: usize = 2048;
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn is_outbound_direction(direction: &RuleDirection) -> bool {
+    *direction == RuleDirection::Outbound
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleKind {
     Program,
     Ip,
+    Policy,
 }
 
 impl RuleKind {
@@ -20,6 +37,7 @@ impl RuleKind {
         match self {
             Self::Program => "program",
             Self::Ip => "ip",
+            Self::Policy => "policy",
         }
     }
 
@@ -27,7 +45,52 @@ impl RuleKind {
         match token.trim().to_ascii_lowercase().as_str() {
             "program" => Ok(Self::Program),
             "ip" => Ok(Self::Ip),
+            "policy" => Ok(Self::Policy),
             other => Err(RuleError::Invalid(format!("规则类型不认识: {other}"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleDirection {
+    #[default]
+    Outbound,
+    Inbound,
+    Both,
+}
+
+impl RuleDirection {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Outbound => "outbound",
+            Self::Inbound => "inbound",
+            Self::Both => "both",
+        }
+    }
+
+    pub fn parse(token: &str) -> Result<Self, RuleError> {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "" | "outbound" => Ok(Self::Outbound),
+            "inbound" => Ok(Self::Inbound),
+            "both" => Ok(Self::Both),
+            other => Err(RuleError::Invalid(format!("规则方向不认识: {other}"))),
+        }
+    }
+
+    pub const fn includes_outbound(self) -> bool {
+        matches!(self, Self::Outbound | Self::Both)
+    }
+
+    pub const fn includes_inbound(self) -> bool {
+        matches!(self, Self::Inbound | Self::Both)
+    }
+
+    pub const fn opposite(self) -> Option<Self> {
+        match self {
+            Self::Outbound => Some(Self::Inbound),
+            Self::Inbound => Some(Self::Outbound),
+            Self::Both => None,
         }
     }
 }
@@ -92,6 +155,18 @@ pub struct Rule {
     /// 可选目标 IP：仅对该远端 IP 生效。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub all_programs: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_ips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<RuleScope>,
+    #[serde(default, skip_serializing_if = "is_outbound_direction")]
+    pub direction: RuleDirection,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
 }
 
 fn normalize_target_ip(remote_ip: &str) -> Result<String, RuleError> {
@@ -133,6 +208,12 @@ impl Rule {
             group: normalize_group(group),
             enabled: true,
             remote_ip: None,
+            programs: Vec::new(),
+            all_programs: false,
+            remote_ips: Vec::new(),
+            scopes: Vec::new(),
+            direction: RuleDirection::Outbound,
+            comment: String::new(),
         })
     }
 
@@ -163,6 +244,12 @@ impl Rule {
             group: normalize_group(group),
             enabled: true,
             remote_ip: Some(ip),
+            programs: Vec::new(),
+            all_programs: false,
+            remote_ips: Vec::new(),
+            scopes: Vec::new(),
+            direction: RuleDirection::Outbound,
+            comment: String::new(),
         })
     }
 
@@ -182,20 +269,201 @@ impl Rule {
             group: normalize_group(group),
             enabled: true,
             remote_ip: None,
+            programs: Vec::new(),
+            all_programs: false,
+            remote_ips: Vec::new(),
+            scopes: Vec::new(),
+            direction: RuleDirection::Outbound,
+            comment: String::new(),
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_policy(
+        action: RuleAction,
+        direction: RuleDirection,
+        all_programs: bool,
+        programs: &[String],
+        remote_ips: &[String],
+        scopes: &[RuleScope],
+        expiry: RuleExpiry,
+        group: &str,
+    ) -> Result<Self, RuleError> {
+        if all_programs && !programs.is_empty() {
+            return Err(RuleError::Invalid(
+                "选择对所有软件生效时不能再指定程序列表。".to_string(),
+            ));
+        }
+        if !all_programs && programs.is_empty() {
+            return Err(RuleError::Invalid(
+                "请至少勾选一个生效程序，或选择对所有软件生效。".to_string(),
+            ));
+        }
+        let for_blocking = action == RuleAction::Block
+            || (action == RuleAction::Allow && direction != RuleDirection::Both);
+        let mut normalized_programs = Vec::new();
+        let mut seen_programs = std::collections::HashSet::new();
+        for raw in programs {
+            let normalized = wfp::validate_program_path(raw, for_blocking).map_err(|err| {
+                match err {
+                    WfpError::ProtectedProcess(msg) => RuleError::Protected(msg),
+                    other => RuleError::Invalid(other.to_string()),
+                }
+            })?;
+            let key = normalized.to_ascii_lowercase();
+            if seen_programs.insert(key) {
+                normalized_programs.push(normalized);
+            }
+        }
+        if normalized_programs.len() > MAX_POLICY_PROGRAMS {
+            return Err(RuleError::Invalid(format!(
+                "一条策略规则最多选择 {MAX_POLICY_PROGRAMS} 个程序。"
+            )));
+        }
+
+        let mut normalized_ips = Vec::new();
+        let mut seen_ips = std::collections::HashSet::new();
+        for raw in remote_ips {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parsed = contracts::parse_ip_range_entry(trimmed).map_err(RuleError::Invalid)?;
+            if seen_ips.insert(parsed.normalized.clone()) {
+                normalized_ips.push(parsed.normalized);
+            }
+        }
+        if normalized_ips.len() > MAX_POLICY_IPS {
+            return Err(RuleError::Invalid(format!(
+                "一条策略规则最多添加 {MAX_POLICY_IPS} 个 IP。"
+            )));
+        }
+
+        let mut normalized_scopes = Vec::new();
+        let mut seen_scopes = std::collections::HashSet::new();
+        for scope in scopes {
+            scope.validate().map_err(RuleError::Invalid)?;
+            if scope.is_any() {
+                normalized_scopes.clear();
+                seen_scopes.clear();
+                break;
+            }
+            let encoded = scope.encode();
+            if seen_scopes.insert(encoded) {
+                normalized_scopes.push(*scope);
+            }
+        }
+        if normalized_scopes.len() > MAX_POLICY_SCOPES {
+            return Err(RuleError::Invalid(format!(
+                "一条策略规则最多添加 {MAX_POLICY_SCOPES} 个端口范围。"
+            )));
+        }
+
+        let program_count = if all_programs {
+            1
+        } else {
+            normalized_programs.len().max(1)
+        };
+        let ip_count = normalized_ips.len().max(1);
+        let scope_count = normalized_scopes.len().max(1);
+        let direction_count = if direction == RuleDirection::Both { 2 } else { 1 };
+        let implicit_block = if action == RuleAction::Allow && direction != RuleDirection::Both {
+            program_count
+        } else {
+            0
+        };
+        let estimated_filters =
+            (program_count * ip_count * scope_count * direction_count + implicit_block) * 2;
+        if estimated_filters > MAX_POLICY_FILTERS {
+            return Err(RuleError::Invalid(format!(
+                "规则展开后的过滤器数量 {estimated_filters} 超过上限 {MAX_POLICY_FILTERS}，请减少程序、IP 或端口组合。"
+            )));
+        }
+
+        let name = build_policy_rule_name(
+            action,
+            all_programs,
+            &normalized_programs,
+            &normalized_ips,
+            &normalized_scopes,
+            direction,
+        );
+        Ok(Self {
+            name,
+            kind: RuleKind::Policy,
+            value: String::new(),
+            action,
+            expiry,
+            scope: RuleScope::ANY,
+            group: normalize_group(group),
+            enabled: true,
+            remote_ip: None,
+            programs: normalized_programs,
+            all_programs,
+            remote_ips: normalized_ips,
+            scopes: normalized_scopes,
+            direction,
+            comment: String::new(),
+        })
+    }
+
+    pub fn effective_scopes(&self) -> Vec<RuleScope> {
+        if self.kind == RuleKind::Policy {
+            if self.scopes.is_empty() {
+                vec![RuleScope::ANY]
+            } else {
+                self.scopes.clone()
+            }
+        } else {
+            vec![self.scope]
+        }
+    }
+
+    pub fn is_policy(&self) -> bool {
+        self.kind == RuleKind::Policy
+    }
+
     pub fn to_dto(&self) -> RuleDto {
+        let policy = self.kind == RuleKind::Policy;
         RuleDto {
             name: self.name.clone(),
             kind: self.kind.as_str().to_string(),
             value: self.value.clone(),
             action: self.action.as_str().to_string(),
             expiry: self.expiry.encode(),
-            scope: self.scope.encode(),
+            scope: if policy {
+                self.scopes
+                    .first()
+                    .map(|scope| scope.encode())
+                    .unwrap_or_default()
+            } else {
+                self.scope.encode()
+            },
             group: self.group.clone(),
             enabled: self.enabled,
             remote_ip: self.remote_ip.clone(),
+            programs: if policy {
+                self.programs.clone()
+            } else {
+                Vec::new()
+            },
+            all_programs: policy && self.all_programs,
+            remote_ips: if policy {
+                self.remote_ips.clone()
+            } else {
+                Vec::new()
+            },
+            scopes: if policy {
+                self.scopes.iter().map(|scope| scope.encode()).collect()
+            } else {
+                Vec::new()
+            },
+            direction: if policy {
+                self.direction.as_str().to_string()
+            } else {
+                String::new()
+            },
+            comment: self.comment.clone(),
         }
     }
 
@@ -203,16 +471,18 @@ impl Rule {
         let kind = RuleKind::parse(&dto.kind)?;
         let action = RuleAction::parse(&dto.action)?;
         let expiry = RuleExpiry::parse(&dto.expiry);
+        let group = normalize_group(&dto.group);
         let scope = RuleScope::parse(&dto.scope).map_err(RuleError::Invalid)?;
         match kind {
             RuleKind::Program => {
                 let mut rule = match dto.remote_ip.as_deref() {
                     Some(remote_ip) => Self::new_program_target(
-                        &dto.value, action, remote_ip, expiry, scope, &dto.group,
+                        &dto.value, action, remote_ip, expiry, scope, &group,
                     )?,
-                    None => Self::new_program(&dto.value, action, expiry, scope, &dto.group)?,
+                    None => Self::new_program(&dto.value, action, expiry, scope, &group)?,
                 };
                 rule.enabled = dto.enabled;
+                rule.comment = normalize_rule_comment(&dto.comment)?;
                 Ok(rule)
             }
             RuleKind::Ip => {
@@ -224,8 +494,29 @@ impl Rule {
                         "IP 规则不支持目标 IP 条件。".to_string(),
                     ));
                 }
-                let mut rule = Self::new_ip(&dto.value, expiry, &dto.group)?;
+                let mut rule = Self::new_ip(&dto.value, expiry, &group)?;
                 rule.enabled = dto.enabled;
+                rule.comment = normalize_rule_comment(&dto.comment)?;
+                Ok(rule)
+            }
+            RuleKind::Policy => {
+                let direction = RuleDirection::parse(&dto.direction)?;
+                let mut scopes = Vec::new();
+                for token in &dto.scopes {
+                    scopes.push(RuleScope::parse(token).map_err(RuleError::Invalid)?);
+                }
+                let mut rule = Self::new_policy(
+                    action,
+                    direction,
+                    dto.all_programs,
+                    &dto.programs,
+                    &dto.remote_ips,
+                    &scopes,
+                    expiry,
+                    &group,
+                )?;
+                rule.enabled = dto.enabled;
+                rule.comment = normalize_rule_comment(&dto.comment)?;
                 Ok(rule)
             }
         }
@@ -238,6 +529,28 @@ impl Rule {
 
 pub fn normalize_group(group: &str) -> String {
     group.trim().chars().take(40).collect()
+}
+
+pub fn normalize_rule_name(name: &str) -> Result<String, RuleError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(RuleError::Invalid("规则名称不能为空。".to_string()));
+    }
+    if trimmed.chars().count() > 80 {
+        return Err(RuleError::Invalid("规则名称不能超过 80 个字符。".to_string()));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(RuleError::Invalid("规则名称不能包含控制字符。".to_string()));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn normalize_rule_comment(comment: &str) -> Result<String, RuleError> {
+    let trimmed = comment.trim();
+    if trimmed.chars().count() > 500 {
+        return Err(RuleError::Invalid("规则注释不能超过 500 个字符。".to_string()));
+    }
+    Ok(trimmed.to_string())
 }
 
 pub fn paths_equal(a: &str, b: &str) -> bool {
@@ -965,5 +1278,82 @@ mod tests {
         let normalized = normalize_group(&long);
         assert_eq!(normalized.chars().count(), 40);
         assert_eq!(normalize_group("  work  "), "work");
+    }
+
+    #[test]
+    fn policy_rule_validates_selectors_direction_and_roundtrips_dto() {
+        let (dir_a, a) = temp_exe("policy-a", "A.exe");
+        let (dir_b, b) = temp_exe("policy-b", "B.exe");
+        let scopes = vec![
+            RuleScope::new(crate::scope::RuleProtocol::Tcp, 80, 80),
+            RuleScope::new(crate::scope::RuleProtocol::Udp, 53, 53),
+        ];
+        let rule = Rule::new_policy(
+            RuleAction::Allow,
+            RuleDirection::Inbound,
+            false,
+            &[a.clone(), b.clone()],
+            &["203.0.113.9".to_string(), "203.0.113.9".to_string()],
+            &scopes,
+            RuleExpiry::Never,
+            "web",
+        )
+        .unwrap();
+        assert_eq!(rule.kind, RuleKind::Policy);
+        assert!(rule.name.starts_with("AppGuard_PolicyAllow_"));
+        assert_eq!(rule.programs.len(), 2);
+        assert_eq!(rule.remote_ips, vec!["203.0.113.9"]);
+        assert_eq!(rule.scopes.len(), 2);
+        assert_eq!(rule.direction, RuleDirection::Inbound);
+        assert!(rule.to_dto().direction == "inbound");
+        let dto = rule.to_dto();
+        let back = Rule::from_dto(&dto).unwrap();
+        assert_eq!(back, rule);
+
+        let global = Rule::new_policy(
+            RuleAction::Block,
+            RuleDirection::Both,
+            true,
+            &[],
+            &[],
+            &[],
+            RuleExpiry::Never,
+            "",
+        )
+        .unwrap();
+        assert!(global.all_programs);
+        assert!(global.programs.is_empty());
+        assert!(global.effective_scopes()[0].is_any());
+        assert_eq!(
+            Rule::new_policy(
+                RuleAction::Allow,
+                RuleDirection::Outbound,
+                false,
+                &[],
+                &[],
+                &[],
+                RuleExpiry::Never,
+                "",
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("至少勾选"),
+            true
+        );
+        assert!(matches!(
+            Rule::new_policy(
+                RuleAction::Block,
+                RuleDirection::Outbound,
+                true,
+                &[a.clone()],
+                &[],
+                &[],
+                RuleExpiry::Never,
+                "",
+            ),
+            Err(RuleError::Invalid(_))
+        ));
+        let _ = std::fs::remove_dir_all(dir_a);
+        let _ = std::fs::remove_dir_all(dir_b);
     }
 }

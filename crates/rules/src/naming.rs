@@ -1,4 +1,4 @@
-use crate::model::RuleAction;
+use crate::model::{RuleAction, RuleDirection};
 use crate::scope::RuleScope;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -7,6 +7,8 @@ pub const RULE_PREFIX: &str = "AppGuard_";
 pub const RULE_PREFIX_BLOCK: &str = "AppGuard_Block_";
 pub const RULE_PREFIX_ALLOW: &str = "AppGuard_Allow_";
 pub const RULE_PREFIX_BLOCK_IP: &str = "AppGuard_BlockIp_";
+pub const RULE_PREFIX_POLICY_ALLOW: &str = "AppGuard_PolicyAllow_";
+pub const RULE_PREFIX_POLICY_BLOCK: &str = "AppGuard_PolicyBlock_";
 
 pub fn build_program_rule_name(action: RuleAction, program_path: &str, scope: RuleScope) -> String {
     let prefix = match action {
@@ -74,6 +76,74 @@ pub fn build_program_rule_name_target(
 
 pub fn build_ip_rule_name(address: &str) -> String {
     format!("{RULE_PREFIX_BLOCK_IP}{address}")
+}
+
+pub fn build_policy_rule_name(
+    action: RuleAction,
+    all_programs: bool,
+    programs: &[String],
+    remote_ips: &[String],
+    scopes: &[RuleScope],
+    direction: RuleDirection,
+) -> String {
+    let prefix = match action {
+        RuleAction::Allow => RULE_PREFIX_POLICY_ALLOW,
+        RuleAction::Block => RULE_PREFIX_POLICY_BLOCK,
+    };
+    let raw_label = if all_programs {
+        "all".to_string()
+    } else if let Some(first) = programs.first() {
+        Path::new(first)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "program".to_string())
+    } else if let Some(first) = remote_ips.first() {
+        first.clone()
+    } else {
+        "rule".to_string()
+    };
+    let mut safe: String = raw_label
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.chars().count() > 32 {
+        safe = safe.chars().take(32).collect();
+    }
+    let mut program_keys: Vec<String> = programs.iter().map(|p| p.to_lowercase()).collect();
+    program_keys.sort();
+    let mut ip_keys: Vec<String> = remote_ips
+        .iter()
+        .map(|ip| {
+            ip.trim()
+                .parse::<std::net::IpAddr>()
+                .map(|addr| addr.to_string())
+                .unwrap_or_else(|_| ip.trim().to_lowercase())
+        })
+        .collect();
+    ip_keys.sort();
+    let mut scope_keys: Vec<String> = scopes.iter().map(|scope| scope.encode()).collect();
+    scope_keys.sort();
+    let program_seed = if all_programs {
+        "all".to_string()
+    } else {
+        program_keys.join(",")
+    };
+    let seed = format!(
+        "{}|{}|{}|{}|{}|{}",
+        action.as_str(),
+        program_seed,
+        ip_keys.join(","),
+        scope_keys.join(","),
+        direction.as_str(),
+        if all_programs { "all" } else { "programs" }
+    );
+    format!("{prefix}{safe}_{}", short_hash(&seed))
 }
 
 pub fn short_hash(value: &str) -> String {

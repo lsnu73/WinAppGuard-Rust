@@ -206,6 +206,32 @@ pub(super) fn register_rule_handlers(&mut self) -> Result<(), String> {
             }),
         )?;
 
+        let policy_manager = manager.clone();
+        self.register(
+            RULES_SAVE_POLICY,
+            "rules",
+            Arc::new(move |req| {
+                let params: RulePolicyRequest = parse_params(req)?;
+                policy_manager
+                    .save_policy(&params)
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let enabled_manager = manager.clone();
+        self.register(
+            RULES_SET_ENABLED,
+            "rules",
+            Arc::new(move |req| {
+                let params: RuleSetEnabledRequest = parse_params(req)?;
+                enabled_manager
+                    .set_enabled(&params.rule_name, params.enabled)
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
         let strict_enable_manager = manager.clone();
         self.register(
             STRICT_ENABLE,

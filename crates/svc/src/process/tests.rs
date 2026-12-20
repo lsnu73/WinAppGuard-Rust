@@ -167,6 +167,7 @@ use super::*;
                 group: "Work".to_string(),
                 enabled: true,
                 remote_ip: None,
+                ..Default::default()
             },
             RuleDto {
                 name: "block-rule".to_string(),
@@ -178,6 +179,7 @@ use super::*;
                 group: String::new(),
                 enabled: true,
                 remote_ip: None,
+                ..Default::default()
             },
         ];
         let prompts = FirstRequestPromptView {
@@ -232,6 +234,7 @@ use super::*;
                 group: String::new(),
                 enabled: true,
                 remote_ip: None,
+                ..Default::default()
             },
             RuleDto {
                 name: "block-revoked".to_string(),
@@ -243,6 +246,7 @@ use super::*;
                 group: String::new(),
                 enabled: true,
                 remote_ip: None,
+                ..Default::default()
             },
         ];
         let view = build_network_permissions(&[], &rules, &FirstRequestPromptView::default());

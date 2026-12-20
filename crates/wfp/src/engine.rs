@@ -16,9 +16,9 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FwpmFilterGetByKey0, FwpmFilterGetSecurityInfoByKey0, FwpmFreeMemory0,
     FwpmGetAppIdFromFileName0, FwpmSubLayerAdd0, FwpmSubLayerDeleteByKey0, FwpmSubLayerGetByKey0,
     FwpmSubLayerGetSecurityInfoByKey0, FwpmTransactionAbort0, FwpmTransactionBegin0,
-    FwpmTransactionCommit0, FWPM_ACTION0, FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_IP_PROTOCOL,
-    FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0,
-    FWPM_FILTER0, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT,
+    FwpmTransactionCommit0, FWPM_ACTION0, FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_IP_LOCAL_PORT,
+    FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT,
+    FWPM_DISPLAY_DATA0, FWPM_FILTER0, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT,
     FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
     FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWPM_SESSION0,
     FWPM_SESSION_FLAG_DYNAMIC, FWPM_SUBLAYER0, FWPM_SUBLAYER_FLAG_PERSISTENT, FWP_ACTION_BLOCK,
@@ -83,6 +83,7 @@ pub struct FilterSpec {
     pub ip_range: Option<(IpAddr, IpAddr)>,
     pub protocol: Option<u8>,
     pub port_range: Option<(u16, u16)>,
+    pub local_port_range: Option<(u16, u16)>,
 }
 
 impl FilterSpec {
@@ -106,6 +107,7 @@ impl FilterSpec {
             ip_range: None,
             protocol: None,
             port_range: None,
+            local_port_range: None,
         }
     }
 
@@ -137,6 +139,11 @@ impl FilterSpec {
     pub fn with_scope(mut self, protocol: Option<u8>, port_range: Option<(u16, u16)>) -> Self {
         self.protocol = protocol;
         self.port_range = port_range;
+        self
+    }
+
+    pub fn with_local_port_range(mut self, port_range: (u16, u16)) -> Self {
+        self.local_port_range = Some(port_range);
         self
     }
 }
@@ -553,6 +560,41 @@ impl WfpEngine {
                 let last = range_values.last_mut().unwrap();
                 conditions.push(FWPM_FILTER_CONDITION0 {
                     fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
+                    matchType: FWP_MATCH_RANGE,
+                    conditionValue: FWP_CONDITION_VALUE0 {
+                        r#type: FWP_RANGE_TYPE,
+                        Anonymous: FWP_CONDITION_VALUE0_0 {
+                            rangeValue: last as *mut FWP_RANGE0,
+                        },
+                    },
+                });
+            }
+        }
+
+        if let Some((from, to)) = spec.local_port_range {
+            if from == to {
+                conditions.push(FWPM_FILTER_CONDITION0 {
+                    fieldKey: FWPM_CONDITION_IP_LOCAL_PORT,
+                    matchType: FWP_MATCH_EQUAL,
+                    conditionValue: FWP_CONDITION_VALUE0 {
+                        r#type: FWP_UINT16,
+                        Anonymous: FWP_CONDITION_VALUE0_0 { uint16: from },
+                    },
+                });
+            } else {
+                range_values.push(FWP_RANGE0 {
+                    valueLow: FWP_VALUE0 {
+                        r#type: FWP_UINT16,
+                        Anonymous: FWP_VALUE0_0 { uint16: from },
+                    },
+                    valueHigh: FWP_VALUE0 {
+                        r#type: FWP_UINT16,
+                        Anonymous: FWP_VALUE0_0 { uint16: to },
+                    },
+                });
+                let last = range_values.last_mut().unwrap();
+                conditions.push(FWPM_FILTER_CONDITION0 {
+                    fieldKey: FWPM_CONDITION_IP_LOCAL_PORT,
                     matchType: FWP_MATCH_RANGE,
                     conditionValue: FWP_CONDITION_VALUE0 {
                         r#type: FWP_RANGE_TYPE,
