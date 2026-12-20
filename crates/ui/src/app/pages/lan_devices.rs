@@ -7,7 +7,9 @@ impl WagApp {
         let mut switch_sub: Option<LanSubTab> = None;
         design::segmented_frame(ui, |ui| {
             for (index, sub) in LanSubTab::ALL.iter().enumerate() {
-                if design::seg_item(ui, sub.label(lang), self.lan_sub_tab == *sub, index == 0)
+                let first = index == 0;
+                let last = index + 1 == LanSubTab::ALL.len();
+                if design::seg_item(ui, sub.label(lang), self.lan_sub_tab == *sub, first, last)
                     .clicked()
                     && self.lan_sub_tab != *sub
                 {
@@ -69,7 +71,8 @@ impl WagApp {
                         } else {
                             design::Tone::Warn
                         },
-                    ),
+                    )
+                    .with_tooltip(tip_text(Tip::LanCollecting, lang)),
                     design::stat_tone(
                         "Npcap",
                         if status.npcap_available {
@@ -82,7 +85,8 @@ impl WagApp {
                         } else {
                             design::Tone::Warn
                         },
-                    ),
+                    )
+                    .with_tooltip(tip_text(Tip::Npcap, lang)),
                     design::stat(
                         lang.pick("设备数", "Devices"),
                         status.device_count.to_string(),
@@ -151,9 +155,9 @@ impl WagApp {
                             ui.checkbox(&mut app.lan_enabled_input, lang.pick("启用", "Enable"));
                         },
                     );
-                    grid.item(
+                    grid.item_tooltip(
                         lang.pick("自动封禁非法 DHCP", "Auto-block rogue DHCP"),
-                        None,
+                        tip_text(Tip::LanAutoBlockDhcp, lang),
                         |ui| {
                             ui.checkbox(
                                 &mut app.lan_auto_block_dhcp_input,
@@ -387,225 +391,249 @@ impl WagApp {
         }
         ui.add_space(12.0);
 
-        let device_count = view.as_ref().map(|v| v.devices.len()).unwrap_or(0);
-        design::panel(ui, |ui| {
-            let full_width = ui.available_width();
-            let labels = [
-                "MAC",
-                lang.pick("IP", "IP"),
-                lang.pick("主机名", "Hostname"),
-                lang.pick("厂商", "Vendor"),
-                lang.pick("首次发现", "First seen"),
-                lang.pick("最近发现", "Last seen"),
-                lang.pick("信任", "Trusted"),
-                lang.pick("操作", "Actions"),
-            ];
-            let widths = [130.0, 120.0, 130.0, 130.0, 145.0, 145.0, 70.0, 90.0];
-            let mut plan_slot = None;
-            design::panel_head(ui, lang.pick("设备列表", "Devices"), |ui| {
-                plan_slot = Some(head_table_plan(
-                    ui,
-                    lang,
-                    "lan_devices_table",
-                    &labels,
-                    &widths,
-                    full_width,
-                ));
-                ui.label(
-                    design::muted(device_count.to_string()).color(design::pal(ui).text3),
-                );
-            });
-            let Some(view) = &view else {
-                design::empty(ui, lang.pick("暂无设备记录。", "No devices yet."));
-                return;
-            };
-            if !view.trusted.is_empty() {
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(14, 8))
-                    .show(ui, |ui| {
-                        ui.label(
-                            design::muted(format!(
-                                "{}: {}",
-                                lang.pick("已信任", "Trusted"),
-                                view.trusted.join(", ")
-                            ))
-                            .color(design::pal(ui).text2),
-                        );
-                    });
-            }
-            if view.devices.is_empty() {
-                design::empty(ui, lang.pick("暂无设备记录。", "No devices yet."));
-                return;
-            }
-            let mut devices = view.devices.clone();
-            let trusted = view.trusted.clone();
-            let Some(plan) = plan_slot else {
-                return;
-            };
-            render_plan_table_with(
-                ui,
-                lang,
-                plan,
-                &mut devices,
-                |device, column| match column {
-                    0 => device.mac.clone(),
-                    1 => device.ip.clone(),
-                    2 => device.hostname.clone(),
-                    3 => device.vendor.clone(),
-                    4 => device.first_seen_unix_ms.to_string(),
-                    5 => device.last_seen_unix_ms.to_string(),
-                    6 => device.trusted.to_string(),
-                    _ => String::new(),
-                },
-                |ui, device, column| {
-                    let trusted_by_mac = trusted.iter().any(|entry| {
-                        !entry.trim().is_empty()
-                            && entry.trim().eq_ignore_ascii_case(device.mac.trim())
-                    });
-                    let trusted_by_ip = !device.ip.trim().is_empty()
-                        && trusted
-                            .iter()
-                            .any(|entry| entry.trim().eq_ignore_ascii_case(device.ip.trim()));
-                    let is_trusted = device.trusted || trusted_by_mac || trusted_by_ip;
-                    let trust_token = if trusted_by_ip && !trusted_by_mac {
-                        device.ip.clone()
-                    } else if !device.mac.trim().is_empty() {
-                        device.mac.clone()
-                    } else {
-                        device.ip.clone()
-                    };
-                    match column {
-                        0 => {
-                            design::label_with_tooltip(
+        let selected = self.lan_devices_list_tab;
+        let mut next_tab = selected;
+        let tabs = [
+            (
+                LanDevicesListTab::Devices,
+                LanDevicesListTab::Devices.label(lang),
+            ),
+            (
+                LanDevicesListTab::Gateways,
+                LanDevicesListTab::Gateways.label(lang),
+            ),
+            (LanDevicesListTab::Dhcp, LanDevicesListTab::Dhcp.label(lang)),
+            (
+                LanDevicesListTab::Events,
+                LanDevicesListTab::Events.label(lang),
+            ),
+        ];
+        match selected {
+            LanDevicesListTab::Devices => {
+                let device_count = view.as_ref().map(|v| v.devices.len()).unwrap_or(0);
+                design::panel(ui, |ui| {
+                    let full_width = ui.available_width();
+                    let labels = [
+                        "MAC",
+                        lang.pick("IP", "IP"),
+                        lang.pick("主机名", "Hostname"),
+                        lang.pick("厂商", "Vendor"),
+                        lang.pick("首次发现", "First seen"),
+                        lang.pick("最近发现", "Last seen"),
+                        lang.pick("信任", "Trusted"),
+                    ];
+                    let widths = [130.0, 120.0, 130.0, 130.0, 145.0, 145.0, 70.0];
+                    let mut plan_slot = None;
+                    design::panel_head_tabs(
+                        ui,
+                        |ui| {
+                            next_tab = tab_switch(ui, selected, &tabs);
+                        },
+                        |ui| {
+                            plan_slot = Some(head_table_plan(
                                 ui,
-                                design::mono(device.mac.clone()),
-                                &device.mac,
+                                lang,
+                                "lan_devices_table",
+                                &labels,
+                                &widths,
+                                full_width,
+                            ));
+                            ui.label(
+                                design::muted(device_count.to_string())
+                                    .color(design::pal(ui).text3),
                             );
-                        }
-                        1 => {
-                            let ip = if device.ip.is_empty() {
-                                "-"
-                            } else {
-                                device.ip.as_str()
-                            };
-                            design::hover_label(ui, design::mono(ip));
-                        }
-                        2 => {
-                            let host = if device.hostname.is_empty() {
-                                "-"
-                            } else {
-                                device.hostname.as_str()
-                            };
-                            design::hover_label(ui, host);
-                        }
-                        3 => {
-                            design::hover_label(ui, &device.vendor);
-                        }
-                        4 => {
-                            ui.label(design::mono(format_local_time(
-                                device.first_seen_unix_ms,
-                            )));
-                        }
-                        5 => {
-                            ui.label(design::mono(format_local_time(device.last_seen_unix_ms)));
-                        }
-                        6 => {
-                            if is_trusted {
-                                design::chip(ui, lang.pick("已信任", "Trusted"), design::Tone::Ok);
-                            } else {
-                                ui.label("-");
-                            }
-                        }
-                        _ => {
-                            if !trust_token.trim().is_empty() {
-                                if is_trusted {
-                                    if ui
-                                        .small_button(lang.pick("取消信任", "Untrust"))
-                                        .clicked()
-                                    {
-                                        pending.push(PendingAction {
-                                            command: UNTRUST_LAN,
-                                            params: json!({ "value": trust_token.clone() }),
-                                            label: format!(
-                                                "{} {}",
-                                                lang.pick("移除信任", "Untrust device"),
-                                                trust_token
-                                            ),
-                                        });
-                                    }
-                                } else if ui.small_button(lang.pick("信任", "Trust")).clicked() {
-                                    pending.push(PendingAction {
-                                        command: TRUST_LAN,
-                                        params: json!({ "value": trust_token.clone() }),
-                                        label: format!(
-                                            "{} {}",
-                                            lang.pick("信任设备", "Trust device"),
-                                            trust_token
-                                        ),
-                                    });
-                                }
-                            }
-                        }
+                        },
+                    );
+                    let Some(view) = &view else {
+                        design::empty(ui, lang.pick("暂无设备记录。", "No devices yet."));
+                        return;
+                    };
+                    if !view.trusted.is_empty() {
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(14, 8))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    design::muted(format!(
+                                        "{}: {}",
+                                        lang.pick("已信任", "Trusted"),
+                                        view.trusted.join(", ")
+                                    ))
+                                    .color(design::pal(ui).text2),
+                                );
+                            });
                     }
-                },
-                |_, _| {},
-                None,
-            );
-        });
-        ui.add_space(12.0);
-
-        if let Some(view) = &view {
-            design::panel(ui, |ui| {
-                let full_width = ui.available_width();
-                let labels = [
-                    lang.pick("网关 IP", "Gateway IP"),
-                    "MAC",
-                    lang.pick("网卡", "Adapter"),
-                    lang.pick("信任", "Trusted"),
-                    lang.pick("操作", "Actions"),
-                ];
-                let widths = [140.0, 140.0, 220.0, 70.0, 90.0];
-                let mut plan_slot = None;
-                design::panel_head(ui, lang.pick("网关", "Gateways"), |ui| {
-                    plan_slot = Some(head_table_plan(
+                    if view.devices.is_empty() {
+                        design::empty(ui, lang.pick("暂无设备记录。", "No devices yet."));
+                        return;
+                    }
+                    let mut devices = view.devices.clone();
+                    let trusted = view.trusted.clone();
+                    let Some(plan) = plan_slot else {
+                        return;
+                    };
+                    let list_h = list_height(ui);
+                    render_plan_table_with(
                         ui,
                         lang,
-                        "lan_gateways_table",
-                        &labels,
-                        &widths,
-                        full_width,
-                    ));
-                });
-                if view.gateways.is_empty() {
-                    design::empty(
-                        ui,
-                        lang.pick("暂无网关信息。", "No gateway information yet."),
+                        plan,
+                        &mut devices,
+                        |device, column| match column {
+                            0 => device.mac.clone(),
+                            1 => device.ip.clone(),
+                            2 => device.hostname.clone(),
+                            3 => device.vendor.clone(),
+                            4 => device.first_seen_unix_ms.to_string(),
+                            5 => device.last_seen_unix_ms.to_string(),
+                            _ => device.trusted.to_string(),
+                        },
+                        |ui, device, column| {
+                            let trusted_by_mac = trusted.iter().any(|entry| {
+                                !entry.trim().is_empty()
+                                    && entry.trim().eq_ignore_ascii_case(device.mac.trim())
+                            });
+                            let trusted_by_ip = !device.ip.trim().is_empty()
+                                && trusted
+                                    .iter()
+                                    .any(|entry| entry.trim().eq_ignore_ascii_case(device.ip.trim()));
+                            let is_trusted = device.trusted || trusted_by_mac || trusted_by_ip;
+                            match column {
+                                0 => {
+                                    design::label_with_tooltip(
+                                        ui,
+                                        design::mono(device.mac.clone()),
+                                        &device.mac,
+                                    );
+                                }
+                                1 => {
+                                    let ip = if device.ip.is_empty() {
+                                        "-"
+                                    } else {
+                                        device.ip.as_str()
+                                    };
+                                    design::hover_label(ui, design::mono(ip));
+                                }
+                                2 => {
+                                    let host = if device.hostname.is_empty() {
+                                        "-"
+                                    } else {
+                                        device.hostname.as_str()
+                                    };
+                                    design::hover_label(ui, host);
+                                }
+                                3 => {
+                                    design::hover_label(ui, &device.vendor);
+                                }
+                                4 => {
+                                    ui.label(design::mono(format_local_time(
+                                        device.first_seen_unix_ms,
+                                    )));
+                                }
+                                5 => {
+                                    ui.label(design::mono(format_local_time(
+                                        device.last_seen_unix_ms,
+                                    )));
+                                }
+                                6 => {
+                                    if is_trusted {
+                                        design::chip(
+                                            ui,
+                                            lang.pick("已信任", "Trusted"),
+                                            design::Tone::Ok,
+                                        );
+                                    } else {
+                                        ui.label("-");
+                                    }
+                                }
+                                _ => {}
+                            }
+                        },
+                        |device, response| {
+                            let trusted_by_mac = trusted.iter().any(|entry| {
+                                !entry.trim().is_empty()
+                                    && entry.trim().eq_ignore_ascii_case(device.mac.trim())
+                            });
+                            let trusted_by_ip = !device.ip.trim().is_empty()
+                                && trusted
+                                    .iter()
+                                    .any(|entry| entry.trim().eq_ignore_ascii_case(device.ip.trim()));
+                            let is_trusted = device.trusted || trusted_by_mac || trusted_by_ip;
+                            let trust_token = if trusted_by_ip && !trusted_by_mac {
+                                device.ip.clone()
+                            } else if !device.mac.trim().is_empty() {
+                                device.mac.clone()
+                            } else {
+                                device.ip.clone()
+                            };
+                            lan_trust_context_menu(
+                                response,
+                                &trust_token,
+                                is_trusted,
+                                lang,
+                                &mut pending,
+                            );
+                        },
+                        Some(list_h),
                     );
-                    return;
-                }
-                let mut gateways = view.gateways.clone();
-                let Some(plan) = plan_slot else {
-                    return;
-                };
-                render_plan_table_with(
-                    ui,
-                    lang,
-                    plan,
-                    &mut gateways,
-                    |gateway, column| match column {
-                        0 => gateway.ip.clone(),
-                        1 => gateway.mac.clone(),
-                        2 => gateway.adapter.clone(),
-                        3 => gateway.trusted.to_string(),
-                        _ => String::new(),
-                    },
-                    |ui, gateway, column| {
-                        let token = if !gateway.ip.trim().is_empty() {
-                            gateway.ip.clone()
-                        } else {
-                            gateway.mac.clone()
-                        };
-                        match column {
+                });
+            }
+            LanDevicesListTab::Gateways => {
+                design::panel(ui, |ui| {
+                    let full_width = ui.available_width();
+                    let labels = [
+                        lang.pick("网关 IP", "Gateway IP"),
+                        "MAC",
+                        lang.pick("网卡", "Adapter"),
+                        lang.pick("信任", "Trusted"),
+                    ];
+                    let widths = [140.0, 140.0, 220.0, 70.0];
+                    let mut plan_slot = None;
+                    design::panel_head_tabs(
+                        ui,
+                        |ui| {
+                            next_tab = tab_switch(ui, selected, &tabs);
+                        },
+                        |ui| {
+                            plan_slot = Some(head_table_plan(
+                                ui,
+                                lang,
+                                "lan_gateways_table",
+                                &labels,
+                                &widths,
+                                full_width,
+                            ));
+                        },
+                    );
+                    let Some(view) = &view else {
+                        design::empty(
+                            ui,
+                            lang.pick("暂无网关信息。", "No gateway information yet."),
+                        );
+                        return;
+                    };
+                    if view.gateways.is_empty() {
+                        design::empty(
+                            ui,
+                            lang.pick("暂无网关信息。", "No gateway information yet."),
+                        );
+                        return;
+                    }
+                    let mut gateways = view.gateways.clone();
+                    let Some(plan) = plan_slot else {
+                        return;
+                    };
+                    let list_h = list_height(ui);
+                    render_plan_table_with(
+                        ui,
+                        lang,
+                        plan,
+                        &mut gateways,
+                        |gateway, column| match column {
+                            0 => gateway.ip.clone(),
+                            1 => gateway.mac.clone(),
+                            2 => gateway.adapter.clone(),
+                            _ => gateway.trusted.to_string(),
+                        },
+                        |ui, gateway, column| match column {
                             0 => {
                                 design::label_with_tooltip(
                                     ui,
@@ -634,89 +662,88 @@ impl WagApp {
                                     ui.label("-");
                                 }
                             }
-                            _ => {
-                                if !token.trim().is_empty() {
-                                    let label = if gateway.trusted {
-                                        lang.pick("取消信任", "Untrust")
-                                    } else {
-                                        lang.pick("信任", "Trust")
-                                    };
-                                    if ui.small_button(label).clicked() {
-                                        pending.push(PendingAction {
-                                            command: if gateway.trusted {
-                                                UNTRUST_LAN
-                                            } else {
-                                                TRUST_LAN
-                                            },
-                                            params: json!({ "value": token.clone() }),
-                                            label: format!("{label} {token}"),
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    |_, _| {},
-                    None,
-                );
-            });
-            ui.add_space(12.0);
-
-            design::panel(ui, |ui| {
-                let full_width = ui.available_width();
-                let labels = [
-                    lang.pick("服务器 IP", "Server IP"),
-                    "MAC",
-                    lang.pick("网关", "Gateway"),
-                    "DNS",
-                    lang.pick("租期(秒)", "Lease(s)"),
-                    lang.pick("信任", "Trusted"),
-                    lang.pick("操作", "Actions"),
-                ];
-                let widths = [140.0, 140.0, 120.0, 160.0, 70.0, 70.0, 90.0];
-                let mut plan_slot = None;
-                design::panel_head(ui, lang.pick("DHCP 服务器", "DHCP servers"), |ui| {
-                    plan_slot = Some(head_table_plan(
+                            _ => {}
+                        },
+                        |gateway, response| {
+                            let token = if !gateway.ip.trim().is_empty() {
+                                gateway.ip.clone()
+                            } else {
+                                gateway.mac.clone()
+                            };
+                            lan_trust_context_menu(
+                                response,
+                                &token,
+                                gateway.trusted,
+                                lang,
+                                &mut pending,
+                            );
+                        },
+                        Some(list_h),
+                    );
+                });
+            }
+            LanDevicesListTab::Dhcp => {
+                design::panel(ui, |ui| {
+                    let full_width = ui.available_width();
+                    let labels = [
+                        lang.pick("服务器 IP", "Server IP"),
+                        "MAC",
+                        lang.pick("网关", "Gateway"),
+                        "DNS",
+                        lang.pick("租期(秒)", "Lease(s)"),
+                        lang.pick("信任", "Trusted"),
+                    ];
+                    let widths = [140.0, 140.0, 120.0, 160.0, 70.0, 70.0];
+                    let mut plan_slot = None;
+                    design::panel_head_tabs(
+                        ui,
+                        |ui| {
+                            next_tab = tab_switch(ui, selected, &tabs);
+                        },
+                        |ui| {
+                            plan_slot = Some(head_table_plan(
+                                ui,
+                                lang,
+                                "lan_dhcp_table",
+                                &labels,
+                                &widths,
+                                full_width,
+                            ));
+                        },
+                    );
+                    let Some(view) = &view else {
+                        design::empty(
+                            ui,
+                            lang.pick("暂无 DHCP 服务器信息。", "No DHCP server information yet."),
+                        );
+                        return;
+                    };
+                    if view.dhcp_servers.is_empty() {
+                        design::empty(
+                            ui,
+                            lang.pick("暂无 DHCP 服务器信息。", "No DHCP server information yet."),
+                        );
+                        return;
+                    }
+                    let mut dhcp_servers = view.dhcp_servers.clone();
+                    let Some(plan) = plan_slot else {
+                        return;
+                    };
+                    let list_h = list_height(ui);
+                    render_plan_table_with(
                         ui,
                         lang,
-                        "lan_dhcp_table",
-                        &labels,
-                        &widths,
-                        full_width,
-                    ));
-                });
-                if view.dhcp_servers.is_empty() {
-                    design::empty(
-                        ui,
-                        lang.pick("暂无 DHCP 服务器信息。", "No DHCP server information yet."),
-                    );
-                    return;
-                }
-                let mut dhcp_servers = view.dhcp_servers.clone();
-                let Some(plan) = plan_slot else {
-                    return;
-                };
-                render_plan_table_with(
-                    ui,
-                    lang,
-                    plan,
-                    &mut dhcp_servers,
-                    |server, column| match column {
-                        0 => server.server_ip.clone(),
-                        1 => server.mac.clone(),
-                        2 => server.gateway.clone(),
-                        3 => server.dns.clone(),
-                        4 => server.lease_seconds.to_string(),
-                        5 => server.trusted.to_string(),
-                        _ => String::new(),
-                    },
-                    |ui, server, column| {
-                        let token = if !server.server_ip.trim().is_empty() {
-                            server.server_ip.clone()
-                        } else {
-                            server.mac.clone()
-                        };
-                        match column {
+                        plan,
+                        &mut dhcp_servers,
+                        |server, column| match column {
+                            0 => server.server_ip.clone(),
+                            1 => server.mac.clone(),
+                            2 => server.gateway.clone(),
+                            3 => server.dns.clone(),
+                            4 => server.lease_seconds.to_string(),
+                            _ => server.trusted.to_string(),
+                        },
+                        |ui, server, column| match column {
                             0 => {
                                 design::label_with_tooltip(
                                     ui,
@@ -759,69 +786,77 @@ impl WagApp {
                                     ui.label("-");
                                 }
                             }
-                            _ => {
-                                if !token.trim().is_empty() {
-                                    let label = if server.trusted {
-                                        lang.pick("取消信任", "Untrust")
-                                    } else {
-                                        lang.pick("信任", "Trust")
-                                    };
-                                    if ui.small_button(label).clicked() {
-                                        pending.push(PendingAction {
-                                            command: if server.trusted {
-                                                UNTRUST_LAN
-                                            } else {
-                                                TRUST_LAN
-                                            },
-                                            params: json!({ "value": token.clone() }),
-                                            label: format!("{label} {token}"),
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    |_, _| {},
-                    None,
-                );
-            });
-            ui.add_space(12.0);
-
-            design::panel(ui, |ui| {
-                let full_width = ui.available_width();
-                let mut plan_slot = None;
-                design::panel_head(ui, lang.pick("事件", "Events"), |ui| {
-                    plan_slot = Some(lan_events_table_plan(
-                        ui,
-                        lang,
-                        "lan_events_table",
-                        true,
-                        full_width,
-                    ));
-                    ui.label(
-                        design::muted(view.events.len().to_string())
-                            .color(design::pal(ui).text3),
+                            _ => {}
+                        },
+                        |server, response| {
+                            let token = if !server.server_ip.trim().is_empty() {
+                                server.server_ip.clone()
+                            } else {
+                                server.mac.clone()
+                            };
+                            lan_trust_context_menu(
+                                response,
+                                &token,
+                                server.trusted,
+                                lang,
+                                &mut pending,
+                            );
+                        },
+                        Some(list_h),
                     );
                 });
-                if view.events.is_empty() {
-                    design::empty(ui, lang.pick("暂无局域网事件。", "No LAN events yet."));
-                    return;
-                }
-                let events = view.events.clone();
-                let category = self.lan_block_category_input.clone();
-                let minutes = self.lan_block_minutes_input;
-                let Some(plan) = plan_slot else {
-                    return;
-                };
-                lan_events_table(
-                    ui,
-                    lang,
-                    plan,
-                    &events,
-                    Some((BLOCK_LAN_DHCP, category.as_str(), minutes)),
-                    &mut pending,
-                );
-            });
+            }
+            LanDevicesListTab::Events => {
+                design::panel(ui, |ui| {
+                    let full_width = ui.available_width();
+                    let mut plan_slot = None;
+                    design::panel_head_tabs(
+                        ui,
+                        |ui| {
+                            next_tab = tab_switch(ui, selected, &tabs);
+                        },
+                        |ui| {
+                            plan_slot = Some(lan_events_table_plan(
+                                ui,
+                                lang,
+                                "lan_events_table",
+                                full_width,
+                            ));
+                            if let Some(view) = &view {
+                                ui.label(
+                                    design::muted(view.events.len().to_string())
+                                        .color(design::pal(ui).text3),
+                                );
+                            }
+                        },
+                    );
+                    let Some(view) = &view else {
+                        design::empty(ui, lang.pick("暂无局域网事件。", "No LAN events yet."));
+                        return;
+                    };
+                    if view.events.is_empty() {
+                        design::empty(ui, lang.pick("暂无局域网事件。", "No LAN events yet."));
+                        return;
+                    }
+                    let events = view.events.clone();
+                    let category = self.lan_block_category_input.clone();
+                    let minutes = self.lan_block_minutes_input;
+                    let Some(plan) = plan_slot else {
+                        return;
+                    };
+                    lan_events_table(
+                        ui,
+                        lang,
+                        plan,
+                        &events,
+                        Some((BLOCK_LAN_DHCP, category.as_str(), minutes)),
+                        &mut pending,
+                    );
+                });
+            }
+        }
+        if next_tab != selected {
+            self.lan_devices_list_tab = next_tab;
         }
         self.flush_actions(pending);
     }

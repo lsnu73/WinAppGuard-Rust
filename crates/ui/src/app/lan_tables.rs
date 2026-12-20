@@ -4,21 +4,16 @@ pub(crate) fn lan_events_table_plan(
     ui: &mut egui::Ui,
     lang: Lang,
     key: &str,
-    show_action: bool,
     view_width: f32,
 ) -> TablePlan {
-    let mut labels = vec![
+    let labels = [
         lang.pick("时间", "Time"),
         lang.pick("类别", "Category"),
         lang.pick("级别", "Severity"),
         lang.pick("来源", "Source"),
         lang.pick("摘要", "Summary"),
     ];
-    let mut widths = vec![150.0, 64.0, 64.0, 150.0, 240.0];
-    if show_action {
-        labels.push(lang.pick("操作", "Actions"));
-        widths.push(80.0);
-    }
+    let widths = [150.0, 64.0, 64.0, 150.0, 240.0];
     head_table_plan(ui, lang, key, &labels, &widths, view_width)
 }
 
@@ -49,6 +44,7 @@ pub(crate) fn lan_events_table(
 ) {
     use crate::design;
     let mut rows: Vec<LanEventDto> = events.to_vec();
+    let list_h = (ui.available_height() - 4.0).max(120.0);
     render_plan_table_with(
         ui,
         lang,
@@ -97,38 +93,30 @@ pub(crate) fn lan_events_table(
             4 => {
                 design::hover_label(ui, &event.summary);
             }
-            _ => {
-                if let Some((command, fallback_category, minutes)) = block {
-                    let source_ip = event.source_ip.trim();
-                    if source_ip.is_empty() {
-                        ui.label("-");
-                    } else if ui.small_button(lang.pick("封禁", "Block")).clicked() {
-                        let category = if event.category.trim().is_empty() {
-                            fallback_category.to_string()
-                        } else {
-                            event.category.clone()
-                        };
-                        pending.push(PendingAction {
-                            command,
-                            params: json!({
-                                "sourceIp": source_ip,
-                                "category": category,
-                                "minutes": minutes,
-                            }),
-                            label: format!("{} {source_ip}", lang.pick("临时封禁", "Block IP")),
-                        });
-                    }
-                }
+            _ => {}
+        },
+        |event, response| {
+            if let Some((command, fallback_category, minutes)) = block {
+                lan_event_context_menu(
+                    response,
+                    &event.source_ip,
+                    &event.category,
+                    fallback_category,
+                    minutes,
+                    command,
+                    lang,
+                    pending,
+                );
             }
         },
-        |_, _| {},
-        None,
+        Some(list_h),
     );
 }
 
 pub(crate) fn lan_blocks_table(ui: &mut egui::Ui, lang: Lang, plan: TablePlan, blocks: &[LanBlockDto]) {
     use crate::design;
     let mut rows: Vec<LanBlockDto> = blocks.to_vec();
+    let list_h = (ui.available_height() - 4.0).max(120.0);
     render_plan_table_with(
         ui,
         lang,
@@ -159,6 +147,6 @@ pub(crate) fn lan_blocks_table(ui: &mut egui::Ui, lang: Lang, plan: TablePlan, b
             }
         },
         |_, _| {},
-        None,
+        Some(list_h),
     );
 }

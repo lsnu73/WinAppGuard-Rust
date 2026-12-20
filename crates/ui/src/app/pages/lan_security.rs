@@ -150,56 +150,87 @@ impl WagApp {
                 );
                 ui.add_space(8.0);
             }
-            let ipv6_events: Vec<LanEventDto> = view
-                .events
-                .iter()
-                .filter(|event| event.category.eq_ignore_ascii_case("ipv6"))
-                .cloned()
-                .collect();
-            design::panel(ui, |ui| {
-                let full_width = ui.available_width();
-                let mut plan_slot = None;
-                design::panel_head(ui, lang.pick("IPv6 安全事件", "IPv6 security events"), |ui| {
-                    plan_slot = Some(lan_events_table_plan(
-                        ui,
-                        lang,
-                        "lan_events_table",
-                        false,
-                        full_width,
-                    ));
-                    ui.label(
-                        design::muted(ipv6_events.len().to_string())
-                            .color(design::pal(ui).text3),
-                    );
-                });
-                if ipv6_events.is_empty() {
-                    design::empty(ui, lang.pick("暂无 IPv6 事件。", "No IPv6 events yet."));
-                } else if let Some(plan) = plan_slot {
-                    lan_events_table(ui, lang, plan, &ipv6_events, None, &mut pending);
+            let selected = self.lan_security_list_tab;
+            let mut next_tab = selected;
+            let tabs = [
+                (
+                    LanSecurityListTab::Events,
+                    LanSecurityListTab::Events.label(lang),
+                ),
+                (
+                    LanSecurityListTab::Blocks,
+                    LanSecurityListTab::Blocks.label(lang),
+                ),
+            ];
+            match selected {
+                LanSecurityListTab::Events => {
+                    let ipv6_events: Vec<LanEventDto> = view
+                        .events
+                        .iter()
+                        .filter(|event| event.category.eq_ignore_ascii_case("ipv6"))
+                        .cloned()
+                        .collect();
+                    design::panel(ui, |ui| {
+                        let full_width = ui.available_width();
+                        let mut plan_slot = None;
+                        design::panel_head_tabs(
+                            ui,
+                            |ui| {
+                                next_tab = tab_switch(ui, selected, &tabs);
+                            },
+                            |ui| {
+                                plan_slot = Some(lan_events_table_plan(
+                                    ui,
+                                    lang,
+                                    "lan_events_table",
+                                    full_width,
+                                ));
+                                ui.label(
+                                    design::muted(ipv6_events.len().to_string())
+                                        .color(design::pal(ui).text3),
+                                );
+                            },
+                        );
+                        if ipv6_events.is_empty() {
+                            design::empty(ui, lang.pick("暂无 IPv6 事件。", "No IPv6 events yet."));
+                        } else if let Some(plan) = plan_slot {
+                            lan_events_table(ui, lang, plan, &ipv6_events, None, &mut pending);
+                        }
+                    });
                 }
-            });
-            ui.add_space(12.0);
-            design::panel(ui, |ui| {
-                let full_width = ui.available_width();
-                let mut plan_slot = None;
-                design::panel_head(ui, lang.pick("IPv6 封禁", "IPv6 blocks"), |ui| {
-                    plan_slot = Some(lan_blocks_table_plan(
-                        ui,
-                        lang,
-                        "lan_blocks_table",
-                        full_width,
-                    ));
-                    ui.label(
-                        design::muted(view.blocks.len().to_string())
-                            .color(design::pal(ui).text3),
-                    );
-                });
-                if view.blocks.is_empty() {
-                    design::empty(ui, lang.pick("当前没有 IPv6 封禁。", "No IPv6 blocks."));
-                } else if let Some(plan) = plan_slot {
-                    lan_blocks_table(ui, lang, plan, &view.blocks);
+                LanSecurityListTab::Blocks => {
+                    design::panel(ui, |ui| {
+                        let full_width = ui.available_width();
+                        let mut plan_slot = None;
+                        design::panel_head_tabs(
+                            ui,
+                            |ui| {
+                                next_tab = tab_switch(ui, selected, &tabs);
+                            },
+                            |ui| {
+                                plan_slot = Some(lan_blocks_table_plan(
+                                    ui,
+                                    lang,
+                                    "lan_blocks_table",
+                                    full_width,
+                                ));
+                                ui.label(
+                                    design::muted(view.blocks.len().to_string())
+                                        .color(design::pal(ui).text3),
+                                );
+                            },
+                        );
+                        if view.blocks.is_empty() {
+                            design::empty(ui, lang.pick("当前没有 IPv6 封禁。", "No IPv6 blocks."));
+                        } else if let Some(plan) = plan_slot {
+                            lan_blocks_table(ui, lang, plan, &view.blocks);
+                        }
+                    });
                 }
-            });
+            }
+            if next_tab != selected {
+                self.lan_security_list_tab = next_tab;
+            }
         }
         self.flush_actions(pending);
     }
@@ -282,36 +313,52 @@ impl WagApp {
                 let monitor = self.dns_monitor_view.clone();
                 if let Some(monitor) = monitor {
                     let status = &monitor.status;
-                    design::kv_row(ui, lang.pick("监控", "Monitor"), |ui| {
-                        ui.label(if status.enabled {
-                            lang.pick("已启用", "Enabled")
-                        } else {
-                            lang.pick("未启用", "Disabled")
-                        });
-                    });
-                    design::kv_row(ui, lang.pick("采集", "Collecting"), |ui| {
-                        ui.label(if status.collecting {
-                            lang.pick("是", "yes")
-                        } else {
-                            lang.pick("否", "no")
-                        });
-                    });
-                    design::kv_row(ui, "Npcap", |ui| {
+                    design::kv_row_tooltip(
+                        ui,
+                        lang.pick("监控", "Monitor"),
+                        tip_text(Tip::DnsMonitorState, lang),
+                        |ui| {
+                            ui.label(if status.enabled {
+                                lang.pick("已启用", "Enabled")
+                            } else {
+                                lang.pick("未启用", "Disabled")
+                            });
+                        },
+                    );
+                    design::kv_row_tooltip(
+                        ui,
+                        lang.pick("采集", "Collecting"),
+                        tip_text(Tip::DnsMonitorState, lang),
+                        |ui| {
+                            ui.label(if status.collecting {
+                                lang.pick("是", "yes")
+                            } else {
+                                lang.pick("否", "no")
+                            });
+                        },
+                    );
+                    design::kv_row_tooltip(ui, "Npcap", tip_text(Tip::Npcap, lang), |ui| {
                         ui.label(if status.npcap_available {
                             lang.pick("可用", "available")
                         } else {
                             lang.pick("不可用", "unavailable")
                         });
                     });
-                    design::kv_row(ui, lang.pick("DNS 绕过", "DNS bypass"), |ui| {
-                        ui.label(design::mono(status.bypass_count.to_string()));
-                    });
-                    design::kv_row(
+                    design::kv_row_tooltip(
+                        ui,
+                        lang.pick("DNS 绕过", "DNS bypass"),
+                        tip_text(Tip::DnsBypass, lang),
+                        |ui| {
+                            ui.label(design::mono(status.bypass_count.to_string()));
+                        },
+                    );
+                    design::kv_row_tooltip(
                         ui,
                         lang.pick(
                             "TTL 域名(总/短/可疑)",
                             "TTL domains (total/short/suspicious)",
                         ),
+                        tip_text(Tip::DnsTtl, lang),
                         |ui| {
                             ui.label(design::mono(format!(
                                 "{}/{}/{}",
@@ -351,22 +398,21 @@ impl WagApp {
                             format!("{}: {err}", lang.pick("最近错误", "Last error")),
                         );
                     }
-                    let mut desired = monitor.settings.enabled;
+                    let mut desired = monitor.settings.enabled || self.dns_monitor_confirm_enable;
+                    let mut enable_confirmed = false;
+                    let mut enable_popup_open = false;
                     design::form_grid(ui, |grid| {
-                        grid.item(
+                        grid.item_tooltip(
                             lang.pick("启用独立 DNS 监控", "Enable independent DNS monitor"),
-                            Some(lang.pick(
-                                "使用独立 Npcap 会话，仅解析 UDP/53 DNS 响应提取域名与 TTL，不保存原始报文",
-                                "Separate Npcap session; parses UDP/53 responses for domains/TTL only, no raw packets stored",
-                            )),
+                            tip_text(Tip::DnsMonitor, lang),
                             |ui| {
-                                if ui
-                                    .checkbox(&mut desired, lang.pick("启用", "Enable"))
-                                    .changed()
-                                {
+                                let response =
+                                    ui.checkbox(&mut desired, lang.pick("启用", "Enable"));
+                                if response.changed() {
                                     if desired && !monitor.settings.enabled {
                                         self.dns_monitor_confirm_enable = true;
                                     } else if !desired && monitor.settings.enabled {
+                                        self.dns_monitor_confirm_enable = false;
                                         pending.push(PendingAction {
                                             command: CONFIGURE_DNS_MONITOR,
                                             params: json!({ "enabled": false }),
@@ -384,37 +430,41 @@ impl WagApp {
                                         }
                                     }
                                 }
+                                if self.dns_monitor_confirm_enable && !monitor.settings.enabled {
+                                    let (confirmed, open) = design::confirm_popup_state(
+                                        ui,
+                                        &response,
+                                        "dns_monitor_enable",
+                                        lang.pick(
+                                            "开启后将启动独立 Npcap 抓包，仅解析 DNS 元数据（域名/TTL/绕过目标），不保存原始报文、不改变流量统计口径；启用后需重新确认隐私边界。",
+                                            "Enabling starts a separate Npcap capture for DNS metadata only (domains/TTL/bypass target); raw packets are not stored and traffic statistics are unchanged.",
+                                        ),
+                                        lang.pick("确认开启", "Confirm enable"),
+                                        lang.pick("取消", "Cancel"),
+                                    );
+                                    if confirmed {
+                                        enable_confirmed = true;
+                                    }
+                                    enable_popup_open = open;
+                                }
                             },
                         );
                     });
-                    if self.dns_monitor_confirm_enable {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.colored_label(
-                                design::pal(ui).warn,
-                                lang.pick(
-                                    "开启后将启动独立 Npcap 抓包，仅解析 DNS 元数据（域名/TTL/绕过目标），不保存原始报文、不改变流量统计口径；启用后需重新确认隐私边界。",
-                                    "Enabling starts a separate Npcap capture for DNS metadata only (domains/TTL/bypass target); raw packets are not stored and traffic statistics are unchanged.",
-                                ),
-                            );
-                            if design::button(ui, lang.pick("确认开启", "Confirm enable")).clicked()
-                            {
-                                pending.push(PendingAction {
-                                    command: CONFIGURE_DNS_MONITOR,
-                                    params: json!({ "enabled": true }),
-                                    label: lang
-                                        .pick("开启独立 DNS 监控", "Enable independent DNS monitor")
-                                        .to_string(),
-                                });
-                                self.dns_monitor_confirm_enable = false;
-                                if let Some(view) = self.dns_monitor_view.as_mut() {
-                                    view.settings.enabled = true;
-                                    view.status.enabled = true;
-                                }
-                            }
-                            if design::button(ui, lang.pick("取消", "Cancel")).clicked() {
-                                self.dns_monitor_confirm_enable = false;
-                            }
+                    if enable_confirmed {
+                        pending.push(PendingAction {
+                            command: CONFIGURE_DNS_MONITOR,
+                            params: json!({ "enabled": true }),
+                            label: lang
+                                .pick("开启独立 DNS 监控", "Enable independent DNS monitor")
+                                .to_string(),
                         });
+                        self.dns_monitor_confirm_enable = false;
+                        if let Some(view) = self.dns_monitor_view.as_mut() {
+                            view.settings.enabled = true;
+                            view.status.enabled = true;
+                        }
+                    } else if self.dns_monitor_confirm_enable && !enable_popup_open {
+                        self.dns_monitor_confirm_enable = false;
                     }
                 } else if self.dns_monitor_error.is_none() {
                     ui.label(design::muted(lang.pick(
@@ -426,100 +476,116 @@ impl WagApp {
         });
         ui.add_space(12.0);
 
-        design::panel(ui, |ui| {
-            design::panel_head(ui, lang.pick("DNS 安全事件操作", "DNS security actions"), |ui| {
-                let clear_response = design::button(ui, lang.pick("清空事件", "Clear events"));
-                if design::confirm_popup(
-                    ui,
-                    &clear_response,
-                    "dns_security_clear",
-                    lang.pick(
-                        "确认清空全部 DNS 安全事件？",
-                        "Clear all DNS security events?",
-                    ),
-                    lang.pick("确认清空", "Confirm clear"),
-                    lang.pick("取消", "Cancel"),
-                ) {
-                    pending.push(PendingAction {
-                        command: CLEAR_DNS_SECURITY,
-                        params: Value::Null,
-                        label: lang
-                            .pick("清空 DNS 安全事件", "Clear DNS security events")
-                            .to_string(),
-                    });
-                }
-            });
-        });
-        ui.add_space(12.0);
-
         if let Some(view) = &view {
-            design::panel(ui, |ui| {
-                design::panel_head(
-                    ui,
-                    lang.pick("已信任 / 学习到的域名", "Trusted / learned domains"),
-                    |_| {},
+            if !view.trusted.is_empty() {
+                ui.label(
+                    design::muted(format!(
+                        "{}: {}",
+                        lang.pick("已信任 / 学习到的域名", "Trusted / learned domains"),
+                        view.trusted.join(", ")
+                    ))
+                    .color(design::pal(ui).text2),
                 );
-                design::panel_body(ui, |ui| {
-                    if view.trusted.is_empty() {
-                        ui.label(
-                            design::muted(lang.pick(
-                                "暂无信任或学习记录。",
-                                "No trusted or learned entries yet.",
-                            ))
-                            .color(design::pal(ui).text3),
-                        );
-                    } else {
-                        ui.label(view.trusted.join(", "));
-                    }
-                });
-            });
-            ui.add_space(12.0);
-            design::panel(ui, |ui| {
-                let full_width = ui.available_width();
-                let mut plan_slot = None;
-                design::panel_head(ui, lang.pick("DNS 安全事件", "DNS security events"), |ui| {
-                    plan_slot = Some(lan_events_table_plan(
-                        ui,
-                        lang,
-                        "lan_events_table",
-                        false,
-                        full_width,
-                    ));
-                    ui.label(
-                        design::muted(view.events.len().to_string())
-                            .color(design::pal(ui).text3),
-                    );
-                });
-                if view.events.is_empty() {
-                    design::empty(
-                        ui,
-                        lang.pick("暂无 DNS 安全事件。", "No DNS security events yet."),
-                    );
-                } else if let Some(plan) = plan_slot {
-                    lan_events_table(ui, lang, plan, &view.events, None, &mut pending);
-                }
-            });
-            if !view.blocks.is_empty() {
-                ui.add_space(12.0);
-                design::panel(ui, |ui| {
-                    let full_width = ui.available_width();
-                    let mut plan_slot = None;
-                    design::panel_head(ui, lang.pick("DNS 封禁", "DNS blocks"), |ui| {
-                        plan_slot = Some(lan_blocks_table_plan(
+                ui.add_space(8.0);
+            }
+            let selected = self.lan_security_list_tab;
+            let mut next_tab = selected;
+            let tabs = [
+                (
+                    LanSecurityListTab::Events,
+                    LanSecurityListTab::Events.label(lang),
+                ),
+                (
+                    LanSecurityListTab::Blocks,
+                    LanSecurityListTab::Blocks.label(lang),
+                ),
+            ];
+            match selected {
+                LanSecurityListTab::Events => {
+                    design::panel(ui, |ui| {
+                        let full_width = ui.available_width();
+                        let mut plan_slot = None;
+                        design::panel_head_tabs(
                             ui,
-                            lang,
-                            "lan_blocks_table",
-                            full_width,
-                        ));
-                        ui.label(
-                            design::muted(view.blocks.len().to_string())
-                                .color(design::pal(ui).text3),
+                            |ui| {
+                                next_tab = tab_switch(ui, selected, &tabs);
+                            },
+                            |ui| {
+                                plan_slot = Some(lan_events_table_plan(
+                                    ui,
+                                    lang,
+                                    "lan_events_table",
+                                    full_width,
+                                ));
+                                let clear_response =
+                                    design::button(ui, lang.pick("清空事件", "Clear events"));
+                                if design::confirm_popup(
+                                    ui,
+                                    &clear_response,
+                                    "dns_security_clear",
+                                    lang.pick(
+                                        "确认清空全部 DNS 安全事件？",
+                                        "Clear all DNS security events?",
+                                    ),
+                                    lang.pick("确认清空", "Confirm clear"),
+                                    lang.pick("取消", "Cancel"),
+                                ) {
+                                    pending.push(PendingAction {
+                                        command: CLEAR_DNS_SECURITY,
+                                        params: Value::Null,
+                                        label: lang
+                                            .pick("清空 DNS 安全事件", "Clear DNS security events")
+                                            .to_string(),
+                                    });
+                                }
+                                ui.label(
+                                    design::muted(view.events.len().to_string())
+                                        .color(design::pal(ui).text3),
+                                );
+                            },
                         );
+                        if view.events.is_empty() {
+                            design::empty(
+                                ui,
+                                lang.pick("暂无 DNS 安全事件。", "No DNS security events yet."),
+                            );
+                        } else if let Some(plan) = plan_slot {
+                            lan_events_table(ui, lang, plan, &view.events, None, &mut pending);
+                        }
                     });
-                    if let Some(plan) = plan_slot {
-                        lan_blocks_table(ui, lang, plan, &view.blocks);
-                    }
-                });
+                }
+                LanSecurityListTab::Blocks => {
+                    design::panel(ui, |ui| {
+                        let full_width = ui.available_width();
+                        let mut plan_slot = None;
+                        design::panel_head_tabs(
+                            ui,
+                            |ui| {
+                                next_tab = tab_switch(ui, selected, &tabs);
+                            },
+                            |ui| {
+                                plan_slot = Some(lan_blocks_table_plan(
+                                    ui,
+                                    lang,
+                                    "lan_blocks_table",
+                                    full_width,
+                                ));
+                                ui.label(
+                                    design::muted(view.blocks.len().to_string())
+                                        .color(design::pal(ui).text3),
+                                );
+                            },
+                        );
+                        if view.blocks.is_empty() {
+                            design::empty(ui, lang.pick("当前没有 DNS 封禁。", "No DNS blocks."));
+                        } else if let Some(plan) = plan_slot {
+                            lan_blocks_table(ui, lang, plan, &view.blocks);
+                        }
+                    });
+                }
+            }
+            if next_tab != selected {
+                self.lan_security_list_tab = next_tab;
             }
         }
         self.flush_actions(pending);
@@ -581,112 +647,125 @@ impl WagApp {
             );
         }
 
-        design::panel(ui, |ui| {
-            design::panel_head(
-                ui,
-                lang.pick("名称解析事件操作", "Name resolution actions"),
-                |ui| {
-                    let clear_response = design::button(ui, lang.pick("清空事件", "Clear events"));
-                    if design::confirm_popup(
-                        ui,
-                        &clear_response,
-                        "name_resolution_clear",
-                        lang.pick(
-                            "确认清空全部名称解析安全事件？",
-                            "Clear all name resolution security events?",
-                        ),
-                        lang.pick("确认清空", "Confirm clear"),
-                        lang.pick("取消", "Cancel"),
-                    ) {
-                        pending.push(PendingAction {
-                            command: CLEAR_NAME_RESOLUTION,
-                            params: Value::Null,
-                            label: lang
-                                .pick("清空名称解析安全事件", "Clear name resolution events")
-                                .to_string(),
-                        });
-                    }
-                },
-            );
-        });
-        ui.add_space(12.0);
-
         if let Some(view) = &view {
-            design::panel(ui, |ui| {
-                design::panel_head(
-                    ui,
-                    lang.pick("已信任 / 学习到的名称", "Trusted / learned names"),
-                    |_| {},
+            if !view.trusted.is_empty() {
+                ui.label(
+                    design::muted(format!(
+                        "{}: {}",
+                        lang.pick("已信任 / 学习到的名称", "Trusted / learned names"),
+                        view.trusted.join(", ")
+                    ))
+                    .color(design::pal(ui).text2),
                 );
-                design::panel_body(ui, |ui| {
-                    if view.trusted.is_empty() {
-                        ui.label(
-                            design::muted(lang.pick(
-                                "暂无信任或学习记录。",
-                                "No trusted or learned entries yet.",
-                            ))
-                            .color(design::pal(ui).text3),
-                        );
-                    } else {
-                        ui.label(view.trusted.join(", "));
-                    }
-                });
-            });
-            ui.add_space(12.0);
-            design::panel(ui, |ui| {
-                let full_width = ui.available_width();
-                let mut plan_slot = None;
-                design::panel_head(
-                    ui,
-                    lang.pick("名称解析事件", "Name resolution events"),
-                    |ui| {
-                        plan_slot = Some(lan_events_table_plan(
+                ui.add_space(8.0);
+            }
+            let selected = self.lan_security_list_tab;
+            let mut next_tab = selected;
+            let tabs = [
+                (
+                    LanSecurityListTab::Events,
+                    LanSecurityListTab::Events.label(lang),
+                ),
+                (
+                    LanSecurityListTab::Blocks,
+                    LanSecurityListTab::Blocks.label(lang),
+                ),
+            ];
+            match selected {
+                LanSecurityListTab::Events => {
+                    design::panel(ui, |ui| {
+                        let full_width = ui.available_width();
+                        let mut plan_slot = None;
+                        design::panel_head_tabs(
                             ui,
-                            lang,
-                            "lan_events_table",
-                            false,
-                            full_width,
-                        ));
-                        ui.label(
-                            design::muted(view.events.len().to_string())
-                                .color(design::pal(ui).text3),
+                            |ui| {
+                                next_tab = tab_switch(ui, selected, &tabs);
+                            },
+                            |ui| {
+                                plan_slot = Some(lan_events_table_plan(
+                                    ui,
+                                    lang,
+                                    "lan_events_table",
+                                    full_width,
+                                ));
+                                let clear_response =
+                                    design::button(ui, lang.pick("清空事件", "Clear events"));
+                                if design::confirm_popup(
+                                    ui,
+                                    &clear_response,
+                                    "name_resolution_clear",
+                                    lang.pick(
+                                        "确认清空全部名称解析安全事件？",
+                                        "Clear all name resolution security events?",
+                                    ),
+                                    lang.pick("确认清空", "Confirm clear"),
+                                    lang.pick("取消", "Cancel"),
+                                ) {
+                                    pending.push(PendingAction {
+                                        command: CLEAR_NAME_RESOLUTION,
+                                        params: Value::Null,
+                                        label: lang
+                                            .pick(
+                                                "清空名称解析安全事件",
+                                                "Clear name resolution events",
+                                            )
+                                            .to_string(),
+                                    });
+                                }
+                                ui.label(
+                                    design::muted(view.events.len().to_string())
+                                        .color(design::pal(ui).text3),
+                                );
+                            },
                         );
-                    },
-                );
-                if view.events.is_empty() {
-                    design::empty(
-                        ui,
-                        lang.pick("暂无名称解析安全事件。", "No name resolution events yet."),
-                    );
-                } else if let Some(plan) = plan_slot {
-                    lan_events_table(ui, lang, plan, &view.events, None, &mut pending);
-                }
-            });
-            if !view.blocks.is_empty() {
-                ui.add_space(12.0);
-                design::panel(ui, |ui| {
-                    let full_width = ui.available_width();
-                    let mut plan_slot = None;
-                    design::panel_head(
-                        ui,
-                        lang.pick("名称解析封禁", "Name resolution blocks"),
-                        |ui| {
-                            plan_slot = Some(lan_blocks_table_plan(
+                        if view.events.is_empty() {
+                            design::empty(
                                 ui,
-                                lang,
-                                "lan_blocks_table",
-                                full_width,
-                            ));
-                            ui.label(
-                                design::muted(view.blocks.len().to_string())
-                                    .color(design::pal(ui).text3),
+                                lang.pick(
+                                    "暂无名称解析安全事件。",
+                                    "No name resolution events yet.",
+                                ),
                             );
-                        },
-                    );
-                    if let Some(plan) = plan_slot {
-                        lan_blocks_table(ui, lang, plan, &view.blocks);
-                    }
-                });
+                        } else if let Some(plan) = plan_slot {
+                            lan_events_table(ui, lang, plan, &view.events, None, &mut pending);
+                        }
+                    });
+                }
+                LanSecurityListTab::Blocks => {
+                    design::panel(ui, |ui| {
+                        let full_width = ui.available_width();
+                        let mut plan_slot = None;
+                        design::panel_head_tabs(
+                            ui,
+                            |ui| {
+                                next_tab = tab_switch(ui, selected, &tabs);
+                            },
+                            |ui| {
+                                plan_slot = Some(lan_blocks_table_plan(
+                                    ui,
+                                    lang,
+                                    "lan_blocks_table",
+                                    full_width,
+                                ));
+                                ui.label(
+                                    design::muted(view.blocks.len().to_string())
+                                        .color(design::pal(ui).text3),
+                                );
+                            },
+                        );
+                        if view.blocks.is_empty() {
+                            design::empty(
+                                ui,
+                                lang.pick("当前没有名称解析封禁。", "No name resolution blocks."),
+                            );
+                        } else if let Some(plan) = plan_slot {
+                            lan_blocks_table(ui, lang, plan, &view.blocks);
+                        }
+                    });
+                }
+            }
+            if next_tab != selected {
+                self.lan_security_list_tab = next_tab;
             }
         }
         self.flush_actions(pending);

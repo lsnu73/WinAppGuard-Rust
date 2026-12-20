@@ -540,28 +540,51 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
     #[test]
     fn config_scope_and_dns_status_are_human_readable() {
         assert_eq!(
-            config_scope_display("hosts", "", Lang::Zh),
+            config_scope_display("hosts", "", Lang::Zh, None),
             "本机全局"
         );
-        assert_eq!(config_scope_display("hosts", "  ", Lang::En), "Whole PC");
         assert_eq!(
-            config_scope_display("proxy", "S-1-5-21-100", Lang::Zh),
-            "用户账户（S-1-5-21-100）"
+            config_scope_display("hosts", "  ", Lang::En, None),
+            "Whole PC"
         );
         assert_eq!(
-            config_scope_display("pac", "S-1-5-21-100", Lang::En),
-            "User account (S-1-5-21-100)"
+            config_scope_display("proxy", "S-1-5-21-100", Lang::Zh, Some("CORP\\alice")),
+            "用户账户（CORP\\alice）"
         );
         assert_eq!(
-            config_scope_display("dns", "{GUID-1}", Lang::Zh),
-            "网络接口（{GUID-1}）"
+            config_scope_display("proxy", "S-1-5-21-100", Lang::Zh, None),
+            "用户账户"
         );
         assert_eq!(
-            config_scope_display("dns", "{GUID-1}", Lang::En),
-            "Network adapter ({GUID-1})"
+            config_scope_display("pac", "S-1-5-21-100", Lang::En, Some("CORP\\alice")),
+            "User account (CORP\\alice)"
         );
-        assert_eq!(config_scope_display("custom", "raw-scope", Lang::Zh), "raw-scope");
-        assert_eq!(config_scope_display("custom", "", Lang::Zh), "本机全局");
+        assert_eq!(
+            config_scope_display("dns", "{GUID-1}", Lang::Zh, Some("以太网")),
+            "网络接口（以太网）"
+        );
+        assert_eq!(
+            config_scope_display("dns", "{GUID-1}", Lang::Zh, None),
+            "网络接口"
+        );
+        assert_eq!(
+            config_scope_display("dns", "{GUID-1}", Lang::En, Some("Ethernet")),
+            "Network adapter (Ethernet)"
+        );
+        assert_eq!(
+            config_scope_display("dns", "{GUID-1}", Lang::En, None),
+            "Network adapter"
+        );
+        let no_id = config_scope_display("dns", "{d6eb10aa-9422-482d-9ec1-fe2872f4ec90}", Lang::Zh, None);
+        assert!(!no_id.contains("d6eb10aa"));
+        assert_eq!(
+            config_scope_display("custom", "raw-scope", Lang::Zh, None),
+            "raw-scope"
+        );
+        assert_eq!(
+            config_scope_display("custom", "", Lang::Zh, None),
+            "本机全局"
+        );
 
         assert_eq!(dns_status_label("OK", Lang::Zh), "成功");
         assert_eq!(dns_status_label("ok", Lang::En), "OK");
@@ -1112,6 +1135,51 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
         assert_eq!(ids_alert_status_label("acked", Lang::En), "Acked");
         assert_eq!(ids_sensitivity_label("conservative", Lang::Zh), "保守");
         assert_eq!(ids_suppress_duration_label(2, Lang::En), "Permanent");
+    }
+
+    #[test]
+    fn antiscan_labels_are_chinese_meaningful_and_status_is_single_item() {
+        assert_eq!(antiscan_sensitivity_label("standard", Lang::Zh), "标准");
+        assert_eq!(antiscan_sensitivity_label("conservative", Lang::Zh), "保守");
+        assert_eq!(
+            antiscan_sensitivity_label("conservative", Lang::En),
+            "Conservative"
+        );
+        assert_eq!(antiscan_sensitivity_label("unknown", Lang::Zh), "标准");
+
+        assert_eq!(antiscan_status_text(false, false, Lang::Zh), "未启用");
+        assert_eq!(antiscan_status_text(true, false, Lang::Zh), "已启用");
+        assert_eq!(antiscan_status_text(true, true, Lang::Zh), "采集中");
+        assert_eq!(antiscan_status_text(false, true, Lang::En), "Collecting");
+    }
+
+    #[test]
+    fn tooltips_have_text_in_both_languages() {
+        for lang in Lang::ALL {
+            for tip in ALL_TIPS {
+                let text = tip_text(*tip, lang);
+                assert!(!text.trim().is_empty(), "{tip:?} {lang:?} 提示为空");
+            }
+        }
+        assert!(tip_text(Tip::Npcap, Lang::Zh).contains("Npcap"));
+        assert!(tip_text(Tip::IdsCollecting, Lang::En).contains("IDS"));
+        assert!(tip_text(Tip::IncidentStory, Lang::Zh).contains("Story"));
+        assert!(tip_text(Tip::IdsIocMinConfidence, Lang::Zh).contains("置信度"));
+    }
+
+    #[test]
+    fn incident_running_and_module_display_labels_are_localized() {
+        assert_eq!(incident_running_text(false, true, Lang::Zh), "未启用");
+        assert_eq!(incident_running_text(true, true, Lang::Zh), "已启用");
+        assert_eq!(incident_running_text(true, false, Lang::Zh), "未启动");
+        assert_eq!(incident_running_text(false, false, Lang::En), "Disabled");
+        assert_eq!(incident_running_text(true, true, Lang::En), "Enabled");
+        assert_eq!(incident_running_text(true, false, Lang::En), "Not started");
+
+        assert_eq!(module_display_name("storage", Lang::Zh), "存储与数据目录");
+        assert_eq!(module_display_name("storage", Lang::En), "storage");
+        assert_eq!(module_display_name("unknown-module", Lang::Zh), "未知模块");
+        assert_eq!(module_display_name("unknown-module", Lang::En), "unknown-module");
     }
 
     fn sample_network_alert(id: &str, confidence: i32, category: &str) -> NetworkAlertDto {

@@ -77,3 +77,177 @@ pub(crate) fn connection_row_context_menu(
         }
     });
 }
+
+pub(crate) fn antiscan_block_context_menu(
+    response: &egui::Response,
+    source_ip: &str,
+    lang: Lang,
+    pending: &mut Vec<PendingAction>,
+) {
+    response.container_context_menu(|ui| {
+        ui.set_min_width(160.0);
+        let label = lang.pick("解除封禁", "Release block");
+        if ui.button(label).clicked() {
+            pending.push(PendingAction {
+                command: RELEASE_ANTISCAN_BLOCK,
+                params: json!({"value": source_ip}),
+                label: format!("{} {source_ip}", lang.pick("解除封禁", "Release block")),
+            });
+            ui.close();
+        }
+    });
+}
+
+pub(crate) fn ids_alert_context_menu(
+    response: &egui::Response,
+    alert_id: &str,
+    minutes: u32,
+    lang: Lang,
+    pending: &mut Vec<PendingAction>,
+) {
+    response.container_context_menu(|ui| {
+        ui.set_min_width(190.0);
+        let ack_label = lang.pick("标记已读", "Ack");
+        if ui.button(ack_label).clicked() {
+            pending.push(PendingAction {
+                command: ALERT_IDS_ACK,
+                params: json!({"idsAlertId": alert_id}),
+                label: format!("{} {alert_id}", lang.pick("标记 IDS 告警已读", "Ack IDS alert")),
+            });
+            ui.close();
+        }
+        let block_label = lang.pick("临时封禁", "Temporary block");
+        if ui.button(block_label).clicked() {
+            pending.push(PendingAction {
+                command: BLOCK_IDS_ALERT,
+                params: json!({
+                    "idsAlertId": alert_id,
+                    "idsBlockMinutes": minutes,
+                }),
+                label: format!("{} {alert_id}", lang.pick("封禁 IDS 告警", "Block IDS alert")),
+            });
+            ui.close();
+        }
+    });
+}
+
+pub(crate) fn ids_suppression_context_menu(
+    response: &egui::Response,
+    suppression_id: &str,
+    lang: Lang,
+    pending: &mut Vec<PendingAction>,
+) {
+    response.container_context_menu(|ui| {
+        ui.set_min_width(180.0);
+        let label = lang.pick("删除抑制规则", "Delete suppression");
+        if ui.button(label).clicked() {
+            let request = IdsCommandRequest {
+                ids_remove_suppression: true,
+                ids_remove_suppression_ids: Some(vec![suppression_id.to_string()]),
+                ..Default::default()
+            };
+            pending.push(PendingAction {
+                command: ALERT_IDS_SUPPRESS,
+                params: serde_json::to_value(request).unwrap_or(Value::Null),
+                label: format!("{label} {suppression_id}"),
+            });
+            ui.close();
+        }
+    });
+}
+
+pub(crate) fn network_block_context_menu(
+    response: &egui::Response,
+    block_id: &str,
+    lang: Lang,
+    pending: &mut Vec<PendingAction>,
+) {
+    response.container_context_menu(|ui| {
+        ui.set_min_width(160.0);
+        let label = lang.pick("解除封禁", "Release block");
+        if ui.button(label).clicked() {
+            pending.push(PendingAction {
+                command: RELEASE_NETWORK_BLOCK,
+                params: json!({"networkBlockId": block_id}),
+                label: format!(
+                    "{} {block_id}",
+                    lang.pick("解除网络封禁", "Release network block")
+                ),
+            });
+            ui.close();
+        }
+    });
+}
+
+pub(crate) fn lan_trust_context_menu(
+    response: &egui::Response,
+    token: &str,
+    trusted: bool,
+    lang: Lang,
+    pending: &mut Vec<PendingAction>,
+) {
+    let token = token.trim();
+    if token.is_empty() {
+        return;
+    }
+    response.container_context_menu(|ui| {
+        ui.set_min_width(170.0);
+        let label = if trusted {
+            lang.pick("取消信任", "Untrust")
+        } else {
+            lang.pick("信任", "Trust")
+        };
+        if ui.button(label).clicked() {
+            pending.push(PendingAction {
+                command: if trusted { UNTRUST_LAN } else { TRUST_LAN },
+                params: json!({"value": token}),
+                label: format!(
+                    "{} {token}",
+                    if trusted {
+                        lang.pick("移除信任", "Untrust device")
+                    } else {
+                        lang.pick("信任设备", "Trust device")
+                    }
+                ),
+            });
+            ui.close();
+        }
+    });
+}
+
+pub(crate) fn lan_event_context_menu(
+    response: &egui::Response,
+    source_ip: &str,
+    category: &str,
+    fallback_category: &str,
+    minutes: u32,
+    command: &'static str,
+    lang: Lang,
+    pending: &mut Vec<PendingAction>,
+) {
+    let source_ip = source_ip.trim();
+    if source_ip.is_empty() {
+        return;
+    }
+    response.container_context_menu(|ui| {
+        ui.set_min_width(160.0);
+        let label = lang.pick("临时封禁", "Block IP");
+        if ui.button(label).clicked() {
+            let category = if category.trim().is_empty() {
+                fallback_category.to_string()
+            } else {
+                category.to_string()
+            };
+            pending.push(PendingAction {
+                command,
+                params: json!({
+                    "sourceIp": source_ip,
+                    "category": category,
+                    "minutes": minutes,
+                }),
+                label: format!("{label} {source_ip}"),
+            });
+            ui.close();
+        }
+    });
+}

@@ -204,6 +204,27 @@ pub fn current_user_sid() -> Result<String, ProtectedError> {
     with_current_user_sid(sid_to_string)
 }
 
+/// 把字符串 SID 解析成可读账户名（`DOMAIN\User`）；无法解析时返回 `None`。
+pub fn account_name_for_sid(sid_text: &str) -> Option<String> {
+    let sid_text = sid_text.trim();
+    if sid_text.is_empty() {
+        return None;
+    }
+    let wide = wide_str(sid_text);
+    let mut parsed: PSID = null_mut();
+    // SAFETY: wide 以 NUL 结尾；parsed 由 ConvertStringSidToSidW 分配（LocalAlloc）。
+    let ok = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut parsed) };
+    if ok == 0 || parsed.is_null() {
+        return None;
+    }
+    let name = lookup_account_sid(parsed).ok();
+    // SAFETY: parsed 来自 ConvertStringSidToSidW，由 LocalFree 释放。
+    unsafe {
+        LocalFree(parsed as HLOCAL);
+    }
+    name.filter(|value| !value.trim().is_empty())
+}
+
 /// 当前进程令牌是否处于提升（管理员）状态。
 ///
 /// 任何 Win32 调用失败都视为未提升并返回 `false`（不会 panic）。

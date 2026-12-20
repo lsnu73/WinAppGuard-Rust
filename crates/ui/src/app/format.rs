@@ -142,29 +142,148 @@ pub(crate) fn audit_domain_label(domain: Option<&str>, is_guess: bool, lang: Lan
 }
 
 /// 把配置完整性的原始 scope（空 / 用户 SID / 网卡 GUID）转成可读说明。
-pub(crate) fn config_scope_display(kind: &str, scope: &str, lang: Lang) -> String {
+/// 纯函数：`resolved_name` 为调用方解析出的账户名或网卡名称，缺失时只显示类别。
+pub(crate) fn config_scope_display(
+    kind: &str,
+    scope: &str,
+    lang: Lang,
+    resolved_name: Option<&str>,
+) -> String {
     let scope = scope.trim();
     if scope.is_empty() {
         return lang.pick("本机全局", "Whole PC").to_string();
     }
+    let resolved_name = resolved_name.map(str::trim).filter(|name| !name.is_empty());
     if scope
         .get(..4)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("S-1-"))
     {
-        return if lang == Lang::Zh {
-            format!("用户账户（{scope}）")
-        } else {
-            format!("User account ({scope})")
+        return match resolved_name {
+            Some(name) if lang == Lang::Zh => format!("用户账户（{name}）"),
+            Some(name) => format!("User account ({name})"),
+            None => lang.pick("用户账户", "User account").to_string(),
         };
     }
     if kind.eq_ignore_ascii_case("dns") || (scope.starts_with('{') && scope.ends_with('}')) {
-        return if lang == Lang::Zh {
-            format!("网络接口（{scope}）")
-        } else {
-            format!("Network adapter ({scope})")
+        return match resolved_name {
+            Some(name) if lang == Lang::Zh => format!("网络接口（{name}）"),
+            Some(name) => format!("Network adapter ({name})"),
+            None => lang.pick("网络接口", "Network adapter").to_string(),
         };
     }
     scope.to_string()
+}
+
+fn config_scope_cache() -> &'static std::sync::Mutex<HashMap<String, Option<String>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Option<String>>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn resolve_config_scope_name(scope: &str) -> Option<String> {
+    let scope = scope.trim();
+    if scope.is_empty() {
+        return None;
+    }
+    let is_sid = scope
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("S-1-"));
+    let is_guid = scope.starts_with('{') && scope.ends_with('}');
+    if !is_sid && !is_guid {
+        return None;
+    }
+    {
+        let cache = config_scope_cache()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Some(cached) = cache.get(scope) {
+            return cached.clone();
+        }
+    }
+    let resolved = if is_sid {
+        protected::account_name_for_sid(scope)
+    } else {
+        lookup_network_adapter_name(scope)
+    };
+    let mut cache = config_scope_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    cache.insert(scope.to_string(), resolved.clone());
+    resolved
+}
+
+/// 带系统解析的配置范围显示：SID 显示账户名，网卡 GUID 显示连接名称。
+pub(crate) fn config_scope_label(kind: &str, scope: &str, lang: Lang) -> String {
+    let resolved = resolve_config_scope_name(scope);
+    config_scope_display(kind, scope, lang, resolved.as_deref())
+}
+
+fn lookup_network_adapter_name(guid: &str) -> Option<String> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
+    };
+
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let path = format!(
+        "SYSTEM\\CurrentControlSet\\Control\\Network\\{{4D36E972-E325-11CE-BFC1-08002BE10318}}\\{guid}\\Connection"
+    );
+    let wide_path = wide(&path);
+    let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: wide_path 以 NUL 结尾；key 输出指针有效。
+    let rc = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, wide_path.as_ptr(), 0, KEY_READ, &mut key) };
+    if rc != ERROR_SUCCESS || key.is_null() {
+        return None;
+    }
+    let name = wide("Name");
+    let mut value_type = 0u32;
+    let mut size = 0u32;
+    // SAFETY: name 以 NUL 结尾；size 为有效输出指针，缓冲区为 NULL 时仅查询长度。
+    let rc = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null(),
+            &mut value_type,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    let mut result: Option<String> = None;
+    if rc == ERROR_SUCCESS && value_type == REG_SZ && size >= 2 {
+        let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+        let mut bytes = (buffer.len() * 2) as u32;
+        // SAFETY: buffer 可写且长度不小于查询到的 size。
+        let rc = unsafe {
+            RegQueryValueExW(
+                key,
+                name.as_ptr(),
+                std::ptr::null(),
+                &mut value_type,
+                buffer.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if rc == ERROR_SUCCESS {
+            let len = buffer
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(buffer.len());
+            let text = String::from_utf16_lossy(&buffer[..len]);
+            let text = text.trim();
+            if !text.is_empty() {
+                result = Some(text.to_string());
+            }
+        }
+    }
+    // SAFETY: key 来自 RegOpenKeyExW，且只关闭一次。
+    unsafe {
+        RegCloseKey(key);
+    }
+    result
 }
 
 pub(crate) fn parse_dns_status_code(text: &str) -> Option<u32> {
