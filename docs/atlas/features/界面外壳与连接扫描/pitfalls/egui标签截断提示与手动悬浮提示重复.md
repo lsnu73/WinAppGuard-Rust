@@ -1,7 +1,7 @@
 # egui 表格单元格悬浮显示两遍完整内容
 
-- 影响范围：表格、窄容器中使用 `egui::Label` 且被截断的文本，代码又额外调用 `on_hover_text` 展示同内容。
-- 复现条件：文本超过列宽被 egui `Label` 视为可截断并设置 `galley.elided=true`，同时响应对同一内容调用 `on_hover_text`。
+- 影响范围：表格、窄容器中使用 `egui::Label` 且被截断的文本，代码又额外挂一次悬浮提示展示同内容。
+- 复现条件：文本超过列宽被 egui `Label` 视为可截断并设置 `galley.elided=true`，同时响应对同一内容再挂一次悬浮提示。
 
 ## 表象
 
@@ -9,7 +9,7 @@
 
 ## 根因
 
-egui 0.38 的 `egui::Label` 默认 `show_tooltip_when_elided=true`，文本被截断时自动注册一个悬浮提示；代码又手动调用 `.on_hover_text(完整内容)`，同一响应派生两个提示。
+egui 0.38 的 `egui::Label` 默认 `show_tooltip_when_elided=true`，文本被截断时自动注册一个悬浮提示；代码又手动挂一次完整内容悬浮提示，同一响应派生两个提示。
 
 ## 已采用的修复
 
@@ -17,7 +17,7 @@ egui 0.38 的 `egui::Label` 默认 `show_tooltip_when_elided=true`，文本被�
 
 ## 复发防护
 
-表格单元格文本统一经 `crates/ui/src/design.rs:hover_label`、`label_with_tooltip` 或 `truncated_label` 构造；新增列禁止直接写 `ui.label(...).on_hover_text(...)`，否则会重新引入双提示。
+表格单元格文本统一经 `crates/ui/src/design.rs:hover_label`、`label_with_tooltip` 或 `truncated_label` 构造；新增列禁止直接写 `ui.label(...).hover_tip(...)`，否则会重新引入双提示。
 
 ## 修订缘由
 

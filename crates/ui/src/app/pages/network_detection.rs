@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::design::ResponseTooltipExt as _;
 
 impl WagApp {
     pub(crate) fn network_detection_page(&mut self, ui: &mut egui::Ui) {
@@ -244,7 +245,7 @@ impl WagApp {
                                     let label = network_capture_device_label(device);
                                     if ui
                                         .selectable_label(selected, label)
-                                        .on_hover_text(device.device.as_str())
+                                        .hover_tip(device.device.as_str())
                                         .clicked()
                                     {
                                         self.network_device_input = device.device.clone();
@@ -436,7 +437,7 @@ impl WagApp {
                                 .desired_width(220.0),
                         );
                         ui.label(lang.pick("置信度", "Confidence"))
-                            .on_hover_text(tip_text(Tip::NetworkConfidence, lang));
+                            .hover_tip(tip_text(Tip::NetworkConfidence, lang));
                         egui::ComboBox::from_id_salt("network_confidence_filter")
                             .selected_text(if self.network_confidence_filter <= 0 {
                                 lang.pick("全部", "All").to_string()
@@ -671,7 +672,7 @@ impl WagApp {
                                                 ip_ownership,
                                                 &alert.remote_address,
                                             ) {
-                                                response.on_hover_text(tip);
+                                                response.hover_tip(tip);
                                             }
                                         }
                                         8 => {

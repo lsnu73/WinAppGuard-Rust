@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::design::ResponseTooltipExt as _;
 
 impl WagApp {
     pub(crate) fn dns_page(&mut self, ui: &mut egui::Ui) {
@@ -198,7 +199,7 @@ impl WagApp {
                                 } else {
                                     let tone = dns_status_tone(status);
                                     let label = dns_status_label(status, lang);
-                                    design::chip(ui, &label, tone).on_hover_text(status);
+                                    design::chip(ui, &label, tone).hover_tip(status);
                                 }
                             }
                         },

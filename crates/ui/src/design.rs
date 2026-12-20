@@ -237,6 +237,29 @@ pub fn value(text: impl Into<String>) -> RichText {
     RichText::new(text).size(14.0).strong()
 }
 
+/// 可交互悬浮提示的统一入口：正文可选中/复制，指针移入提示框时保持打开。
+///
+/// egui 的 tooltip 只有包含可交互控件时才不会被指针离开源控件时关闭；
+/// 提示正文全部设为可选中标签即可满足该条件，同时方便复制 IP、路径等信息。
+pub trait ResponseTooltipExt {
+    fn hover_tip(self, text: impl Into<egui::WidgetText>) -> Self;
+}
+
+impl ResponseTooltipExt for Response {
+    fn hover_tip(self, text: impl Into<egui::WidgetText>) -> Self {
+        let text = text.into();
+        self.on_hover_ui(|ui| {
+            interactive_tooltip(ui, text);
+        })
+    }
+}
+
+/// 在 `on_hover_ui` 闭包内渲染可交互提示正文。
+pub fn interactive_tooltip(ui: &mut Ui, text: impl Into<egui::WidgetText>) {
+    ui.style_mut().interaction.selectable_labels = true;
+    ui.add(egui::Label::new(text).wrap());
+}
+
 /// 文本标签 + 自定义悬浮提示；关闭 Label 自带的截断提示，避免同一内容提示两次。
 pub fn label_with_tooltip(
     ui: &mut Ui,
@@ -244,7 +267,7 @@ pub fn label_with_tooltip(
     tooltip: impl Into<String>,
 ) -> Response {
     ui.add(egui::Label::new(text).show_tooltip_when_elided(false))
-        .on_hover_text(tooltip.into())
+        .hover_tip(tooltip.into())
 }
 
 /// 与显示内容相同的悬浮提示；同样关闭 Label 自带的截断提示。
@@ -263,7 +286,7 @@ pub fn truncated_label(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Respon
             .truncate()
             .show_tooltip_when_elided(false),
     )
-    .on_hover_text(full)
+    .hover_tip(full)
 }
 
 /* ============ 按钮 ============ */

@@ -138,7 +138,7 @@ pub fn stats_strip(ui: &mut Ui, cells: &[StatCell]) {
             child.spacing_mut().item_spacing.y = 1.0;
             let label_response = child.label(hint(cell.label.clone()).color(p.text3));
             if let Some(tooltip) = &cell.tooltip {
-                label_response.on_hover_text(tooltip.as_str());
+                label_response.hover_tip(tooltip.as_str());
             }
             let mut rich = value(cell.value.clone());
             if let Some(tone) = cell.tone {
@@ -502,7 +502,7 @@ fn form_item_content(
             });
         }
         if let Some(tooltip) = &hover_tooltip {
-            label_response.on_hover_text(tooltip.as_str());
+            label_response.hover_tip(tooltip.as_str());
         }
         ui.add_space(FORM_ITEM_CONTROL_PAD_BOTTOM);
     })
@@ -802,7 +802,7 @@ fn kv_row_inner(
         ui.add_space(14.0);
         let label_response = ui.label(label(text));
         if let Some(tooltip) = tooltip {
-            label_response.on_hover_text(tooltip);
+            label_response.hover_tip(tooltip);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(14.0);
@@ -847,7 +847,7 @@ pub fn field_card_column(
                 egui::Label::new(title(label_text).color(p.text)),
             );
             if !tooltip.is_empty() {
-                response.on_hover_text(tooltip);
+                response.hover_tip(tooltip);
             }
             ui.vertical(|ui| {
                 add_content(ui);
@@ -876,7 +876,7 @@ pub fn field_inline_row(
             egui::Label::new(title(label_text).color(p.text)),
         );
         if !tooltip.is_empty() {
-            response.on_hover_text(tooltip);
+            response.hover_tip(tooltip);
         }
         add_control(ui);
     });

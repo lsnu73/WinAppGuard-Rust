@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::design::ResponseTooltipExt as _;
 
 impl WagApp {
     pub(crate) fn protection_page(&mut self, ui: &mut egui::Ui) {
@@ -238,7 +239,7 @@ impl WagApp {
                                                 };
                                                 let response = design::chip(ui, text, tone);
                                                 if !item.severity.trim().is_empty() {
-                                                    response.on_hover_text(&item.severity);
+                                                    response.hover_tip(&item.severity);
                                                 }
                                             }
                                             3 => {
@@ -522,12 +523,12 @@ impl WagApp {
                             &mut self.antiscan_detect_udp_input,
                             lang.pick("检测 UDP 扫描", "Detect UDP scans"),
                         )
-                        .on_hover_text(tip_text(Tip::AntiScanUdp, lang));
+                        .hover_tip(tip_text(Tip::AntiScanUdp, lang));
                         ui.checkbox(
                             &mut self.antiscan_detect_icmp_input,
                             lang.pick("检测 ICMP 扫描", "Detect ICMP scans"),
                         )
-                        .on_hover_text(tip_text(Tip::AntiScanIcmp, lang));
+                        .hover_tip(tip_text(Tip::AntiScanIcmp, lang));
                     });
                 });
                 grid.item(

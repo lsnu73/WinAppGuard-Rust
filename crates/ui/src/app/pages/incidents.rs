@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::design::ResponseTooltipExt as _;
 
 impl WagApp {
     pub(crate) fn incidents_page(&mut self, ui: &mut egui::Ui) {
@@ -97,17 +98,17 @@ impl WagApp {
                             &mut self.incidents_script_input,
                             lang.pick("脚本投递", "Script delivery"),
                         )
-                        .on_hover_text(tip_text(Tip::IncidentStoryScript, lang));
+                        .hover_tip(tip_text(Tip::IncidentStoryScript, lang));
                         ui.checkbox(
                             &mut self.incidents_lolbin_input,
                             lang.pick("LOLBin C2", "LOLBin C2"),
                         )
-                        .on_hover_text(tip_text(Tip::IncidentStoryLolbin, lang));
+                        .hover_tip(tip_text(Tip::IncidentStoryLolbin, lang));
                         ui.checkbox(
                             &mut self.incidents_evasion_input,
                             lang.pick("阻断规避", "Block evasion"),
                         )
-                        .on_hover_text(tip_text(Tip::IncidentStoryEvasion, lang));
+                        .hover_tip(tip_text(Tip::IncidentStoryEvasion, lang));
                     },
                 );
             });
@@ -184,7 +185,7 @@ impl WagApp {
                         }
                     });
                 ui.label(lang.pick("Story", "Story"))
-                    .on_hover_text(tip_text(Tip::IncidentStory, lang));
+                    .hover_tip(tip_text(Tip::IncidentStory, lang));
                 egui::ComboBox::from_id_salt("incident_story_filter")
                     .selected_text(incident_story_label(&self.incidents_story_filter, lang))
                     .show_ui(ui, |ui| {
@@ -392,7 +393,7 @@ impl WagApp {
                                 let mut submit_verdict = false;
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(lang.pick("裁决", "Verdict"))
-                                        .on_hover_text(tip_text(Tip::IncidentVerdict, lang));
+                                        .hover_tip(tip_text(Tip::IncidentVerdict, lang));
                                     egui::ComboBox::from_id_salt("incident_verdict")
                                         .selected_text(incident_verdict_label(
                                             &self.incident_verdict_input,
@@ -508,7 +509,7 @@ impl WagApp {
                 incident.confidence
             );
             ui.colored_label(TRAFFIC_WARN_COLOR, text)
-                .on_hover_text(lang.pick(
+                .hover_tip(lang.pick(
                     "仅应用内顶部横幅与托盘 tooltip 提示，不弹系统 Toast。",
                     "In-app top banner and tray tooltip only; no system toast.",
                 ));

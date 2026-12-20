@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::ResponseTooltipExt as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ConnectionColumn {
@@ -546,14 +547,14 @@ pub(crate) fn sortable_header<T: Copy + PartialEq>(
         };
         if ui
             .add(egui::Button::new(egui::RichText::new("▲").small().color(asc_color)).frame(false))
-            .on_hover_text(lang.pick("升序", "Ascending"))
+            .hover_tip(lang.pick("升序", "Ascending"))
             .clicked()
         {
             *pending = Some((column, true));
         }
         if ui
             .add(egui::Button::new(egui::RichText::new("▼").small().color(desc_color)).frame(false))
-            .on_hover_text(lang.pick("降序", "Descending"))
+            .hover_tip(lang.pick("降序", "Descending"))
             .clicked()
         {
             *pending = Some((column, false));

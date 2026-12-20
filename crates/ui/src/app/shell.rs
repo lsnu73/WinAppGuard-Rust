@@ -1,11 +1,13 @@
 use super::*;
+use crate::design::ResponseTooltipExt as _;
 
 pub(crate) fn toast_expired(created_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(created_ms) >= TOAST_DURATION_MS
 }
 
-pub(crate) fn service_status_tooltip(ui: &mut egui::Ui, payload: &StatusPayload, lang: Lang) {
+pub(crate) fn service_status_popup(ui: &mut egui::Ui, payload: &StatusPayload, lang: Lang) {
     use crate::design;
+    ui.style_mut().interaction.selectable_labels = true;
     ui.set_max_width(520.0);
     let total = payload.modules.len();
     let running = payload
@@ -120,10 +122,20 @@ impl WagApp {
                             ui,
                             self.t(Text::StatusOnline),
                             crate::design::Tone::Ok,
-                        );
-                        let _ = online_chip.on_hover_ui(|ui| {
-                            service_status_tooltip(ui, payload, lang);
-                        });
+                        )
+                        .interact(egui::Sense::click());
+                        if online_chip.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let popup_id = ui.make_persistent_id("wag_service_status_popup");
+                        let _ = egui::Popup::from_toggle_button_response(&online_chip)
+                            .id(popup_id)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .align(egui::RectAlign::TOP_START)
+                            .gap(6.0)
+                            .show(|ui| {
+                                service_status_popup(ui, payload, lang);
+                            });
                         ui.separator();
                         ui.label(crate::design::muted(status_uptime_text(
                             payload.uptime_ms,
@@ -150,7 +162,7 @@ impl WagApp {
                     }
                     ServiceState::Offline(err) => {
                         crate::design::chip(ui, self.t(Text::StatusOffline), crate::design::Tone::Bad)
-                            .on_hover_text(err.clone());
+                            .hover_tip(err.clone());
                     }
                     ServiceState::Connecting => {
                         crate::design::chip(ui, self.t(Text::StatusConnecting), crate::design::Tone::Warn);

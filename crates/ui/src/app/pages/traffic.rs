@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::design::ResponseTooltipExt as _;
 
 impl WagApp {
     pub(crate) fn traffic_page(&mut self, ui: &mut egui::Ui) {
@@ -54,7 +55,7 @@ impl WagApp {
                         .map(str::trim)
                         .filter(|path| !path.is_empty())
                     {
-                        resp.on_hover_text(format!("wpcap: {path}"));
+                        resp.hover_tip(format!("wpcap: {path}"));
                     }
                 });
             }
@@ -163,7 +164,7 @@ impl WagApp {
                         .show_tooltip_when_elided(false),
                 );
                 if !hover.is_empty() {
-                    label_resp.on_hover_text(hover);
+                    label_resp.hover_tip(hover);
                 }
                 let selected_device = status
                     .device_name
@@ -657,7 +658,7 @@ impl WagApp {
                                                 _ => design::Tone::Mute,
                                             };
                                             design::chip(ui, &adapter.state, tone)
-                                                .on_hover_text(&adapter.state);
+                                                .hover_tip(&adapter.state);
                                         }),
                                         3 => row.col(|ui| {
                                             design::num_cell(ui, format_bytes(adapter.bytes_out));

@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::design::ResponseTooltipExt as _;
 
 impl WagApp {
     pub(crate) fn ids_page(&mut self, ui: &mut egui::Ui) {
@@ -200,27 +201,27 @@ impl WagApp {
                                 &mut self.ids_beaconing_input,
                                 lang.pick("Beaconing 检测", "Beaconing rule"),
                             )
-                            .on_hover_text(tip_text(Tip::IdsBeaconing, lang));
+                            .hover_tip(tip_text(Tip::IdsBeaconing, lang));
                             ui.checkbox(
                                 &mut self.ids_scan_input,
                                 lang.pick("扫描检测", "Scan rule"),
                             )
-                            .on_hover_text(tip_text(Tip::IdsScan, lang));
+                            .hover_tip(tip_text(Tip::IdsScan, lang));
                             ui.checkbox(
                                 &mut self.ids_lateral_input,
                                 lang.pick("横向移动检测", "Lateral movement rule"),
                             )
-                            .on_hover_text(tip_text(Tip::IdsLateral, lang));
+                            .hover_tip(tip_text(Tip::IdsLateral, lang));
                             ui.checkbox(
                                 &mut self.ids_dns_input,
                                 lang.pick("DNS 检测", "DNS rule"),
                             )
-                            .on_hover_text(tip_text(Tip::IdsDnsRule, lang));
+                            .hover_tip(tip_text(Tip::IdsDnsRule, lang));
                             ui.checkbox(
                                 &mut self.ids_ioc_input,
                                 lang.pick("IOC 检测", "IOC rule"),
                             )
-                            .on_hover_text(tip_text(Tip::IdsIocRule, lang));
+                            .hover_tip(tip_text(Tip::IdsIocRule, lang));
                         });
                     },
                 );
@@ -500,7 +501,7 @@ impl WagApp {
                                             {
                                                 tip = format!("{remote}\n{extra}");
                                             }
-                                            response.on_hover_text(tip);
+                                            response.hover_tip(tip);
                                         }
                                     },
                                     |alert, response| {

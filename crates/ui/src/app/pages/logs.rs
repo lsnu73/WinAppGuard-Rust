@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::design::ResponseTooltipExt as _;
 
 impl WagApp {
     pub(crate) fn logs_page(&mut self, ui: &mut egui::Ui) {
@@ -237,7 +238,7 @@ impl WagApp {
                                     {
                                         let response = ui.label(design::muted(label));
                                         if event.kind.eq_ignore_ascii_case("blocked") {
-                                            response.on_hover_text(lang.pick(
+                                            response.hover_tip(lang.pick(
                                                 "该拦截事件没有进程映像路径，常见于系统或内核流量（如 ICMPv6、邻居发现等）。",
                                                 "This blocked event has no process image path, typically system or kernel traffic such as ICMPv6 or neighbor discovery.",
                                             ));
