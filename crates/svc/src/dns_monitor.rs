@@ -717,6 +717,10 @@ impl ServiceModule for DnsMonitorModule {
         }
         None
     }
+
+    fn feature_enabled(&self, shared: &Arc<ServiceShared>) -> Option<bool> {
+        Some(shared.dns_monitor.status().enabled)
+    }
 }
 
 #[cfg(test)]

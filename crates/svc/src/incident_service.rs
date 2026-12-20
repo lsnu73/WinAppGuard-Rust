@@ -274,6 +274,13 @@ impl IncidentService {
             .clone()
     }
 
+    pub fn module_status(&self) -> (bool, bool) {
+        (
+            self.current_settings().enabled,
+            self.started.load(Ordering::SeqCst),
+        )
+    }
+
     fn status_snapshot(&self) -> IncidentStatusDto {
         let stats = self
             .engine
@@ -312,8 +319,7 @@ impl IncidentService {
         }
     }
 
-    pub fn query(&self, query: &IncidentsQuery) -> IncidentsView {
-        let filtered = Self::filtered_query(query);
+    pub fn query(&self, query: &IncidentsQuery) -> IncidentsView {        let filtered = Self::filtered_query(query);
         let limit = filtered.limit.unwrap_or(200).clamp(1, 500);
         let incidents = match self.history.query_incidents(
             filtered.status.as_deref(),
@@ -490,6 +496,30 @@ impl ServiceModule for IncidentModule {
         if let Some(service) = service {
             service.stop();
         }
+    }
+
+    fn runtime_status(
+        &self,
+        shared: &Arc<ServiceShared>,
+    ) -> Option<(contracts::ModuleState, String)> {
+        let (enabled, started) = shared.incidents.module_status();
+        if !enabled {
+            return Some((
+                contracts::ModuleState::Disabled,
+                "事件链已关闭".to_string(),
+            ));
+        }
+        if !started {
+            return Some((
+                contracts::ModuleState::Stopped,
+                "事件链服务未运行".to_string(),
+            ));
+        }
+        None
+    }
+
+    fn feature_enabled(&self, shared: &Arc<ServiceShared>) -> Option<bool> {
+        Some(shared.incidents.module_status().0)
     }
 }
 

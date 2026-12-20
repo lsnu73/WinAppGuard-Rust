@@ -924,6 +924,10 @@ impl ServiceModule for IdsModule {
         }
         None
     }
+
+    fn feature_enabled(&self, shared: &Arc<ServiceShared>) -> Option<bool> {
+        Some(shared.ids.module_status().0)
+    }
 }
 
 #[cfg(test)]

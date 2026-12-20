@@ -4,6 +4,7 @@ pub mod config_integrity;
 pub mod control_plane;
 pub mod dns_monitor;
 pub mod elevated_ipc;
+pub mod feature_control;
 pub mod first_request;
 pub mod ids_service;
 pub mod incident_service;

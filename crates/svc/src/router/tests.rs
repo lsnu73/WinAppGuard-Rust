@@ -1250,3 +1250,57 @@
         assert!(content.contains("\"enabled\":false"), "{content}");
         let _ = std::fs::remove_dir_all(base);
     }
+
+    #[test]
+    fn feature_switch_requires_write_and_toggles_service_settings() {
+        let (host, router, shared, base) = setup();
+        let elevated = ClientPermissions::elevated_admin();
+        let request = |feature: &str, enabled: bool| {
+            ServiceRequest::new(
+                SET_FEATURE_ENABLED,
+                json!({ "feature": feature, "enabled": enabled }),
+            )
+        };
+
+        let denied = router.dispatch(&request("audit", false));
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+
+        let turned_off = router.dispatch_with_permissions(&request("audit", false), elevated);
+        assert!(turned_off.ok, "{turned_off:?}");
+        let result: contracts::FeatureSwitchResult =
+            serde_json::from_value(turned_off.data).unwrap();
+        assert_eq!(result.feature, "audit");
+        assert!(!result.enabled);
+        assert!(!shared.settings.current().enabled);
+
+        let dns_off = router.dispatch_with_permissions(&request("dns", false), elevated);
+        assert!(dns_off.ok, "{dns_off:?}");
+        assert!(!shared.settings.current().dns_enabled);
+
+        let traffic_off = router.dispatch_with_permissions(&request("traffic", false), elevated);
+        assert!(traffic_off.ok, "{traffic_off:?}");
+        assert!(shared.traffic.query().status.paused);
+
+        let incidents_off =
+            router.dispatch_with_permissions(&request("incidents", false), elevated);
+        assert!(incidents_off.ok, "{incidents_off:?}");
+        assert!(
+            !shared
+                .incidents
+                .query(&IncidentsQuery::default())
+                .settings
+                .enabled
+        );
+
+        let invalid = router.dispatch_with_permissions(&request("storage", false), elevated);
+        assert_eq!(
+            invalid.error_code.as_deref(),
+            Some(ErrorCode::InvalidRequest.as_str())
+        );
+
+        host.stop_all();
+        let _ = std::fs::remove_dir_all(base);
+    }

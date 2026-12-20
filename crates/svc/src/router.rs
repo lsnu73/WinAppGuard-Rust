@@ -18,7 +18,8 @@ use contracts::commands::{
     RELEASE_NETWORK_BLOCK, RESET_IPV6_BASELINE, RESET_LAN_BASELINE, RULES_ADD_FOLDER, RULES_ADD_IP,
     RULES_ADD_PROGRAM, RULES_CLEAR_ALL, RULES_CLEAR_BLOCKLIST, RULES_CLEAR_WHITELIST, RULES_DELETE,
     RULES_DELETE_FOR_GROUP, RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT, RULES_LIST,
-    RULES_PURGE_EXPIRED, RULES_SET_GROUP, SCAN_LAN, STATUS, STOP_LAN_SCAN, STRICT_DISABLE,
+    RULES_PURGE_EXPIRED, RULES_SAVE_POLICY, RULES_SET_ENABLED, RULES_SET_GROUP, SCAN_LAN,
+    SET_FEATURE_ENABLED, STATUS, STOP_LAN_SCAN, STRICT_DISABLE,
     STRICT_ENABLE, STRICT_LOCKDOWN, STRICT_REFRESH, SUPPRESS_IDS_ALERT, TRUST_IPV6, TRUST_LAN,
     UNTRUST_LAN,
 };
@@ -27,11 +28,12 @@ use contracts::protocol::{ModuleStatus, ServiceRequest, ServiceResponse, StatusP
 use contracts::{
     commands::DECLARED_COMMANDS, AntiScanConfigureRequest, AuditConfigureRequest,
     AuditQueryRequest, AuthChallengeResponse, AuthCheckResponse, DnsMonitorConfigureRequest,
-    DnsQueryRequest, ErrorCode, FirstRequestPromptConfigureRequest,
+    DnsQueryRequest, ErrorCode, FeatureSwitchRequest, FirstRequestPromptConfigureRequest,
     FirstRequestPromptDecisionRequest, IdsCommandRequest, IncidentCommandRequest,
     IncidentQueryRequest, IncidentsQuery, LanBlockRequest, LanConfigureRequest, NetworkRequest,
     RuleAddRequest, RuleDeleteForGroupRequest, RuleDeleteForProgramRequest, RuleDeleteRequest,
-    RuleExportRequest, RuleFolderRequest, RuleImportRequest, RuleSetGroupRequest,
+    RuleExportRequest, RuleFolderRequest, RuleImportRequest, RulePolicyRequest,
+    RuleSetEnabledRequest, RuleSetGroupRequest,
     StrictCommandRequest, TrafficConfigRequest, ValueRequest, PROTOCOL_VERSION, SERVICE_NAME,
     SERVICE_VERSION,
 };
@@ -149,6 +151,8 @@ fn operation_label(command: &str) -> &'static str {
         RULES_SET_GROUP => "修改规则分组",
         RULES_IMPORT => "导入规则",
         RULES_PURGE_EXPIRED => "清理过期规则",
+        RULES_SAVE_POLICY => "保存策略规则",
+        RULES_SET_ENABLED => "启用或停用规则",
         STRICT_ENABLE => "启用严格模式",
         STRICT_DISABLE => "关闭严格模式",
         STRICT_REFRESH => "刷新严格模式白名单",
@@ -195,6 +199,7 @@ fn operation_label(command: &str) -> &'static str {
         INCIDENT_VERDICT => "提交事件链裁决",
         CONFIGURE_FIRST_REQUEST_PROMPTS => "修改防火墙/局域网放行设置",
         DECIDE_FIRST_REQUEST_PROMPT => "处理首次联网申请",
+        SET_FEATURE_ENABLED => "切换功能开关",
         CLEANUP_TEST_DATA => "清理测试数据",
         _ => "执行用户操作",
     }
@@ -270,6 +275,7 @@ pub struct CommandRouter {
 }
 
 mod handlers_detect;
+mod handlers_features;
 mod handlers_lan;
 mod handlers_rules;
 #[cfg(test)]
@@ -410,6 +416,7 @@ impl CommandRouter {
         router.register_ids_handlers()?;
         router.register_network_handlers()?;
         router.register_incident_handlers()?;
+        router.register_feature_handlers()?;
         router.register_cleanup_handlers()?;
         router.validate()?;
         Ok(router)

@@ -751,6 +751,10 @@ impl ServiceModule for FirstRequestGuardModule {
         }
         None
     }
+
+    fn feature_enabled(&self, shared: &Arc<ServiceShared>) -> Option<bool> {
+        Some(shared.first_request.module_status().0)
+    }
 }
 
 #[cfg(test)]

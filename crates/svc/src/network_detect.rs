@@ -1012,6 +1012,10 @@ impl ServiceModule for NetworkDetectionModule {
         }
         None
     }
+
+    fn feature_enabled(&self, shared: &Arc<ServiceShared>) -> Option<bool> {
+        Some(shared.network.module_status().0)
+    }
 }
 
 #[cfg(test)]

@@ -114,6 +114,9 @@ pub struct ModuleStatus {
     pub state: ModuleState,
     pub detail: String,
     pub restarts: u32,
+    /// 功能开关当前状态；`None` 表示该模块不支持在健康度页切换。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

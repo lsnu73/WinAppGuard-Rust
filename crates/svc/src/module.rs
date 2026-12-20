@@ -252,6 +252,11 @@ pub trait ServiceModule: Send + Sync {
     fn runtime_status(&self, _shared: &Arc<ServiceShared>) -> Option<(ModuleState, String)> {
         None
     }
+
+    /// 功能开关当前值；返回 `None` 表示该模块不支持在健康度页切换。
+    fn feature_enabled(&self, _shared: &Arc<ServiceShared>) -> Option<bool> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -411,6 +416,7 @@ impl ModuleHost {
                     state,
                     detail,
                     restarts,
+                    enabled: entry.module.feature_enabled(&self.shared),
                 }
             })
             .collect()

@@ -219,6 +219,23 @@ impl ServiceModule for AuditModule {
             service.stop();
         }
     }
+
+    fn runtime_status(
+        &self,
+        shared: &Arc<ServiceShared>,
+    ) -> Option<(contracts::ModuleState, String)> {
+        if !shared.settings.current().enabled {
+            return Some((
+                contracts::ModuleState::Disabled,
+                "审计已关闭".to_string(),
+            ));
+        }
+        None
+    }
+
+    fn feature_enabled(&self, shared: &Arc<ServiceShared>) -> Option<bool> {
+        Some(shared.settings.current().enabled)
+    }
 }
 
 /// DNS ETW 采集与看门狗（order 40，不可重启）。
@@ -263,6 +280,23 @@ impl ServiceModule for DnsModule {
         if let Some(service) = service {
             service.stop();
         }
+    }
+
+    fn runtime_status(
+        &self,
+        shared: &Arc<ServiceShared>,
+    ) -> Option<(contracts::ModuleState, String)> {
+        if !shared.settings.current().dns_enabled {
+            return Some((
+                contracts::ModuleState::Disabled,
+                "DNS 记录已关闭".to_string(),
+            ));
+        }
+        None
+    }
+
+    fn feature_enabled(&self, shared: &Arc<ServiceShared>) -> Option<bool> {
+        Some(shared.settings.current().dns_enabled)
     }
 }
 
@@ -377,6 +411,11 @@ impl ServiceModule for TrafficModule {
         }
         None
     }
+
+    fn feature_enabled(&self, shared: &Arc<ServiceShared>) -> Option<bool> {
+        let (paused, _, _) = shared.traffic.module_status();
+        Some(!paused)
+    }
 }
 
 /// 新程序临时阻止（order 70，不可重启）：按需使用动态 WFP 会话。
@@ -488,6 +527,10 @@ impl ServiceModule for AntiScanModule {
         }
         None
     }
+
+    fn feature_enabled(&self, shared: &Arc<ServiceShared>) -> Option<bool> {
+        Some(shared.antiscan.module_status().0)
+    }
 }
 
 /// 局域网安全服务（order 90，不可重启）。
@@ -555,6 +598,10 @@ impl ServiceModule for LanModule {
             ));
         }
         None
+    }
+
+    fn feature_enabled(&self, shared: &Arc<ServiceShared>) -> Option<bool> {
+        Some(shared.lan.module_status().0)
     }
 }
 
