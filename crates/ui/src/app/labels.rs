@@ -124,6 +124,175 @@ fn program_display_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+pub(crate) fn auto_rule_group(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let name = Path::new(trimmed)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| trimmed.to_string());
+    name.chars().take(40).collect()
+}
+
+pub(crate) fn collect_rule_groups(rules: &[RuleDto]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut groups = Vec::new();
+    for rule in rules {
+        let group = rule.group.trim();
+        if group.is_empty() {
+            continue;
+        }
+        let key = group.to_ascii_lowercase();
+        if seen.insert(key) {
+            groups.push(group.to_string());
+        }
+    }
+    groups.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+    groups
+}
+
+pub(crate) fn rule_effective_direction(rule: &RuleDto) -> &str {
+    if rule.kind.trim().eq_ignore_ascii_case("policy") {
+        let direction = rule.direction.trim();
+        if direction.is_empty() {
+            "outbound"
+        } else {
+            direction
+        }
+    } else {
+        "outbound"
+    }
+}
+
+pub(crate) fn rule_matches_filters(
+    rule: &RuleDto,
+    search: &str,
+    action_filter: &str,
+    direction_filter: &str,
+    group_filter: &str,
+    status_filter: &str,
+) -> bool {
+    if !rule_matches_search(rule, search) {
+        return false;
+    }
+    if !action_filter.trim().is_empty()
+        && !rule.action.eq_ignore_ascii_case(action_filter.trim())
+    {
+        return false;
+    }
+    if !direction_filter.trim().is_empty()
+        && !rule_effective_direction(rule).eq_ignore_ascii_case(direction_filter.trim())
+    {
+        return false;
+    }
+    match group_filter.trim() {
+        "" => {}
+        RULE_GROUP_UNGROUPED => {
+            if !rule.group.trim().is_empty() {
+                return false;
+            }
+        }
+        group => {
+            if !rule.group.trim().eq_ignore_ascii_case(group) {
+                return false;
+            }
+        }
+    }
+    match status_filter.trim() {
+        "enabled" => rule.enabled,
+        "disabled" => !rule.enabled,
+        _ => true,
+    }
+}
+
+pub(crate) fn rule_editor_prefill(
+    program_path: Option<&str>,
+    remote_ip: Option<&str>,
+    remote_port: Option<u16>,
+) -> RuleEditorState {
+    let mut editor = RuleEditorState::default();
+    if let Some(path) = program_path.map(str::trim).filter(|path| !path.is_empty()) {
+        editor.programs.push(path.to_string());
+    }
+    if let Some(ip) = remote_ip.map(str::trim).filter(|ip| !ip.is_empty()) {
+        if let Ok(parsed) = contracts::parse_ip_range_entry(ip) {
+            editor.remote_ips.push(parsed.normalized);
+            if let Some(port) = remote_port.filter(|port| *port > 0) {
+                editor.port_rows.push(RulePortRow {
+                    protocol: "tcp".to_string(),
+                    from: port.to_string(),
+                    to: String::new(),
+                });
+            }
+        }
+    }
+    editor
+}
+
+pub(crate) fn conflicts_for_rule<'a>(
+    rule_name: &str,
+    conflicts: &'a [RuleConflictDto],
+) -> Vec<&'a RuleConflictDto> {
+    conflicts
+        .iter()
+        .filter(|conflict| {
+            conflict.allow_rule.eq_ignore_ascii_case(rule_name.trim())
+                || conflict.block_rule.eq_ignore_ascii_case(rule_name.trim())
+        })
+        .collect()
+}
+
+pub(crate) fn conflict_rule_detail_rows(
+    rule: &RuleDto,
+    lang: Lang,
+) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            lang.pick("规则名称", "Rule name"),
+            rule.name.clone(),
+        ),
+        (
+            lang.pick("动作", "Action"),
+            rule_action_label(&rule.action, lang).to_string(),
+        ),
+        (
+            lang.pick("方向", "Direction"),
+            rule_direction_label(rule_effective_direction(rule), lang).to_string(),
+        ),
+        (
+            lang.pick("生效软件", "Programs"),
+            rule_programs_display(rule, lang),
+        ),
+        (
+            lang.pick("目标 IP", "Remote IPs"),
+            rule_ips_display(rule, lang),
+        ),
+        (
+            lang.pick("协议 / 端口", "Protocol / ports"),
+            rule_ports_display(rule, lang),
+        ),
+        (
+            lang.pick("分组", "Group"),
+            if rule.group.trim().is_empty() {
+                "—".to_string()
+            } else {
+                rule.group.clone()
+            },
+        ),
+        (
+            lang.pick("状态", "State"),
+            if rule.enabled {
+                lang.pick("启用", "Enabled").to_string()
+            } else {
+                lang.pick("已停用", "Disabled").to_string()
+            },
+        ),
+    ]
+}
+
 pub(crate) fn rule_programs_display(rule: &RuleDto, lang: Lang) -> String {
     match rule.kind.trim().to_ascii_lowercase().as_str() {
         "policy" => {
@@ -148,10 +317,20 @@ pub(crate) fn rule_programs_display(rule: &RuleDto, lang: Lang) -> String {
 pub(crate) fn rule_ips_display(rule: &RuleDto, lang: Lang) -> String {
     match rule.kind.trim().to_ascii_lowercase().as_str() {
         "policy" => {
-            if rule.remote_ips.is_empty() {
+            let base = if rule.remote_ips.is_empty() {
                 lang.pick("全部 IP", "Any IP").to_string()
             } else {
                 rule.remote_ips.join(", ")
+            };
+            if rule.exclude_ips.is_empty() {
+                base
+            } else {
+                format!(
+                    "{}{}{}",
+                    base,
+                    lang.pick("；排除：", "; excluding: "),
+                    rule.exclude_ips.join(", ")
+                )
             }
         }
         "ip" => rule.value.clone(),
@@ -205,7 +384,7 @@ pub(crate) fn rule_ip_row_valid(value: &str) -> bool {
     contracts::parse_ip_range_entry(trimmed).is_ok()
 }
 
-pub(crate) fn collect_rule_ips(rows: &[String]) -> Result<Vec<String>, String> {
+pub(crate) fn collect_rule_ips_named(rows: &[String], field: &str) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         let trimmed = row.trim();
@@ -213,12 +392,46 @@ pub(crate) fn collect_rule_ips(rows: &[String]) -> Result<Vec<String>, String> {
             continue;
         }
         let parsed = contracts::parse_ip_range_entry(trimmed)
-            .map_err(|err| format!("第 {} 个目标 IP：{err}", index + 1))?;
+            .map_err(|err| format!("第 {} 个{field}：{err}", index + 1))?;
         if !out.contains(&parsed.normalized) {
             out.push(parsed.normalized);
         }
     }
     Ok(out)
+}
+
+pub(crate) fn rule_policy_request_from_editor(
+    editor: &RuleEditorState,
+) -> Result<RulePolicyRequest, String> {
+    let scopes = collect_rule_scopes(&editor.port_rows)?;
+    let remote_ips = collect_rule_ips_named(&editor.remote_ips, "目标 IP")?;
+    let exclude_ips = collect_rule_ips_named(&editor.exclude_ips, "排除 IP")?;
+    Ok(RulePolicyRequest {
+        replace_name: editor.replace_name.clone(),
+        name: if editor.name.trim().is_empty() {
+            None
+        } else {
+            Some(editor.name.trim().to_string())
+        },
+        comment: if editor.comment.trim().is_empty() {
+            None
+        } else {
+            Some(editor.comment.trim().to_string())
+        },
+        action: editor.action.clone(),
+        direction: editor.direction.clone(),
+        all_programs: editor.all_programs,
+        programs: if editor.all_programs {
+            Vec::new()
+        } else {
+            editor.programs.clone()
+        },
+        remote_ips,
+        exclude_ips,
+        scopes,
+        expiry: Some("permanent".to_string()),
+        group: editor.group.trim().to_string(),
+    })
 }
 
 pub(crate) fn rule_port_row_validation(row: &RulePortRow) -> Result<Option<String>, String> {
@@ -309,8 +522,10 @@ pub(crate) fn load_rule_editor(editor: &mut RuleEditorState, rule: &RuleDto) {
     editor.all_programs = rule.all_programs;
     editor.programs = rule.programs.clone();
     editor.remote_ips = rule.remote_ips.clone();
+    editor.exclude_ips = rule.exclude_ips.clone();
     editor.port_rows = port_rows_from_scopes(&rule.scopes);
     editor.group = rule.group.clone();
+    editor.custom_group = false;
 }
 
 pub(crate) fn rule_matches_search(rule: &RuleDto, query: &str) -> bool {
@@ -328,6 +543,7 @@ pub(crate) fn rule_matches_search(rule: &RuleDto, query: &str) -> bool {
         rule.remote_ip.clone().unwrap_or_default(),
         rule.programs.join(" "),
         rule.remote_ips.join(" "),
+        rule.exclude_ips.join(" "),
         rule.scopes.join(" "),
         rule.direction.clone(),
     ];

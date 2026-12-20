@@ -443,6 +443,7 @@ pub(crate) fn build_network_permissions(
             let outbound = direction.is_empty() || direction == "outbound" || direction == "both";
             if !outbound
                 || !rule.remote_ips.is_empty()
+                || !rule.exclude_ips.is_empty()
                 || !rule.scopes.is_empty()
                 || !rule.remote_ip.is_none()
             {

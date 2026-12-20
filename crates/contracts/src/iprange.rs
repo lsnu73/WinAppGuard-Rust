@@ -164,6 +164,98 @@ pub fn parse_ip_range_entry(raw: &str) -> Result<IpRangeEntry, String> {
     })
 }
 
+pub fn ip_range_entry_from_bounds(low: IpAddr, high: IpAddr) -> IpRangeEntry {
+    let normalized = if low == high {
+        low.to_string()
+    } else {
+        format!("{low}-{high}")
+    };
+    IpRangeEntry {
+        low,
+        high,
+        normalized,
+    }
+}
+
+pub fn full_ip_ranges() -> [(IpAddr, IpAddr); 2] {
+    [
+        (
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            IpAddr::V4(Ipv4Addr::BROADCAST),
+        ),
+        (
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            IpAddr::V6(Ipv6Addr::from(u128::MAX)),
+        ),
+    ]
+}
+
+fn ip_from_number(value: u128, ipv6: bool) -> IpAddr {
+    if ipv6 {
+        IpAddr::V6(Ipv6Addr::from(value))
+    } else {
+        IpAddr::V4(Ipv4Addr::from(value as u32))
+    }
+}
+
+/// 从 include 范围集合中减去 exclude 范围，返回剩余的同地址族区间。
+pub fn subtract_ip_ranges(
+    include: &[(IpAddr, IpAddr)],
+    excludes: &[(IpAddr, IpAddr)],
+) -> Vec<(IpAddr, IpAddr)> {
+    let mut out = Vec::new();
+    for &(include_low, include_high) in include {
+        if include_low.is_ipv4() != include_high.is_ipv4() {
+            continue;
+        }
+        let ipv6 = include_low.is_ipv6();
+        let include_low_num = ip_number(include_low);
+        let include_high_num = ip_number(include_high);
+        if include_low_num > include_high_num {
+            continue;
+        }
+        let mut clipped: Vec<(u128, u128)> = excludes
+            .iter()
+            .filter_map(|&(low, high)| {
+                if low.is_ipv4() != high.is_ipv4() || low.is_ipv6() != ipv6 {
+                    return None;
+                }
+                let low = ip_number(low);
+                let high = ip_number(high);
+                if low > high || high < include_low_num || low > include_high_num {
+                    return None;
+                }
+                Some((low.max(include_low_num), high.min(include_high_num)))
+            })
+            .collect();
+        clipped.sort_unstable();
+        let mut cursor = include_low_num;
+        let mut exhausted = false;
+        for (low, high) in clipped {
+            if low > cursor {
+                out.push((
+                    ip_from_number(cursor, ipv6),
+                    ip_from_number(low - 1, ipv6),
+                ));
+            }
+            if high >= include_high_num {
+                exhausted = true;
+                break;
+            }
+            if high >= cursor {
+                cursor = high + 1;
+            }
+        }
+        if !exhausted && cursor <= include_high_num {
+            out.push((
+                ip_from_number(cursor, ipv6),
+                ip_from_number(include_high_num, ipv6),
+            ));
+        }
+    }
+    out
+}
+
 pub fn ip_ranges_overlap(
     left_low: IpAddr,
     left_high: IpAddr,
@@ -233,5 +325,51 @@ mod tests {
             "192.168.2.0".parse().unwrap(),
             "192.168.2.10".parse().unwrap()
         ));
+    }
+
+    #[test]
+    fn subtracts_excluded_ranges_within_include() {
+        let include = vec![(
+            "192.168.1.0".parse::<IpAddr>().unwrap(),
+            "192.168.1.255".parse::<IpAddr>().unwrap(),
+        )];
+        let excludes = vec![(
+            "192.168.1.10".parse::<IpAddr>().unwrap(),
+            "192.168.1.20".parse::<IpAddr>().unwrap(),
+        )];
+        let expected = vec![
+            (
+                "192.168.1.0".parse::<IpAddr>().unwrap(),
+                "192.168.1.9".parse::<IpAddr>().unwrap(),
+            ),
+            (
+                "192.168.1.21".parse::<IpAddr>().unwrap(),
+                "192.168.1.255".parse::<IpAddr>().unwrap(),
+            ),
+        ];
+        assert_eq!(subtract_ip_ranges(&include, &excludes), expected);
+
+        let edge = vec![(
+            "203.0.113.9".parse::<IpAddr>().unwrap(),
+            "203.0.113.9".parse::<IpAddr>().unwrap(),
+        )];
+        assert!(subtract_ip_ranges(&edge, &edge).is_empty());
+        assert_eq!(subtract_ip_ranges(&edge, &[]), edge);
+
+        let v6_include = vec![(
+            "2001:db8::".parse::<IpAddr>().unwrap(),
+            "2001:db8::ff".parse::<IpAddr>().unwrap(),
+        )];
+        let v6_exclude = vec![(
+            "2001:db8::80".parse::<IpAddr>().unwrap(),
+            "2001:db8::ff".parse::<IpAddr>().unwrap(),
+        )];
+        assert_eq!(
+            subtract_ip_ranges(&v6_include, &v6_exclude),
+            vec![(
+                "2001:db8::".parse::<IpAddr>().unwrap(),
+                "2001:db8::7f".parse::<IpAddr>().unwrap()
+            )]
+        );
     }
 }

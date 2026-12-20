@@ -877,6 +877,7 @@
             all_programs: false,
             programs: vec![exe.clone()],
             remote_ips: vec!["203.0.113.9".to_string()],
+            exclude_ips: vec![],
             scopes: vec!["tcp-443-443".to_string()],
             expiry: Some("permanent".to_string()),
             group: "web".to_string(),
@@ -907,6 +908,7 @@
             all_programs: false,
             programs: vec![exe.clone()],
             remote_ips: vec!["203.0.113.9".to_string()],
+            exclude_ips: vec![],
             scopes: vec!["tcp-443-443".to_string()],
             expiry: Some("permanent".to_string()),
             group: String::new(),
@@ -1082,6 +1084,39 @@
             Some((
                 "192.168.1.0".parse::<IpAddr>().unwrap(),
                 "192.168.1.255".parse::<IpAddr>().unwrap()
+            ))
+        );
+
+        let excluded = Rule::new_policy_with_excludes(
+            RuleAction::Allow,
+            RuleDirection::Outbound,
+            true,
+            &[],
+            &["203.0.113.0/24".to_string()],
+            &["203.0.113.9".to_string()],
+            &[],
+            RuleExpiry::Never,
+            "",
+        )
+        .unwrap();
+        let specs = policy_rule_specs(&excluded).unwrap();
+        let permits: Vec<_> = specs
+            .iter()
+            .filter(|spec| spec.action == FilterAction::Permit)
+            .collect();
+        assert_eq!(permits.len(), 2, "排除单个 IP 后应拆成两段范围");
+        assert_eq!(
+            permits[0].ip_range,
+            Some((
+                "203.0.113.0".parse::<IpAddr>().unwrap(),
+                "203.0.113.8".parse::<IpAddr>().unwrap()
+            ))
+        );
+        assert_eq!(
+            permits[1].ip_range,
+            Some((
+                "203.0.113.10".parse::<IpAddr>().unwrap(),
+                "203.0.113.255".parse::<IpAddr>().unwrap()
             ))
         );
         let _ = std::fs::remove_dir_all(dir);

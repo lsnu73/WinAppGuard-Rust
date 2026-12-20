@@ -135,6 +135,7 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
                 RuleKind::Policy => {
                     rule.direction.includes_outbound()
                         && rule.remote_ips.is_empty()
+                        && rule.exclude_ips.is_empty()
                         && rule.effective_scopes().iter().all(|scope| scope.is_any())
                         && (rule.all_programs
                             || rule.programs.iter().any(|item| paths_equal(item, path)))
@@ -156,6 +157,7 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
                 RuleKind::Policy => {
                     rule.direction.includes_outbound()
                         && rule.remote_ips.is_empty()
+                        && rule.exclude_ips.is_empty()
                         && rule.effective_scopes().iter().all(|scope| scope.is_any())
                         && (rule.all_programs
                             || rule.programs.iter().any(|item| paths_equal(item, path)))
@@ -601,12 +603,13 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
         let direction = RuleDirection::parse(&request.direction)?;
         let scopes = parse_scope_list(&request.scopes).map_err(RuleError::Invalid)?;
         let expiry = RuleExpiry::parse(request.expiry.as_deref().unwrap_or(""));
-        let mut rule = Rule::new_policy(
+        let mut rule = Rule::new_policy_with_excludes(
             action,
             direction,
             request.all_programs,
             &request.programs,
             &request.remote_ips,
+            &request.exclude_ips,
             &scopes,
             expiry,
             &request.group,

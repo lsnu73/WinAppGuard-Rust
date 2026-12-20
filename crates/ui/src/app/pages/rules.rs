@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::design::ResponseTooltipExt as _;
 use crate::design;
 
 fn program_file_name(path: &str) -> String {
@@ -59,10 +60,15 @@ fn close_icon(ui: &mut egui::Ui, tooltip: &str) -> egui::Response {
             .frame(false)
             .min_size(egui::Vec2::new(28.0, 28.0)),
     )
-    .on_hover_text(tooltip)
+    .hover_tip(tooltip)
 }
 
-fn render_general_tab(ui: &mut egui::Ui, editor: &mut RuleEditorState, lang: Lang) {
+fn render_general_tab(
+    ui: &mut egui::Ui,
+    editor: &mut RuleEditorState,
+    existing_groups: &[String],
+    lang: Lang,
+) {
     design::field_group(ui, |ui| {
         design::field_inline_row(
             ui,
@@ -98,14 +104,71 @@ fn render_general_tab(ui: &mut egui::Ui, editor: &mut RuleEditorState, lang: Lan
         design::field_inline_row(
             ui,
             lang.pick("分组", "Group"),
-            "",
+            lang.pick(
+                "从已有分组中选择，或新建分组。",
+                "Choose an existing group or create a new one.",
+            ),
             72.0,
             |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut editor.group)
-                        .hint_text(lang.pick("分组名称", "Group name"))
-                        .desired_width(ui.available_width()),
-                );
+                let mut options: Vec<String> = existing_groups.to_vec();
+                let current = editor.group.trim();
+                if !current.is_empty()
+                    && !options
+                        .iter()
+                        .any(|group| group.eq_ignore_ascii_case(current))
+                {
+                    options.push(current.to_string());
+                }
+                let selected_text = if editor.custom_group {
+                    lang.pick("新建分组…", "New group…")
+                } else if editor.group.trim().is_empty() {
+                    lang.pick("无分组", "No group")
+                } else {
+                    editor.group.trim()
+                };
+                egui::ComboBox::from_id_salt("rule_editor_group")
+                    .width(200.0)
+                    .selected_text(selected_text)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                !editor.custom_group && editor.group.trim().is_empty(),
+                                lang.pick("无分组", "No group"),
+                            )
+                            .clicked()
+                        {
+                            editor.group.clear();
+                            editor.custom_group = false;
+                            ui.close();
+                        }
+                        for group in &options {
+                            let selected = !editor.custom_group
+                                && editor.group.trim().eq_ignore_ascii_case(group);
+                            if ui.selectable_label(selected, group).clicked() {
+                                editor.group = group.clone();
+                                editor.custom_group = false;
+                                ui.close();
+                            }
+                        }
+                        if ui
+                            .selectable_label(editor.custom_group, lang.pick("新建分组…", "New group…"))
+                            .clicked()
+                        {
+                            if !editor.custom_group {
+                                editor.group.clear();
+                            }
+                            editor.custom_group = true;
+                            ui.close();
+                        }
+                    });
+                if editor.custom_group {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut editor.group)
+                            .hint_text(lang.pick("新分组名称", "New group name"))
+                            .char_limit(40)
+                            .desired_width(180.0),
+                    );
+                }
             },
         );
     });
@@ -160,6 +223,46 @@ fn render_general_tab(ui: &mut egui::Ui, editor: &mut RuleEditorState, lang: Lan
     );
 }
 
+fn render_ip_rows(ui: &mut egui::Ui, values: &mut Vec<String>, lang: Lang) {
+    if values.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    let mut remove_ip: Option<usize> = None;
+    for (index, value) in values.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 70.0).max(120.0);
+            let response = ui.add(
+                egui::TextEdit::singleline(value)
+                    .hint_text(lang.pick("IP、CIDR 或起止范围", "IP, CIDR or range"))
+                    .char_limit(96)
+                    .desired_width(width),
+            );
+            if response.changed() {
+                value.retain(|c| {
+                    c.is_ascii_hexdigit() || c == '.' || c == ':' || c == '/' || c == '-'
+                });
+            }
+            if design::button(ui, lang.pick("移除", "Remove")).clicked() {
+                remove_ip = Some(index);
+            }
+        });
+        if !rule_ip_row_valid(value) {
+            ui.colored_label(
+                design::pal(ui).bad,
+                lang.pick("IP 格式无效", "Invalid IP"),
+            )
+            .hover_tip(lang.pick(
+                "支持 IPv4/IPv6、CIDR（如 192.168.1.1/24）或起止范围；不能包含回环、组播或未指定地址",
+                "Supports IPv4/IPv6, CIDR (e.g. 192.168.1.1/24) or start-end ranges; loopback, multicast and unspecified addresses are not allowed",
+            ));
+        }
+    }
+    if let Some(index) = remove_ip {
+        values.remove(index);
+    }
+}
+
 fn render_rules_tab(ui: &mut egui::Ui, editor: &mut RuleEditorState, lang: Lang) {
     let ip_examples = lang.pick(
         "示例：\n192.168.1.1/24\n192.168.1.10-192.168.1.20\n203.0.113.9\n2001:db8::1/64\n支持单个 IP、CIDR 网段和起止范围；留空表示不限制，不能包含回环、组播或未指定地址。",
@@ -174,55 +277,27 @@ fn render_rules_tab(ui: &mut egui::Ui, editor: &mut RuleEditorState, lang: Lang)
                 if design::button(ui, lang.pick("添加 IP", "Add IP")).clicked() {
                     editor.remote_ips.push(String::new());
                 }
-                if editor.remote_ips.is_empty() {
+                if design::button(ui, lang.pick("排除 IP", "Exclude IP")).clicked() {
+                    editor.exclude_ips.push(String::new());
+                }
+                if editor.remote_ips.is_empty() && editor.exclude_ips.is_empty() {
                     ui.label(
                         design::muted(lang.pick("未限制", "Any"))
                             .color(design::pal(ui).text3),
                     );
                 }
             });
-            if !editor.remote_ips.is_empty() {
-                ui.add_space(4.0);
-                let mut remove_ip: Option<usize> = None;
-                for (index, value) in editor.remote_ips.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        let width = (ui.available_width() - 70.0).max(120.0);
-                        let response = ui.add(
-                            egui::TextEdit::singleline(value)
-                                .hint_text(lang.pick(
-                                    "IP、CIDR 或起止范围",
-                                    "IP, CIDR or range",
-                                ))
-                                .char_limit(96)
-                                .desired_width(width),
-                        );
-                        if response.changed() {
-                            value.retain(|c| {
-                                c.is_ascii_hexdigit()
-                                    || c == '.'
-                                    || c == ':'
-                                    || c == '/'
-                                    || c == '-'
-                            });
-                        }
-                        if design::button(ui, lang.pick("移除", "Remove")).clicked() {
-                            remove_ip = Some(index);
-                        }
-                    });
-                    if !rule_ip_row_valid(value) {
-                        ui.colored_label(
-                            design::pal(ui).bad,
-                            lang.pick("IP 格式无效", "Invalid IP"),
-                        )
-                        .on_hover_text(lang.pick(
-                            "支持 IPv4/IPv6、CIDR（如 192.168.1.1/24）或起止范围；不能包含回环、组播或未指定地址",
-                            "Supports IPv4/IPv6, CIDR (e.g. 192.168.1.1/24) or start-end ranges; loopback, multicast and unspecified addresses are not allowed",
-                        ));
-                    }
-                }
-                if let Some(index) = remove_ip {
-                    editor.remote_ips.remove(index);
-                }
+            render_ip_rows(ui, &mut editor.remote_ips, lang);
+            if !editor.exclude_ips.is_empty() {
+                ui.add_space(6.0);
+                ui.label(
+                    design::hint(lang.pick(
+                        "排除 IP：从目标 IP 范围中剔除这些地址（目标 IP 留空时表示除这些地址外的全部 IP）。",
+                        "Exclude IPs: remove these addresses from the remote IP scope (empty remote IPs means all except these).",
+                    ))
+                    .color(design::pal(ui).text3),
+                );
+                render_ip_rows(ui, &mut editor.exclude_ips, lang);
             }
         },
     );
@@ -290,7 +365,7 @@ fn render_rules_tab(ui: &mut egui::Ui, editor: &mut RuleEditorState, lang: Lang)
                             design::pal(ui).bad,
                             lang.pick("端口范围无效", "Invalid port range"),
                         )
-                        .on_hover_text(lang.pick(
+                        .hover_tip(lang.pick(
                             "起始端口 1-65535，结束端口可留空且不能小于起始端口",
                             "Start must be 1-65535; end is optional and must not be smaller than start",
                         ));
@@ -327,7 +402,7 @@ fn render_programs_tab(
                     editor.programs.clear();
                 } else {
                     if design::button(ui, lang.pick("选择进程", "Pick process"))
-                        .on_hover_text(lang.pick(
+                        .hover_tip(lang.pick(
                             "从运行中的进程选择",
                             "Pick from running processes",
                         ))
@@ -336,7 +411,7 @@ fn render_programs_tab(
                         *open_picker = true;
                     }
                     if design::button(ui, lang.pick("浏览文件…", "Browse…"))
-                        .on_hover_text(lang.pick("选择可执行文件", "Choose executable file"))
+                        .hover_tip(lang.pick("选择可执行文件", "Choose executable file"))
                         .clicked()
                     {
                         if let Some(path) = crate::file_dialog::pick_executable_file() {
@@ -365,7 +440,7 @@ fn render_programs_tab(
                 ui.horizontal_wrapped(|ui| {
                     for path in &editor.programs {
                         let label = format!("{} ×", program_file_name(path));
-                        let response = design::button(ui, label).on_hover_text(path.as_str());
+                        let response = design::button(ui, label).hover_tip(path.as_str());
                         if response.clicked() {
                             remove_program = Some(path.clone());
                         }
@@ -390,6 +465,12 @@ impl WagApp {
         let mut editor_open = self.rule_editor_open;
         let mut editor_error = self.rule_editor_error.clone();
         let mut rule_search = self.rule_search.clone();
+        let mut rule_action_filter = self.rule_action_filter.clone();
+        let mut rule_direction_filter = self.rule_direction_filter.clone();
+        let mut rule_group_filter = self.rule_group_filter.clone();
+        let mut rule_status_filter = self.rule_status_filter.clone();
+        let mut conflict_modal_rule = self.rule_conflict_modal.clone();
+        let existing_groups = collect_rule_groups(&rules);
         let mut picker_open = self.process_picker_open;
         let mut picker_search = self.process_picker_search.clone();
         let mut picker_items = self.process_picker_items.clone();
@@ -469,9 +550,19 @@ impl WagApp {
         let mut edit_request: Option<RuleDto> = None;
         let mut toggle_request: Option<(String, bool)> = None;
         let mut delete_request: Option<String> = None;
+        let mut open_conflict_rule: Option<String> = None;
         let mut filtered: Vec<RuleDto> = rules
             .iter()
-            .filter(|rule| rule_matches_search(rule, &rule_search))
+            .filter(|rule| {
+                rule_matches_filters(
+                    rule,
+                    &rule_search,
+                    &rule_action_filter,
+                    &rule_direction_filter,
+                    &rule_group_filter,
+                    &rule_status_filter,
+                )
+            })
             .cloned()
             .collect();
         design::panel(ui, |ui| {
@@ -489,7 +580,7 @@ impl WagApp {
                 lang.pick("冲突", "Conflicts"),
             ];
             let widths = [
-                220.0, 64.0, 58.0, 80.0, 180.0, 140.0, 130.0, 80.0, 64.0, 54.0,
+                220.0, 64.0, 58.0, 80.0, 180.0, 140.0, 130.0, 80.0, 64.0, 72.0,
             ];
             let mut plan_slot: Option<TablePlan> = None;
             design::panel_head(ui, lang.pick("规则列表", "Rules"), |ui| {
@@ -501,19 +592,112 @@ impl WagApp {
                     &widths,
                     full_width,
                 ));
+                if design::primary_button(ui, lang.pick("新建规则", "New rule")).clicked() {
+                    editor = RuleEditorState::default();
+                    editor_error = None;
+                    editor_open = true;
+                }
+            });
+            design::panel_toolbar(ui, |ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut rule_search)
                         .hint_text(lang.pick(
                             "搜索规则、程序、IP、端口或分组",
                             "Search rules, programs, IPs, ports or groups",
                         ))
-                        .desired_width(240.0),
+                        .desired_width(220.0),
                 );
-                if design::primary_button(ui, lang.pick("新建规则", "New rule")).clicked() {
-                    editor = RuleEditorState::default();
-                    editor_error = None;
-                    editor_open = true;
-                }
+                ui.label(lang.pick("动作", "Action"));
+                egui::ComboBox::from_id_salt("rule_action_filter")
+                    .selected_text(match rule_action_filter.as_str() {
+                        "allow" => lang.pick("允许", "Allow"),
+                        "block" => lang.pick("阻止", "Block"),
+                        _ => lang.pick("全部动作", "All actions"),
+                    })
+                    .show_ui(ui, |ui| {
+                        for (value, label) in [
+                            ("", lang.pick("全部动作", "All actions")),
+                            ("allow", lang.pick("允许", "Allow")),
+                            ("block", lang.pick("阻止", "Block")),
+                        ] {
+                            ui.selectable_value(
+                                &mut rule_action_filter,
+                                value.to_string(),
+                                label,
+                            );
+                        }
+                    });
+                ui.label(lang.pick("方向", "Direction"));
+                egui::ComboBox::from_id_salt("rule_direction_filter")
+                    .selected_text(match rule_direction_filter.as_str() {
+                        "outbound" => lang.pick("仅出站", "Outbound only"),
+                        "inbound" => lang.pick("仅入站", "Inbound only"),
+                        "both" => lang.pick("双向", "Both"),
+                        _ => lang.pick("全部方向", "All directions"),
+                    })
+                    .show_ui(ui, |ui| {
+                        for (value, label) in [
+                            ("", lang.pick("全部方向", "All directions")),
+                            ("outbound", lang.pick("仅出站", "Outbound only")),
+                            ("inbound", lang.pick("仅入站", "Inbound only")),
+                            ("both", lang.pick("双向", "Both")),
+                        ] {
+                            ui.selectable_value(
+                                &mut rule_direction_filter,
+                                value.to_string(),
+                                label,
+                            );
+                        }
+                    });
+                ui.label(lang.pick("分组", "Group"));
+                let group_selected = if rule_group_filter.is_empty() {
+                    lang.pick("全部分组", "All groups").to_string()
+                } else if rule_group_filter == RULE_GROUP_UNGROUPED {
+                    lang.pick("未分组", "Ungrouped").to_string()
+                } else {
+                    rule_group_filter.clone()
+                };
+                egui::ComboBox::from_id_salt("rule_group_filter")
+                    .selected_text(group_selected)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut rule_group_filter,
+                            String::new(),
+                            lang.pick("全部分组", "All groups"),
+                        );
+                        ui.selectable_value(
+                            &mut rule_group_filter,
+                            RULE_GROUP_UNGROUPED.to_string(),
+                            lang.pick("未分组", "Ungrouped"),
+                        );
+                        for group in &existing_groups {
+                            ui.selectable_value(
+                                &mut rule_group_filter,
+                                group.clone(),
+                                group,
+                            );
+                        }
+                    });
+                ui.label(lang.pick("状态", "State"));
+                egui::ComboBox::from_id_salt("rule_status_filter")
+                    .selected_text(match rule_status_filter.as_str() {
+                        "enabled" => lang.pick("启用", "Enabled"),
+                        "disabled" => lang.pick("已停用", "Disabled"),
+                        _ => lang.pick("全部状态", "All states"),
+                    })
+                    .show_ui(ui, |ui| {
+                        for (value, label) in [
+                            ("", lang.pick("全部状态", "All states")),
+                            ("enabled", lang.pick("启用", "Enabled")),
+                            ("disabled", lang.pick("已停用", "Disabled")),
+                        ] {
+                            ui.selectable_value(
+                                &mut rule_status_filter,
+                                value.to_string(),
+                                label,
+                            );
+                        }
+                    });
             });
             if filtered.is_empty() {
                 design::empty(ui, lang.pick("暂无匹配的规则。", "No matching rules yet."));
@@ -598,7 +782,14 @@ impl WagApp {
                         _ => {
                             let count = conflict_count(&rule.name);
                             if count > 0 {
-                                design::chip(ui, &count.to_string(), design::Tone::Bad);
+                                let response = design::danger_button(ui, count.to_string())
+                                    .hover_tip(lang.pick(
+                                        "查看冲突规则",
+                                        "View conflicting rules",
+                                    ));
+                                if response.clicked() {
+                                    open_conflict_rule = Some(rule.name.clone());
+                                }
                             } else {
                                 ui.label(design::muted("—").color(design::pal(ui).text3));
                             }
@@ -638,6 +829,127 @@ impl WagApp {
                 );
             }
         });
+
+        if let Some(name) = open_conflict_rule {
+            conflict_modal_rule = Some(name);
+        }
+        if let Some(rule_name) = conflict_modal_rule.clone() {
+            let related: Vec<RuleConflictDto> =
+                conflicts_for_rule(&rule_name, &conflicts).into_iter().cloned().collect();
+            let mut close_conflict = false;
+            let modal = egui::Modal::new(egui::Id::unique("wag_rule_conflict_modal"))
+                .backdrop_color(egui::Color32::from_black_alpha(110))
+                .frame(
+                    egui::Frame::new()
+                        .fill(design::pal(ui).panel)
+                        .stroke(egui::Stroke::new(1.0, design::pal(ui).border))
+                        .inner_margin(egui::Margin::same(16))
+                        .corner_radius(egui::CornerRadius::same(6)),
+                )
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(680.0);
+                    ui.horizontal(|ui| {
+                        ui.label(design::title(format!(
+                            "{}：{}",
+                            lang.pick("规则冲突", "Rule conflict"),
+                            rule_name
+                        )));
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if close_icon(ui, lang.pick("关闭", "Close")).clicked() {
+                                    close_conflict = true;
+                                }
+                            },
+                        );
+                    });
+                    ui.add_space(8.0);
+                    if related.is_empty() {
+                        design::empty(
+                            ui,
+                            lang.pick("该规则当前没有冲突。", "This rule has no conflicts."),
+                        );
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("rule_conflict_modal_scroll")
+                            .max_height(420.0)
+                            .show(ui, |ui| {
+                                for conflict in &related {
+                                    design::field_group(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            design::chip(
+                                                ui,
+                                                lang.pick("允许规则", "Allow rule"),
+                                                design::Tone::Ok,
+                                            );
+                                            ui.label(design::mono(conflict.allow_rule.clone()));
+                                            ui.label("↔");
+                                            design::chip(
+                                                ui,
+                                                lang.pick("阻止规则", "Block rule"),
+                                                design::Tone::Bad,
+                                            );
+                                            ui.label(design::mono(conflict.block_rule.clone()));
+                                            let direction = match conflict.direction.as_str() {
+                                                "outbound" => {
+                                                    lang.pick("出站", "outbound")
+                                                }
+                                                "inbound" => lang.pick("入站", "inbound"),
+                                                _ => lang.pick("双向", "both directions"),
+                                            };
+                                            design::chip(ui, direction, design::Tone::Warn);
+                                        });
+                                        ui.add_space(8.0);
+                                        design::split_columns(ui, 2, 12.0, |cols| {
+                                            for (index, side_name) in [
+                                                conflict.allow_rule.as_str(),
+                                                conflict.block_rule.as_str(),
+                                            ]
+                                            .into_iter()
+                                            .enumerate()
+                                            {
+                                                let column = &mut cols[index];
+                                                match rules.iter().find(|rule| {
+                                                    rule.name.eq_ignore_ascii_case(side_name)
+                                                }) {
+                                                    Some(rule) => {
+                                                        for (row_label, value) in
+                                                            conflict_rule_detail_rows(rule, lang)
+                                                        {
+                                                            design::kv_row(
+                                                                column,
+                                                                row_label,
+                                                                |ui| {
+                                                                    design::truncated_label(
+                                                                        ui,
+                                                                        design::mono(value),
+                                                                    );
+                                                                },
+                                                            );
+                                                        }
+                                                    }
+                                                    None => {
+                                                        column.label(design::muted(format!(
+                                                            "{}: {side_name}",
+                                                            lang.pick(
+                                                                "规则已不存在",
+                                                                "Rule not found"
+                                                            )
+                                                        )));
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(8.0);
+                                }
+                            });
+                    }
+                });
+            if modal.should_close() || close_conflict {
+                conflict_modal_rule = None;
+            }
+        }
 
         if let Some(rule) = edit_request {
             load_rule_editor(&mut editor, &rule);
@@ -713,7 +1025,14 @@ impl WagApp {
                             ui.set_min_height(140.0);
                             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                             match editor.tab {
-                                RuleEditorTab::General => render_general_tab(ui, &mut editor, lang),
+                                RuleEditorTab::General => {
+                                    render_general_tab(
+                                        ui,
+                                        &mut editor,
+                                        &existing_groups,
+                                        lang,
+                                    )
+                                }
                                 RuleEditorTab::Rules => render_rules_tab(ui, &mut editor, lang),
                                 RuleEditorTab::Programs => {
                                     render_programs_tab(ui, &mut editor, lang, &mut open_picker)
@@ -753,49 +1072,18 @@ impl WagApp {
                                         .to_string(),
                                 );
                             } else {
-                                match collect_rule_scopes(&editor.port_rows) {
-                                    Ok(scopes) => match collect_rule_ips(&editor.remote_ips) {
-                                        Ok(remote_ips) => {
-                                            let request = RulePolicyRequest {
-                                                replace_name: editor.replace_name.clone(),
-                                                name: if editor.name.trim().is_empty() {
-                                                    None
-                                                } else {
-                                                    Some(editor.name.trim().to_string())
-                                                },
-                                                comment: if editor.comment.trim().is_empty() {
-                                                    None
-                                                } else {
-                                                    Some(editor.comment.trim().to_string())
-                                                },
-                                                action: editor.action.clone(),
-                                                direction: editor.direction.clone(),
-                                                all_programs: editor.all_programs,
-                                                programs: if editor.all_programs {
-                                                    Vec::new()
-                                                } else {
-                                                    editor.programs.clone()
-                                                },
-                                                remote_ips,
-                                                scopes,
-                                                expiry: Some("permanent".to_string()),
-                                                group: editor.group.trim().to_string(),
-                                            };
-                                            pending.push(PendingAction {
-                                                command: RULES_SAVE_POLICY,
-                                                params: serde_json::to_value(request)
-                                                    .unwrap_or(Value::Null),
-                                                label: lang
-                                                    .pick("保存规则", "Save rule")
-                                                    .to_string(),
-                                            });
-                                            close_editor = true;
-                                        }
-                                        Err(err) => {
-                                            editor.tab = RuleEditorTab::Rules;
-                                            editor_error = Some(err);
-                                        }
-                                    },
+                                match rule_policy_request_from_editor(&editor) {
+                                    Ok(request) => {
+                                        pending.push(PendingAction {
+                                            command: RULES_SAVE_POLICY,
+                                            params: serde_json::to_value(request)
+                                                .unwrap_or(Value::Null),
+                                            label: lang
+                                                .pick("保存规则", "Save rule")
+                                                .to_string(),
+                                        });
+                                        close_editor = true;
+                                    }
                                     Err(err) => {
                                         editor.tab = RuleEditorTab::Rules;
                                         editor_error = Some(err);
@@ -1010,6 +1298,11 @@ impl WagApp {
         self.rule_editor_open = editor_open;
         self.rule_editor_error = if editor_open { editor_error } else { None };
         self.rule_search = rule_search;
+        self.rule_action_filter = rule_action_filter;
+        self.rule_direction_filter = rule_direction_filter;
+        self.rule_group_filter = rule_group_filter;
+        self.rule_status_filter = rule_status_filter;
+        self.rule_conflict_modal = conflict_modal_rule;
         self.process_picker_open = picker_open && editor_open;
         self.process_picker_search = picker_search;
         self.process_picker_items = picker_items;
@@ -1019,5 +1312,23 @@ impl WagApp {
             Vec::new()
         };
         self.flush_actions(pending);
+    }
+
+    pub(crate) fn open_rule_editor_from(
+        &mut self,
+        ctx: Option<&egui::Context>,
+        editor: RuleEditorState,
+    ) {
+        self.rule_editor = editor;
+        self.rule_editor_error = None;
+        self.rule_editor_open = true;
+        self.process_picker_open = false;
+        self.rule_conflict_modal = None;
+        self.switch_page(UiPage::Rules);
+        if let Some(ctx) = ctx {
+            self.main_window_hidden = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
     }
 }

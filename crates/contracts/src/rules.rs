@@ -32,6 +32,9 @@ pub struct RuleDto {
     /// 策略规则允许/阻止访问的远端 IP 列表；空表示不限制。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_ips: Vec<String>,
+    /// 策略规则从目标 IP 中排除的远端 IP 列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_ips: Vec<String>,
     /// 策略规则的协议/端口作用范围列表（编码如 `tcp-443-443`）；空表示不限制。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
@@ -189,6 +192,8 @@ pub struct RulePolicyRequest {
     pub programs: Vec<String>,
     #[serde(default)]
     pub remote_ips: Vec<String>,
+    #[serde(default)]
+    pub exclude_ips: Vec<String>,
     #[serde(default)]
     pub scopes: Vec<String>,
     #[serde(default)]

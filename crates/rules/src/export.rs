@@ -36,6 +36,8 @@ pub struct RuleExportEntry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_ips: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_ips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub direction: String,
@@ -87,6 +89,11 @@ pub fn build_export_document(
                 all_programs: policy && r.all_programs,
                 remote_ips: if policy {
                     r.remote_ips.clone()
+                } else {
+                    Vec::new()
+                },
+                exclude_ips: if policy {
+                    r.exclude_ips.clone()
                 } else {
                     Vec::new()
                 },
@@ -190,12 +197,13 @@ pub fn parse_export_document(
                             .map_err(|e| RuleError::Invalid(format!("{position}：{e}")))?,
                     );
                 }
-                let parsed = Rule::new_policy(
+                let parsed = Rule::new_policy_with_excludes(
                     action,
                     direction,
                     entry.all_programs,
                     &entry.programs,
                     &entry.remote_ips,
+                    &entry.exclude_ips,
                     &scopes,
                     expiry,
                     &group,
@@ -221,6 +229,7 @@ pub fn parse_export_document(
                 if !entry.programs.is_empty()
                     || entry.all_programs
                     || !entry.remote_ips.is_empty()
+                    || !entry.exclude_ips.is_empty()
                     || !entry.scopes.is_empty()
                     || !entry.direction.trim().is_empty()
                 {
@@ -265,6 +274,11 @@ pub fn parse_export_document(
                 if entry.remote_ip.is_some() {
                     return Err(RuleError::Invalid(format!(
                         "{position}的 IP 规则不支持目标 IP。"
+                    )));
+                }
+                if !entry.exclude_ips.is_empty() {
+                    return Err(RuleError::Invalid(format!(
+                        "{position}的 IP 规则不支持排除 IP。"
                     )));
                 }
                 if value.parse::<IpAddr>().is_err() {
@@ -620,11 +634,12 @@ mod tests {
     fn export_roundtrips_policy_rules_with_new_fields() {
         let (dir, path) = temp_exe("policy-export", "App.exe");
         let mut book = RuleBook::new();
-        let rule = Rule::new_policy(
+        let rule = Rule::new_policy_with_excludes(
             RuleAction::Allow,
             RuleDirection::Inbound,
             false,
             std::slice::from_ref(&path),
+            &["203.0.113.0/24".to_string()],
             &["203.0.113.9".to_string()],
             &[RuleScope::new(crate::scope::RuleProtocol::Tcp, 443, 443)],
             RuleExpiry::Never,
@@ -638,6 +653,7 @@ mod tests {
         assert!(json.contains("\"Kind\": \"policy\""));
         assert!(json.contains("\"Programs\""));
         assert!(json.contains("\"RemoteIps\""));
+        assert!(json.contains("\"ExcludeIps\""));
         assert!(json.contains("\"Scopes\""));
         assert!(json.contains("\"Direction\": \"inbound\""));
         let mut target = RuleBook::new();

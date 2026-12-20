@@ -182,16 +182,33 @@ fn policy_rule_specs(rule: &Rule) -> Result<Vec<FilterSpec>, String> {
     } else {
         rule.programs.iter().map(|path| Some(path.as_str())).collect()
     };
-    let ips: Vec<Option<contracts::IpRangeEntry>> = if rule.remote_ips.is_empty() {
-        vec![None]
-    } else {
-        let mut values = Vec::new();
-        for raw in &rule.remote_ips {
-            let entry = contracts::parse_ip_range_entry(raw)?;
-            values.push(Some(entry));
-        }
-        values
-    };
+    let ips: Vec<Option<contracts::IpRangeEntry>> =
+        if rule.remote_ips.is_empty() && rule.exclude_ips.is_empty() {
+            vec![None]
+        } else {
+            let include: Vec<(IpAddr, IpAddr)> = if rule.remote_ips.is_empty() {
+                contracts::full_ip_ranges().to_vec()
+            } else {
+                let mut values = Vec::new();
+                for raw in &rule.remote_ips {
+                    let entry = contracts::parse_ip_range_entry(raw)?;
+                    values.push((entry.low, entry.high));
+                }
+                values
+            };
+            let excludes: Vec<(IpAddr, IpAddr)> = {
+                let mut values = Vec::new();
+                for raw in &rule.exclude_ips {
+                    let entry = contracts::parse_ip_range_entry(raw)?;
+                    values.push((entry.low, entry.high));
+                }
+                values
+            };
+            contracts::subtract_ip_ranges(&include, &excludes)
+                .into_iter()
+                .map(|(low, high)| Some(contracts::ip_range_entry_from_bounds(low, high)))
+                .collect()
+        };
     let scopes = rule.effective_scopes();
     let allow = rule.action == RuleAction::Allow;
     let action = if allow {

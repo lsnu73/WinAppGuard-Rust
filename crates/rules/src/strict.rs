@@ -79,6 +79,7 @@ pub fn plan_strict_entries(allow_rules: &[Rule], extras: &[String]) -> Vec<Stric
                 if rule.all_programs
                     || !rule.direction.includes_outbound()
                     || !rule.remote_ips.is_empty()
+                    || !rule.exclude_ips.is_empty()
                 {
                     continue;
                 }

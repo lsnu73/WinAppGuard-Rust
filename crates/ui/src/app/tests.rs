@@ -1246,13 +1246,16 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
             to: "443".to_string(),
         }));
         assert_eq!(
-            collect_rule_ips(&[
-                "203.0.113.9".to_string(),
-                "2001:db8::1".to_string(),
-                "192.168.1.1/24".to_string(),
-                "203.0.113.9".to_string(),
-                String::new(),
-            ])
+            collect_rule_ips_named(
+                &[
+                    "203.0.113.9".to_string(),
+                    "2001:db8::1".to_string(),
+                    "192.168.1.1/24".to_string(),
+                    "203.0.113.9".to_string(),
+                    String::new(),
+                ],
+                "目标 IP",
+            )
             .unwrap(),
             vec![
                 "203.0.113.9".to_string(),
@@ -1260,9 +1263,9 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
                 "192.168.1.0/24".to_string()
             ]
         );
-        assert!(collect_rule_ips(&["not-an-ip".to_string()]).is_err());
-        assert!(collect_rule_ips(&["127.0.0.1".to_string()]).is_err());
-        assert!(collect_rule_ips(&["192.168.1.0/33".to_string()]).is_err());
+        assert!(collect_rule_ips_named(&["not-an-ip".to_string()], "目标 IP").is_err());
+        assert!(collect_rule_ips_named(&["127.0.0.1".to_string()], "目标 IP").is_err());
+        assert!(collect_rule_ips_named(&["192.168.1.0/33".to_string()], "目标 IP").is_err());
         assert!(rule_ip_row_valid("203.0.113.9"));
         assert!(rule_ip_row_valid("192.168.1.1/24"));
         assert!(rule_ip_row_valid("192.168.1.10-192.168.1.20"));
@@ -1317,6 +1320,156 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
                 to: String::new(),
             }]
         );
+    }
+
+    #[test]
+    fn auto_groups_are_derived_from_program_names_and_collected() {
+        assert_eq!(auto_rule_group(r"C:\Apps\Demo.exe"), "Demo.exe");
+        assert_eq!(auto_rule_group(r"C:\Apps\Demo.exe"), "Demo.exe");
+        assert_eq!(auto_rule_group("  "), "");
+        let long = format!(r"C:\Apps\{}.exe", "a".repeat(60));
+        assert_eq!(auto_rule_group(&long).chars().count(), 40);
+
+        let rules = vec![
+            RuleDto {
+                group: "Web".to_string(),
+                ..Default::default()
+            },
+            RuleDto {
+                group: String::new(),
+                ..Default::default()
+            },
+            RuleDto {
+                group: "web".to_string(),
+                ..Default::default()
+            },
+            RuleDto {
+                group: "Apps".to_string(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(collect_rule_groups(&rules), vec!["Apps", "Web"]);
+    }
+
+    #[test]
+    fn rule_filters_cover_action_direction_group_status_and_search() {
+        let policy = RuleDto {
+            name: "browser-https".to_string(),
+            kind: "policy".to_string(),
+            action: "allow".to_string(),
+            direction: "outbound".to_string(),
+            group: "Web".to_string(),
+            enabled: true,
+            programs: vec![r"C:\Apps\Browser.exe".to_string()],
+            ..Default::default()
+        };
+        let disabled_block = RuleDto {
+            name: "old-block".to_string(),
+            kind: "program".to_string(),
+            action: "block".to_string(),
+            group: String::new(),
+            enabled: false,
+            value: r"C:\Apps\Old.exe".to_string(),
+            ..Default::default()
+        };
+
+        assert!(rule_matches_filters(&policy, "", "", "", "", ""));
+        assert!(rule_matches_filters(&policy, "browser", "allow", "outbound", "web", "enabled"));
+        assert!(!rule_matches_filters(&policy, "browser", "block", "", "", ""));
+        assert!(!rule_matches_filters(&policy, "", "", "inbound", "", ""));
+        assert!(!rule_matches_filters(&policy, "", "", "", RULE_GROUP_UNGROUPED, ""));
+        assert!(!rule_matches_filters(&policy, "", "", "", "", "disabled"));
+        assert!(rule_matches_filters(&disabled_block, "old", "block", "outbound", RULE_GROUP_UNGROUPED, "disabled"));
+        assert!(!rule_matches_filters(&disabled_block, "", "block", "inbound", "", ""));
+    }
+
+    #[test]
+    fn rule_editor_prefill_and_exclude_ips_are_collected() {
+        let editor = rule_editor_prefill(
+            Some(r"C:\Apps\Demo.exe"),
+            Some("203.0.113.9"),
+            Some(443),
+        );
+        assert_eq!(editor.programs, vec![r"C:\Apps\Demo.exe".to_string()]);
+        assert_eq!(editor.remote_ips, vec!["203.0.113.9".to_string()]);
+        assert_eq!(
+            editor.port_rows,
+            vec![RulePortRow {
+                protocol: "tcp".to_string(),
+                from: "443".to_string(),
+                to: String::new(),
+            }]
+        );
+        let skipped = rule_editor_prefill(None, Some("127.0.0.1"), Some(80));
+        assert!(skipped.remote_ips.is_empty());
+        assert!(skipped.port_rows.is_empty());
+
+        let mut editor = RuleEditorState::default();
+        editor.programs = vec![r"C:\Apps\Demo.exe".to_string()];
+        editor.remote_ips = vec!["203.0.113.0/24".to_string()];
+        editor.exclude_ips = vec!["203.0.113.9".to_string(), "203.0.113.9".to_string()];
+        let request = rule_policy_request_from_editor(&editor).unwrap();
+        assert_eq!(request.exclude_ips, vec!["203.0.113.9".to_string()]);
+        assert_eq!(request.remote_ips, vec!["203.0.113.0/24".to_string()]);
+
+        editor.exclude_ips = vec!["127.0.0.1".to_string()];
+        assert!(rule_policy_request_from_editor(&editor).is_err());
+
+        let mut rule = RuleDto {
+            kind: "policy".to_string(),
+            remote_ips: vec!["203.0.113.0/24".to_string()],
+            exclude_ips: vec!["203.0.113.9".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(
+            rule_ips_display(&rule, Lang::Zh),
+            "203.0.113.0/24；排除：203.0.113.9"
+        );
+        rule.remote_ips.clear();
+        assert_eq!(rule_ips_display(&rule, Lang::En), "Any IP; excluding: 203.0.113.9");
+    }
+
+    #[test]
+    fn conflict_helpers_find_related_rules_and_detail_rows() {
+        let conflicts = vec![
+            RuleConflictDto {
+                allow_rule: "allow-1".to_string(),
+                block_rule: "block-1".to_string(),
+                direction: "outbound".to_string(),
+            },
+            RuleConflictDto {
+                allow_rule: "allow-2".to_string(),
+                block_rule: "block-2".to_string(),
+                direction: "inbound".to_string(),
+            },
+        ];
+        assert_eq!(conflicts_for_rule("allow-1", &conflicts).len(), 1);
+        assert_eq!(conflicts_for_rule("block-2", &conflicts).len(), 1);
+        assert!(conflicts_for_rule("other", &conflicts).is_empty());
+
+        let rule = RuleDto {
+            name: "allow-1".to_string(),
+            kind: "policy".to_string(),
+            action: "allow".to_string(),
+            direction: "outbound".to_string(),
+            group: "Web".to_string(),
+            enabled: true,
+            programs: vec![r"C:\Apps\Browser.exe".to_string()],
+            remote_ips: vec!["203.0.113.0/24".to_string()],
+            exclude_ips: vec!["203.0.113.9".to_string()],
+            scopes: vec!["tcp-443-443".to_string()],
+            ..Default::default()
+        };
+        let rows = conflict_rule_detail_rows(&rule, Lang::Zh);
+        let find = |label: &str| rows.iter().find(|(key, _)| *key == label).unwrap().1.clone();
+        assert_eq!(find("规则名称"), "allow-1");
+        assert_eq!(find("动作"), "允许");
+        assert_eq!(find("方向"), "仅出站");
+        assert_eq!(find("生效软件"), "Browser.exe");
+        assert_eq!(find("目标 IP"), "203.0.113.0/24；排除：203.0.113.9");
+        assert_eq!(find("协议 / 端口"), "TCP 443");
+        assert_eq!(find("分组"), "Web");
+        assert_eq!(find("状态"), "启用");
     }
 
     fn sample_network_alert(id: &str, confidence: i32, category: &str) -> NetworkAlertDto {

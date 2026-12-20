@@ -162,6 +162,8 @@ pub struct Rule {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_ips: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_ips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<RuleScope>,
     #[serde(default, skip_serializing_if = "is_outbound_direction")]
     pub direction: RuleDirection,
@@ -211,6 +213,7 @@ impl Rule {
             programs: Vec::new(),
             all_programs: false,
             remote_ips: Vec::new(),
+            exclude_ips: Vec::new(),
             scopes: Vec::new(),
             direction: RuleDirection::Outbound,
             comment: String::new(),
@@ -247,6 +250,7 @@ impl Rule {
             programs: Vec::new(),
             all_programs: false,
             remote_ips: Vec::new(),
+            exclude_ips: Vec::new(),
             scopes: Vec::new(),
             direction: RuleDirection::Outbound,
             comment: String::new(),
@@ -272,6 +276,7 @@ impl Rule {
             programs: Vec::new(),
             all_programs: false,
             remote_ips: Vec::new(),
+            exclude_ips: Vec::new(),
             scopes: Vec::new(),
             direction: RuleDirection::Outbound,
             comment: String::new(),
@@ -285,6 +290,31 @@ impl Rule {
         all_programs: bool,
         programs: &[String],
         remote_ips: &[String],
+        scopes: &[RuleScope],
+        expiry: RuleExpiry,
+        group: &str,
+    ) -> Result<Self, RuleError> {
+        Self::new_policy_with_excludes(
+            action,
+            direction,
+            all_programs,
+            programs,
+            remote_ips,
+            &[],
+            scopes,
+            expiry,
+            group,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_policy_with_excludes(
+        action: RuleAction,
+        direction: RuleDirection,
+        all_programs: bool,
+        programs: &[String],
+        remote_ips: &[String],
+        exclude_ips: &[String],
         scopes: &[RuleScope],
         expiry: RuleExpiry,
         group: &str,
@@ -339,6 +369,56 @@ impl Rule {
             )));
         }
 
+        let mut normalized_excludes = Vec::new();
+        let mut seen_excludes = std::collections::HashSet::new();
+        for raw in exclude_ips {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parsed = contracts::parse_ip_range_entry(trimmed).map_err(RuleError::Invalid)?;
+            if seen_excludes.insert(parsed.normalized.clone()) {
+                normalized_excludes.push(parsed.normalized);
+            }
+        }
+        if normalized_excludes.len() > MAX_POLICY_IPS {
+            return Err(RuleError::Invalid(format!(
+                "一条策略规则最多排除 {MAX_POLICY_IPS} 个 IP。"
+            )));
+        }
+        if !normalized_excludes.is_empty() {
+            let include_entries: Vec<contracts::IpRangeEntry> = if normalized_ips.is_empty() {
+                contracts::full_ip_ranges()
+                    .into_iter()
+                    .map(|(low, high)| contracts::ip_range_entry_from_bounds(low, high))
+                    .collect()
+            } else {
+                normalized_ips
+                    .iter()
+                    .map(|raw| contracts::parse_ip_range_entry(raw))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(RuleError::Invalid)?
+            };
+            let exclude_entries: Vec<contracts::IpRangeEntry> = normalized_excludes
+                .iter()
+                .map(|raw| contracts::parse_ip_range_entry(raw))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(RuleError::Invalid)?;
+            let include_pairs: Vec<(IpAddr, IpAddr)> = include_entries
+                .iter()
+                .map(|entry| (entry.low, entry.high))
+                .collect();
+            let exclude_pairs: Vec<(IpAddr, IpAddr)> = exclude_entries
+                .iter()
+                .map(|entry| (entry.low, entry.high))
+                .collect();
+            if contracts::subtract_ip_ranges(&include_pairs, &exclude_pairs).is_empty() {
+                return Err(RuleError::Invalid(
+                    "排除 IP 后规则不再匹配任何远端地址。".to_string(),
+                ));
+            }
+        }
+
         let mut normalized_scopes = Vec::new();
         let mut seen_scopes = std::collections::HashSet::new();
         for scope in scopes {
@@ -364,7 +444,27 @@ impl Rule {
         } else {
             normalized_programs.len().max(1)
         };
-        let ip_count = normalized_ips.len().max(1);
+        let ip_count = if normalized_excludes.is_empty() {
+            normalized_ips.len().max(1)
+        } else {
+            let include_pairs: Vec<(IpAddr, IpAddr)> = if normalized_ips.is_empty() {
+                contracts::full_ip_ranges().to_vec()
+            } else {
+                normalized_ips
+                    .iter()
+                    .filter_map(|raw| contracts::parse_ip_range_entry(raw).ok())
+                    .map(|entry| (entry.low, entry.high))
+                    .collect()
+            };
+            let exclude_pairs: Vec<(IpAddr, IpAddr)> = normalized_excludes
+                .iter()
+                .filter_map(|raw| contracts::parse_ip_range_entry(raw).ok())
+                .map(|entry| (entry.low, entry.high))
+                .collect();
+            contracts::subtract_ip_ranges(&include_pairs, &exclude_pairs)
+                .len()
+                .max(1)
+        };
         let scope_count = normalized_scopes.len().max(1);
         let direction_count = if direction == RuleDirection::Both { 2 } else { 1 };
         let implicit_block = if action == RuleAction::Allow && direction != RuleDirection::Both {
@@ -385,6 +485,7 @@ impl Rule {
             all_programs,
             &normalized_programs,
             &normalized_ips,
+            &normalized_excludes,
             &normalized_scopes,
             direction,
         );
@@ -401,6 +502,7 @@ impl Rule {
             programs: normalized_programs,
             all_programs,
             remote_ips: normalized_ips,
+            exclude_ips: normalized_excludes,
             scopes: normalized_scopes,
             direction,
             comment: String::new(),
@@ -453,6 +555,11 @@ impl Rule {
             } else {
                 Vec::new()
             },
+            exclude_ips: if policy {
+                self.exclude_ips.clone()
+            } else {
+                Vec::new()
+            },
             scopes: if policy {
                 self.scopes.iter().map(|scope| scope.encode()).collect()
             } else {
@@ -475,6 +582,11 @@ impl Rule {
         let scope = RuleScope::parse(&dto.scope).map_err(RuleError::Invalid)?;
         match kind {
             RuleKind::Program => {
+                if !dto.exclude_ips.is_empty() {
+                    return Err(RuleError::Invalid(
+                        "程序规则不支持排除 IP。".to_string(),
+                    ));
+                }
                 let mut rule = match dto.remote_ip.as_deref() {
                     Some(remote_ip) => Self::new_program_target(
                         &dto.value, action, remote_ip, expiry, scope, &group,
@@ -494,6 +606,9 @@ impl Rule {
                         "IP 规则不支持目标 IP 条件。".to_string(),
                     ));
                 }
+                if !dto.exclude_ips.is_empty() {
+                    return Err(RuleError::Invalid("IP 规则不支持排除 IP。".to_string()));
+                }
                 let mut rule = Self::new_ip(&dto.value, expiry, &group)?;
                 rule.enabled = dto.enabled;
                 rule.comment = normalize_rule_comment(&dto.comment)?;
@@ -505,12 +620,13 @@ impl Rule {
                 for token in &dto.scopes {
                     scopes.push(RuleScope::parse(token).map_err(RuleError::Invalid)?);
                 }
-                let mut rule = Self::new_policy(
+                let mut rule = Self::new_policy_with_excludes(
                     action,
                     direction,
                     dto.all_programs,
                     &dto.programs,
                     &dto.remote_ips,
+                    &dto.exclude_ips,
                     &scopes,
                     expiry,
                     &group,
@@ -1309,6 +1425,50 @@ mod tests {
         let dto = rule.to_dto();
         let back = Rule::from_dto(&dto).unwrap();
         assert_eq!(back, rule);
+
+        let scoped = Rule::new_policy_with_excludes(
+            RuleAction::Allow,
+            RuleDirection::Outbound,
+            false,
+            &[a.clone()],
+            &["203.0.113.0/24".to_string()],
+            &["203.0.113.9".to_string()],
+            &scopes,
+            RuleExpiry::Never,
+            "web",
+        )
+        .unwrap();
+        assert_eq!(scoped.exclude_ips, vec!["203.0.113.9".to_string()]);
+        let scoped_dto = scoped.to_dto();
+        assert_eq!(scoped_dto.exclude_ips, scoped.exclude_ips);
+        let json = serde_json::to_string(&scoped_dto).unwrap();
+        assert!(json.contains("\"excludeIps\""));
+        assert_eq!(Rule::from_dto(&scoped_dto).unwrap(), scoped);
+        let unique_name = Rule::new_policy_with_excludes(
+            RuleAction::Allow,
+            RuleDirection::Outbound,
+            false,
+            &[a.clone()],
+            &["203.0.113.0/24".to_string()],
+            &["203.0.113.10".to_string()],
+            &scopes,
+            RuleExpiry::Never,
+            "web",
+        )
+        .unwrap();
+        assert_ne!(scoped.name, unique_name.name);
+        assert!(Rule::new_policy_with_excludes(
+            RuleAction::Allow,
+            RuleDirection::Outbound,
+            false,
+            &[a.clone()],
+            &["203.0.113.9".to_string()],
+            &["203.0.113.9".to_string()],
+            &scopes,
+            RuleExpiry::Never,
+            "",
+        )
+        .is_err());
 
         let global = Rule::new_policy(
             RuleAction::Block,

@@ -83,6 +83,7 @@ pub fn build_policy_rule_name(
     all_programs: bool,
     programs: &[String],
     remote_ips: &[String],
+    exclude_ips: &[String],
     scopes: &[RuleScope],
     direction: RuleDirection,
 ) -> String {
@@ -129,16 +130,22 @@ pub fn build_policy_rule_name(
     ip_keys.sort();
     let mut scope_keys: Vec<String> = scopes.iter().map(|scope| scope.encode()).collect();
     scope_keys.sort();
+    let mut exclude_keys: Vec<String> = exclude_ips
+        .iter()
+        .map(|ip| ip.trim().to_lowercase())
+        .collect();
+    exclude_keys.sort();
     let program_seed = if all_programs {
         "all".to_string()
     } else {
         program_keys.join(",")
     };
     let seed = format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}",
         action.as_str(),
         program_seed,
         ip_keys.join(","),
+        exclude_keys.join(","),
         scope_keys.join(","),
         direction.as_str(),
         if all_programs { "all" } else { "programs" }

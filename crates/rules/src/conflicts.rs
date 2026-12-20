@@ -1,6 +1,8 @@
 use crate::model::{paths_equal, Rule, RuleAction, RuleDirection, RuleKind};
 use crate::scope::{RuleProtocol, RuleScope};
-use contracts::{ip_ranges_overlap, parse_ip_range_entry, RuleConflictDto};
+use contracts::{
+    full_ip_ranges, ip_ranges_overlap, parse_ip_range_entry, subtract_ip_ranges, RuleConflictDto,
+};
 use std::collections::HashSet;
 use std::net::IpAddr;
 
@@ -63,13 +65,27 @@ fn legacy_ip_clause(rule: &Rule) -> Clause {
 fn policy_clauses(rule: &Rule) -> Vec<Clause> {
     let allow = rule.action == RuleAction::Allow;
     let mut clauses = Vec::new();
-    let all_ips = rule.remote_ips.is_empty();
-    let ip_ranges: Vec<(IpAddr, IpAddr)> = rule
-        .remote_ips
-        .iter()
-        .filter_map(|raw| parse_ip_range_entry(raw).ok())
-        .map(|entry| (entry.low, entry.high))
-        .collect();
+    let all_ips = rule.remote_ips.is_empty() && rule.exclude_ips.is_empty();
+    let ip_ranges: Vec<(IpAddr, IpAddr)> = if all_ips {
+        Vec::new()
+    } else {
+        let include: Vec<(IpAddr, IpAddr)> = if rule.remote_ips.is_empty() {
+            full_ip_ranges().to_vec()
+        } else {
+            rule.remote_ips
+                .iter()
+                .filter_map(|raw| parse_ip_range_entry(raw).ok())
+                .map(|entry| (entry.low, entry.high))
+                .collect()
+        };
+        let excludes: Vec<(IpAddr, IpAddr)> = rule
+            .exclude_ips
+            .iter()
+            .filter_map(|raw| parse_ip_range_entry(raw).ok())
+            .map(|entry| (entry.low, entry.high))
+            .collect();
+        subtract_ip_ranges(&include, &excludes)
+    };
     let scopes = rule.effective_scopes();
     clauses.push(Clause {
         rule_name: rule.name.clone(),
@@ -272,6 +288,82 @@ mod tests {
         assert_eq!(conflicts[0].allow_rule, "allow-1");
         assert_eq!(conflicts[0].block_rule, "block-1");
         assert_eq!(conflicts[0].direction, "outbound");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn excluded_ips_do_not_contribute_to_conflicts() {
+        let dir = std::env::temp_dir().join(format!(
+            "wag-conflict-exclude-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("App.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let path = exe.to_string_lossy().into_owned();
+        let allow = Rule::new_policy_with_excludes(
+            RuleAction::Allow,
+            RuleDirection::Outbound,
+            false,
+            std::slice::from_ref(&path),
+            &["203.0.113.9".to_string()],
+            &["203.0.113.9".to_string()],
+            &[],
+            RuleExpiry::Never,
+            "",
+        );
+        assert!(allow.is_err(), "排除后无剩余目标应被拒绝");
+        let mut allow = Rule::new_policy_with_excludes(
+            RuleAction::Allow,
+            RuleDirection::Outbound,
+            false,
+            std::slice::from_ref(&path),
+            &["203.0.113.0/24".to_string()],
+            &["203.0.113.9".to_string()],
+            &[],
+            RuleExpiry::Never,
+            "",
+        )
+        .unwrap();
+        allow.name = "allow-1".to_string();
+        let block = policy(
+            "block-1",
+            RuleAction::Block,
+            RuleDirection::Outbound,
+            false,
+            vec![path.clone()],
+            vec!["203.0.113.9".to_string()],
+            vec![],
+        );
+        assert!(detect_conflicts(&[allow, block]).is_empty());
+
+        let mut allow = Rule::new_policy_with_excludes(
+            RuleAction::Allow,
+            RuleDirection::Outbound,
+            false,
+            std::slice::from_ref(&path),
+            &["203.0.113.0/24".to_string()],
+            &["203.0.113.9".to_string()],
+            &[],
+            RuleExpiry::Never,
+            "",
+        )
+        .unwrap();
+        allow.name = "allow-1".to_string();
+        let block_included = policy(
+            "block-2",
+            RuleAction::Block,
+            RuleDirection::Outbound,
+            false,
+            vec![path],
+            vec!["203.0.113.10".to_string()],
+            vec![],
+        );
+        assert_eq!(
+            detect_conflicts(&[allow, block_included]).len(),
+            1,
+            "未排除的 IP 重叠仍应识别冲突"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

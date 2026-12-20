@@ -87,6 +87,7 @@ const EXPIRY_VALUES: [&str; 4] = ["permanent", "30m", "2h", "next-boot"];
 const GROUP_ALL: &str = "";
 #[cfg(test)]
 const GROUP_UNGROUPED: &str = "__ungrouped__";
+const RULE_GROUP_UNGROUPED: &str = "__ungrouped__";
 const AUDIT_PAGE_SIZE: u32 = 100;
 const DNS_PAGE_SIZE: u32 = 500;
 const RETENTION_VALUES: [i64; 5] = [0, 1, 3, 7, 30];
@@ -552,8 +553,10 @@ pub(crate) struct RuleEditorState {
     pub all_programs: bool,
     pub programs: Vec<String>,
     pub remote_ips: Vec<String>,
+    pub exclude_ips: Vec<String>,
     pub port_rows: Vec<RulePortRow>,
     pub group: String,
+    pub custom_group: bool,
 }
 
 impl Default for RuleEditorState {
@@ -568,8 +571,10 @@ impl Default for RuleEditorState {
             all_programs: false,
             programs: Vec::new(),
             remote_ips: Vec::new(),
+            exclude_ips: Vec::new(),
             port_rows: Vec::new(),
             group: String::new(),
+            custom_group: false,
         }
     }
 }
@@ -617,6 +622,11 @@ pub struct WagApp {
     rules: Vec<RuleDto>,
     rules_conflicts: Vec<RuleConflictDto>,
     rule_search: String,
+    rule_action_filter: String,
+    rule_direction_filter: String,
+    rule_group_filter: String,
+    rule_status_filter: String,
+    rule_conflict_modal: Option<String>,
     rule_editor: RuleEditorState,
     rule_editor_open: bool,
     rule_editor_error: Option<String>,
@@ -893,6 +903,11 @@ impl WagApp {
             rules: Vec::new(),
             rules_conflicts: Vec::new(),
             rule_search: String::new(),
+            rule_action_filter: String::new(),
+            rule_direction_filter: String::new(),
+            rule_group_filter: String::new(),
+            rule_status_filter: String::new(),
+            rule_conflict_modal: None,
             rule_editor: RuleEditorState::default(),
             rule_editor_open: false,
             rule_editor_error: None,
