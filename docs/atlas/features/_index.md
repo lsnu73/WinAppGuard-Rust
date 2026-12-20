@@ -22,7 +22,7 @@
 | [局域网安全](局域网安全/局域网安全.md) | ✅ | ARP/DHCP、IPv6 邻接/DHCPv6、DNS 安全、名称解析、网关/DHCP 快照、虚拟网卡过滤与后台主动扫描 |
 | [IDS](IDS检测/IDS检测.md) | ✅ | 流/DNS 规则引擎、ThreatFox IOC、告警确认/抑制/清空与临时封禁 |
 | [网络检测](网络检测/网络检测.md) | ✅ | eve.json 解析、规则分类/拼接、可选 Suricata 子进程、告警与动态封禁 |
-| [事件链](事件链/事件链.md) | ✅ | TelemetryBus、三条 Story、SQLite v2、裁决与 JSON/Markdown 导出 |
+| [事件链](事件链/事件链.md) | ✅ | TelemetryBus、三条 Story、功能启用开关、SQLite v2、裁决与 JSON/Markdown 导出 |
 | [受保护模式与交付](受保护模式与交付/受保护模式与交付.md) | ✅ | ECDSA+DPAPI+nonce 签名、所有者管道、安装/卸载/迁移、CLI/doctor/诊断包 |
 | [首次联网拦截询问](首次联网拦截询问/首次联网拦截询问.md) | ✅ | 动态首次请求守卫、四选一弹窗决策与目标 IP 规则 |
 | [独立DNS监控](独立DNS监控/独立DNS监控.md) | ✅ | 独立可选 Npcap 会话（默认关闭）：DNS 绕过计数与 UDP/53 DNS TTL 追踪，不保存原始报文 |

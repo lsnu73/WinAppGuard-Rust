@@ -72,7 +72,7 @@
 | 改健康度页、模块状态、模块中文名或进程健康统计 | [features/健康度与程序画像/健康度与程序画像.md](features/健康度与程序画像/健康度与程序画像.md) |
 | 改 IDS 规则、IOC、告警处置或封禁 | [features/IDS检测/IDS检测.md](features/IDS检测/IDS检测.md) |
 | 改 Suricata 网络检测、eve.json、规则分类或手动封禁 | [features/网络检测/网络检测.md](features/网络检测/网络检测.md) |
-| 改事件链 Story、TelemetryBus、裁决、导出或 SQLite v2 | [features/事件链/事件链.md](features/事件链/事件链.md) |
+| 改事件链 Story、启用开关、TelemetryBus、裁决、导出或 SQLite v2 | [features/事件链/事件链.md](features/事件链/事件链.md) |
 | 改受保护模式、签名握手、安装卸载、迁移或 CLI | [features/受保护模式与交付/受保护模式与交付.md](features/受保护模式与交付/受保护模式与交付.md) |
 | 改首次联网拦截弹窗、目标 IP 规则或基线 | [features/首次联网拦截询问/首次联网拦截询问.md](features/首次联网拦截询问/首次联网拦截询问.md) |
 | 查系统资源占用与卸载残留 | [system-resources.md](system-resources.md) |

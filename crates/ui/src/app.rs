@@ -61,6 +61,7 @@ mod pages;
 mod queries;
 mod shell;
 mod table;
+mod tooltips;
 #[cfg(test)]
 mod tests;
 #[allow(unused_imports)]
@@ -70,11 +71,13 @@ pub(crate) use self::labels::*;
 pub(crate) use self::lan_tables::*;
 pub(crate) use self::menus::*;
 pub(crate) use self::pages::first_request::*;
+pub(crate) use self::pages::{list_height, tab_switch};
 #[allow(unused_imports)]
 pub(crate) use self::queries::*;
 #[allow(unused_imports)]
 pub(crate) use self::shell::*;
 pub(crate) use self::table::*;
+pub(crate) use self::tooltips::*;
 
 const SETTINGS_SCHEMA: u32 = 1;
 #[cfg(test)]
@@ -218,6 +221,106 @@ impl LanSubTab {
             LanSubTab::Ipv6 => lang.pick("IPv6 安全", "IPv6 security"),
             LanSubTab::DnsSecurity => lang.pick("DNS 安全", "DNS security"),
             LanSubTab::NameResolution => lang.pick("名称解析", "Name resolution"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum ConfigListTab {
+    #[default]
+    Items,
+    Events,
+}
+
+impl ConfigListTab {
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            ConfigListTab::Items => lang.pick("配置项", "Config items"),
+            ConfigListTab::Events => lang.pick("变更事件", "Change events"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum AntiScanListTab {
+    #[default]
+    Events,
+    Blocks,
+}
+
+impl AntiScanListTab {
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            AntiScanListTab::Events => lang.pick("扫描事件", "Scan events"),
+            AntiScanListTab::Blocks => lang.pick("当前封禁", "Active blocks"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum LanDevicesListTab {
+    #[default]
+    Devices,
+    Gateways,
+    Dhcp,
+    Events,
+}
+
+impl LanDevicesListTab {
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            LanDevicesListTab::Devices => lang.pick("设备列表", "Devices"),
+            LanDevicesListTab::Gateways => lang.pick("网关", "Gateways"),
+            LanDevicesListTab::Dhcp => lang.pick("DHCP 服务器", "DHCP servers"),
+            LanDevicesListTab::Events => lang.pick("事件", "Events"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum LanSecurityListTab {
+    #[default]
+    Events,
+    Blocks,
+}
+
+impl LanSecurityListTab {
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            LanSecurityListTab::Events => lang.pick("事件", "Events"),
+            LanSecurityListTab::Blocks => lang.pick("封禁", "Blocks"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum IdsListTab {
+    #[default]
+    Alerts,
+    Suppressions,
+}
+
+impl IdsListTab {
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            IdsListTab::Alerts => lang.pick("IDS 告警", "IDS alerts"),
+            IdsListTab::Suppressions => lang.pick("抑制规则", "Suppressions"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum NetworkListTab {
+    #[default]
+    Alerts,
+    Blocks,
+}
+
+impl NetworkListTab {
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            NetworkListTab::Alerts => lang.pick("网络检测告警", "Alerts"),
+            NetworkListTab::Blocks => lang.pick("封禁列表", "Blocks"),
         }
     }
 }
@@ -485,7 +588,13 @@ pub struct WagApp {
     traffic_error: Option<String>,
     traffic_search: String,
     protection_tab: ProtectionTab,
+    config_list_tab: ConfigListTab,
+    antiscan_list_tab: AntiScanListTab,
     lan_sub_tab: LanSubTab,
+    lan_devices_list_tab: LanDevicesListTab,
+    lan_security_list_tab: LanSecurityListTab,
+    ids_list_tab: IdsListTab,
+    network_list_tab: NetworkListTab,
     antiscan_view: Option<AntiScanView>,
     antiscan_error: Option<String>,
     antiscan_enabled_input: bool,
@@ -542,7 +651,6 @@ pub struct WagApp {
     ids_search: String,
     ids_only_unread: bool,
     ids_block_minutes_input: u32,
-    ids_selected_alert: Option<String>,
     ids_supp_rule_input: String,
     ids_supp_process_input: String,
     ids_supp_target_input: String,
@@ -566,6 +674,7 @@ pub struct WagApp {
     incidents_view: Option<IncidentsView>,
     incidents_error: Option<String>,
     incidents_settings_synced: bool,
+    incidents_enabled_input: bool,
     incidents_script_input: bool,
     incidents_lolbin_input: bool,
     incidents_evasion_input: bool,
@@ -745,7 +854,13 @@ impl WagApp {
             traffic_error: None,
             traffic_search: String::new(),
             protection_tab: ProtectionTab::ConfigIntegrity,
+            config_list_tab: ConfigListTab::Items,
+            antiscan_list_tab: AntiScanListTab::Events,
             lan_sub_tab: LanSubTab::Devices,
+            lan_devices_list_tab: LanDevicesListTab::Devices,
+            lan_security_list_tab: LanSecurityListTab::Events,
+            ids_list_tab: IdsListTab::Alerts,
+            network_list_tab: NetworkListTab::Alerts,
             antiscan_view: None,
             antiscan_error: None,
             antiscan_enabled_input: false,
@@ -802,7 +917,6 @@ impl WagApp {
             ids_search: String::new(),
             ids_only_unread: false,
             ids_block_minutes_input: 10,
-            ids_selected_alert: None,
             ids_supp_rule_input: "*".to_string(),
             ids_supp_process_input: String::new(),
             ids_supp_target_input: String::new(),
@@ -826,6 +940,7 @@ impl WagApp {
             incidents_view: None,
             incidents_error: None,
             incidents_settings_synced: false,
+            incidents_enabled_input: true,
             incidents_script_input: true,
             incidents_lolbin_input: true,
             incidents_evasion_input: true,
@@ -903,22 +1018,34 @@ impl WagApp {
     }
 
     pub(crate) fn central_panel(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .id_salt(("wag_page_scroll", self.page))
-            .auto_shrink([false, false])
-            .show(ui, |ui| match self.page {
-                UiPage::Connections => self.connections_page(ui),
-                UiPage::Logs => self.logs_page(ui),
-                UiPage::Dns => self.dns_page(ui),
-                UiPage::Traffic => self.traffic_page(ui),
-                UiPage::Health => self.health_page(ui),
-                UiPage::Profiles => self.profiles_page(ui),
-                UiPage::Protection => self.protection_page(ui),
-                UiPage::Settings => self.settings_page(ui),
-                UiPage::Ids => self.ids_page(ui),
-                UiPage::NetworkDetection => self.network_detection_page(ui),
-                UiPage::Incidents => self.incidents_page(ui),
-            });
+        let scroll = !matches!(
+            self.page,
+            UiPage::Protection | UiPage::Ids | UiPage::NetworkDetection
+        );
+        if scroll {
+            egui::ScrollArea::vertical()
+                .id_salt(("wag_page_scroll", self.page))
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.render_page(ui));
+        } else {
+            self.render_page(ui);
+        }
+    }
+
+    fn render_page(&mut self, ui: &mut egui::Ui) {
+        match self.page {
+            UiPage::Connections => self.connections_page(ui),
+            UiPage::Logs => self.logs_page(ui),
+            UiPage::Dns => self.dns_page(ui),
+            UiPage::Traffic => self.traffic_page(ui),
+            UiPage::Health => self.health_page(ui),
+            UiPage::Profiles => self.profiles_page(ui),
+            UiPage::Protection => self.protection_page(ui),
+            UiPage::Settings => self.settings_page(ui),
+            UiPage::Ids => self.ids_page(ui),
+            UiPage::NetworkDetection => self.network_detection_page(ui),
+            UiPage::Incidents => self.incidents_page(ui),
+        }
     }
 
 }

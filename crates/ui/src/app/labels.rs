@@ -39,6 +39,14 @@ pub(crate) fn module_detail_text(detail: &str) -> String {
     text
 }
 
+pub(crate) fn module_display_name<'a>(name: &'a str, lang: Lang) -> &'a str {
+    if lang == Lang::Zh {
+        module_chinese_name(name)
+    } else {
+        name
+    }
+}
+
 pub(crate) fn module_state_text(state: ModuleState, lang: Lang) -> &'static str {
     match state {
         ModuleState::Running => lang.pick("运行中", "Running"),
@@ -65,6 +73,25 @@ pub(crate) fn ids_sensitivity_label(value: &str, lang: Lang) -> &'static str {
         lang.pick("保守", "Conservative")
     } else {
         lang.pick("标准", "Standard")
+    }
+}
+
+pub(crate) fn antiscan_sensitivity_label(value: &str, lang: Lang) -> &'static str {
+    if value.eq_ignore_ascii_case("conservative") {
+        lang.pick("保守", "Conservative")
+    } else {
+        lang.pick("标准", "Standard")
+    }
+}
+
+/// 反扫描状态条只保留一个状态项：采集中 > 已启用 > 未启用。
+pub(crate) fn antiscan_status_text(enabled: bool, collecting: bool, lang: Lang) -> &'static str {
+    if collecting {
+        lang.pick("采集中", "Collecting")
+    } else if enabled {
+        lang.pick("已启用", "Enabled")
+    } else {
+        lang.pick("未启用", "Disabled")
     }
 }
 
@@ -344,6 +371,16 @@ pub(crate) fn incident_status_label(value: &str, lang: Lang) -> &'static str {
         "dismissed" => lang.pick("已忽略", "Dismissed"),
         "all" | "" => lang.pick("全部", "All"),
         _ => lang.pick("其它", "Other"),
+    }
+}
+
+pub(crate) fn incident_running_text(enabled: bool, started: bool, lang: Lang) -> &'static str {
+    if !enabled {
+        lang.pick("未启用", "Disabled")
+    } else if started {
+        lang.pick("已启用", "Enabled")
+    } else {
+        lang.pick("未启动", "Not started")
     }
 }
 

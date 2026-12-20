@@ -6,6 +6,7 @@ pub struct StatCell {
     pub label: String,
     pub value: String,
     pub tone: Option<Tone>,
+    pub tooltip: Option<String>,
 }
 
 pub fn stat(label: impl Into<String>, value: impl Into<String>) -> StatCell {
@@ -13,6 +14,7 @@ pub fn stat(label: impl Into<String>, value: impl Into<String>) -> StatCell {
         label: label.into(),
         value: value.into(),
         tone: None,
+        tooltip: None,
     }
 }
 
@@ -21,6 +23,14 @@ pub fn stat_tone(label: impl Into<String>, value: impl Into<String>, tone: Tone)
         label: label.into(),
         value: value.into(),
         tone: Some(tone),
+        tooltip: None,
+    }
+}
+
+impl StatCell {
+    pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
     }
 }
 
@@ -126,7 +136,10 @@ pub fn stats_strip(ui: &mut Ui, cells: &[StatCell]) {
             );
             child.set_clip_rect(cell_clip_rect(parent_clip, cell_rect));
             child.spacing_mut().item_spacing.y = 1.0;
-            child.label(hint(cell.label.clone()).color(p.text3));
+            let label_response = child.label(hint(cell.label.clone()).color(p.text3));
+            if let Some(tooltip) = &cell.tooltip {
+                label_response.on_hover_text(tooltip.as_str());
+            }
             let mut rich = value(cell.value.clone());
             if let Some(tone) = cell.tone {
                 rich = rich.color(tone.fg(&p));
@@ -238,6 +251,26 @@ impl FormGrid<'_> {
         hint_text: Option<&str>,
         add_control: impl FnOnce(&mut Ui),
     ) {
+        self.item_full_row_inner(text, hint_text, false, add_control);
+    }
+
+    /// 独占整行且提示以 Tooltip 展示。
+    pub fn item_full_row_tooltip(
+        &mut self,
+        text: &str,
+        hint_text: &str,
+        add_control: impl FnOnce(&mut Ui),
+    ) {
+        self.item_full_row_inner(text, Some(hint_text), true, add_control);
+    }
+
+    fn item_full_row_inner(
+        &mut self,
+        text: &str,
+        hint_text: Option<&str>,
+        hint_as_tooltip: bool,
+        add_control: impl FnOnce(&mut Ui),
+    ) {
         self.flush_row();
         let y = self.row_top;
         let max_rect = Rect::from_min_size(
@@ -256,7 +289,8 @@ impl FormGrid<'_> {
             form_item_label_width(self.width),
             text,
             hint_text,
-            false,
+            hint_as_tooltip,
+            None,
             add_control,
         );
         let height = (child.min_rect().bottom() - y).max(1.0);
@@ -317,6 +351,7 @@ impl FormGrid<'_> {
             text,
             hint_text,
             hint_as_tooltip,
+            None,
             add_control,
         );
         let height = (child.min_rect().bottom() - y).max(1.0);
@@ -411,13 +446,17 @@ fn form_item_content(
     text: &str,
     hint_text: Option<&str>,
     hint_as_tooltip: bool,
+    tooltip: Option<&str>,
     add_control: impl FnOnce(&mut Ui),
 ) -> Response {
     let p = pal(ui);
     let label_width = label_width.min(
         (cell_width - FORM_ITEM_PAD_X * 2.0 - FORM_ITEM_GAP - 48.0).max(24.0),
     );
-    let hover_hint = hint_text.map(str::to_string);
+    let hover_hint = hint_text.filter(|_| !hint_as_tooltip).map(str::to_string);
+    let hover_tooltip = tooltip
+        .map(str::to_string)
+        .or_else(|| hint_text.filter(|_| hint_as_tooltip).map(str::to_string));
     ui.vertical(|ui| {
         ui.set_width(cell_width);
         ui.add_space(FORM_ITEM_CONTROL_PAD_TOP);
@@ -449,24 +488,21 @@ fn form_item_content(
             })
             .inner;
         if let Some(hint_text) = &hover_hint {
-            if hint_as_tooltip {
-                label_response.on_hover_text(hint_text.as_str());
-            } else {
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(FORM_ITEM_PAD_X);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(label_width, 16.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.add(
-                                egui::Label::new(hint(hint_text.as_str()).color(p.text3)).wrap(),
-                            );
-                        },
-                    );
-                });
-            }
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(FORM_ITEM_PAD_X);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(label_width, 16.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.add(egui::Label::new(hint(hint_text.as_str()).color(p.text3)).wrap());
+                    },
+                );
+            });
+        }
+        if let Some(tooltip) = &hover_tooltip {
+            label_response.on_hover_text(tooltip.as_str());
         }
         ui.add_space(FORM_ITEM_CONTROL_PAD_BOTTOM);
     })
@@ -492,6 +528,7 @@ pub fn form_row_width_with_separator(
         text,
         hint_text,
         false,
+        None,
         add_control,
     );
     if show_separator {
@@ -545,6 +582,7 @@ struct FlowItem<'a> {
     text: String,
     hint_text: Option<String>,
     hint_as_tooltip: bool,
+    tooltip: Option<String>,
     add_control: Box<dyn FnOnce(&mut Ui) + 'a>,
 }
 
@@ -567,21 +605,58 @@ impl<'a> FormFlow<'a> {
             text: text.to_string(),
             hint_text: hint_text.map(str::to_string),
             hint_as_tooltip: false,
+            tooltip: None,
             add_control: Box::new(add_control),
         });
     }
 
-    pub fn item_full_row(
+    pub fn item_tooltip(
         &mut self,
+        width: f32,
+        text: &str,
+        tooltip: &str,
+        add_control: impl FnOnce(&mut Ui) + 'a,
+    ) {
+        self.items.push(FlowItem {
+            width: width.max(1.0),
+            text: text.to_string(),
+            hint_text: None,
+            hint_as_tooltip: true,
+            tooltip: Some(tooltip.to_string()),
+            add_control: Box::new(add_control),
+        });
+    }
+
+    pub fn item_with_tooltip(
+        &mut self,
+        width: f32,
         text: &str,
         hint_text: Option<&str>,
+        tooltip: &str,
+        add_control: impl FnOnce(&mut Ui) + 'a,
+    ) {
+        self.items.push(FlowItem {
+            width: width.max(1.0),
+            text: text.to_string(),
+            hint_text: hint_text.map(str::to_string),
+            hint_as_tooltip: false,
+            tooltip: Some(tooltip.to_string()),
+            add_control: Box::new(add_control),
+        });
+    }
+
+    pub fn item_full_row_tooltip(
+        &mut self,
+        text: &str,
+        tooltip: &str,
         add_control: impl FnOnce(&mut Ui) + 'a,
     ) {
         self.items.push(FlowItem {
             width: f32::INFINITY,
             text: text.to_string(),
-            hint_text: hint_text.map(str::to_string),
-            hint_as_tooltip: false,
+            hint_text: None,
+            hint_as_tooltip: true,
+            tooltip: Some(tooltip.to_string()),
             add_control: Box::new(add_control),
         });
     }
@@ -624,6 +699,7 @@ pub fn form_flow<'a>(ui: &mut Ui, add_items: impl FnOnce(&mut FormFlow<'a>)) {
                 &item.text,
                 item.hint_text.as_deref(),
                 item.hint_as_tooltip,
+                item.tooltip.as_deref(),
                 item.add_control,
             );
             let height = (child.min_rect().bottom() - y).max(1.0);
@@ -705,12 +781,29 @@ pub fn split_columns<R>(
 
 /// 键值行：左弱标签、右值（徽标/等宽文本），用于健康度与受保护模式等只读分区。
 pub fn kv_row(ui: &mut Ui, text: &str, add_value: impl FnOnce(&mut Ui)) {
+    kv_row_inner(ui, text, None, add_value);
+}
+
+/// 键值行：标签悬浮显示说明。
+pub fn kv_row_tooltip(ui: &mut Ui, text: &str, tooltip: &str, add_value: impl FnOnce(&mut Ui)) {
+    kv_row_inner(ui, text, Some(tooltip), add_value);
+}
+
+fn kv_row_inner(
+    ui: &mut Ui,
+    text: &str,
+    tooltip: Option<&str>,
+    add_value: impl FnOnce(&mut Ui),
+) {
     let p = pal(ui);
     let sep_x = ui.max_rect().x_range();
     let response = ui.horizontal(|ui| {
         ui.set_min_height(36.0);
         ui.add_space(14.0);
-        ui.label(label(text));
+        let label_response = ui.label(label(text));
+        if let Some(tooltip) = tooltip {
+            label_response.on_hover_text(tooltip);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(14.0);
             add_value(ui);

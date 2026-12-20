@@ -4,6 +4,69 @@ pub(crate) fn toast_expired(created_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(created_ms) >= TOAST_DURATION_MS
 }
 
+pub(crate) fn service_status_tooltip(ui: &mut egui::Ui, payload: &StatusPayload, lang: Lang) {
+    use crate::design;
+    ui.set_max_width(520.0);
+    let total = payload.modules.len();
+    let running = payload
+        .modules
+        .iter()
+        .filter(|m| m.state == ModuleState::Running)
+        .count();
+    let failed = payload
+        .modules
+        .iter()
+        .filter(|m| m.state == ModuleState::Failed)
+        .count();
+    ui.label(design::title(lang.pick("服务在线", "Service online")));
+    ui.label(
+        design::muted(format!(
+            "{} · {} · {}",
+            status_uptime_text(payload.uptime_ms, lang),
+            status_rule_counts_text(payload.allow_rule_count, lang),
+            status_modules_text(running, total, failed, lang)
+        ))
+        .color(design::pal(ui).text3),
+    );
+    ui.add_space(6.0);
+    if payload.modules.is_empty() {
+        ui.label(design::muted(lang.pick(
+            "暂无模块状态。",
+            "No module status yet.",
+        )));
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("wag_status_modules_tooltip_scroll")
+        .max_height(380.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            egui::Grid::new("wag_status_modules_tooltip_grid")
+                .num_columns(3)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    for module in &payload.modules {
+                        ui.label(design::label(module_display_name(&module.name, lang)));
+                        let tone = match module.state {
+                            ModuleState::Running => design::Tone::Ok,
+                            ModuleState::Failed => design::Tone::Bad,
+                            ModuleState::Degraded => design::Tone::Warn,
+                            _ => design::Tone::Mute,
+                        };
+                        design::chip(ui, module_state_text(module.state, lang), tone);
+                        let detail = module_detail_text(&module.detail);
+                        let detail = if detail.trim().is_empty() {
+                            "-"
+                        } else {
+                            detail.as_str()
+                        };
+                        ui.add(egui::Label::new(design::muted(detail)).wrap());
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
 pub(crate) fn toast_card(ui: &mut egui::Ui, toast: &Toast, p: &crate::design::Palette) -> bool {
     let (fill, stroke, fg) = if toast.success {
         (p.ok_bg, p.ok_border, p.ok)
@@ -53,7 +116,14 @@ impl WagApp {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 match &self.service {
                     ServiceState::Online(payload) => {
-                        crate::design::chip(ui, self.t(Text::StatusOnline), crate::design::Tone::Ok);
+                        let online_chip = crate::design::chip(
+                            ui,
+                            self.t(Text::StatusOnline),
+                            crate::design::Tone::Ok,
+                        );
+                        let _ = online_chip.on_hover_ui(|ui| {
+                            service_status_tooltip(ui, payload, lang);
+                        });
                         ui.separator();
                         ui.label(crate::design::muted(status_uptime_text(
                             payload.uptime_ms,
@@ -77,33 +147,6 @@ impl WagApp {
                             };
                             crate::design::chip(ui, &text, crate::design::Tone::Warn);
                         }
-                        let total = payload.modules.len();
-                        let running = payload
-                            .modules
-                            .iter()
-                            .filter(|m| m.state == ModuleState::Running)
-                            .count();
-                        let failed = payload
-                            .modules
-                            .iter()
-                            .filter(|m| m.state == ModuleState::Failed)
-                            .count();
-                        let summary = status_modules_text(running, total, failed, lang);
-                        let hover = payload
-                            .modules
-                            .iter()
-                            .map(|m| {
-                                format!(
-                                    "{}: {} - {}",
-                                    m.name,
-                                    module_state_text(m.state, lang),
-                                    m.detail
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        ui.separator();
-                        crate::design::label_with_tooltip(ui, crate::design::muted(summary), hover);
                     }
                     ServiceState::Offline(err) => {
                         crate::design::chip(ui, self.t(Text::StatusOffline), crate::design::Tone::Bad)

@@ -45,31 +45,33 @@
 | `crates/svc/src/scm.rs` | [服务运行时](features/服务运行时/服务运行时.md) | — | Windows 服务安装/启停/卸载与分派器 |
 | `crates/svc/src/selftest.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 控制面协议 | 临时管道端到端自检 |
 | `crates/ui/src/main.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 图形入口、单实例与 `--check` |
-| `crates/ui/src/app.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 联网权限、健康度与程序画像、反扫描、局域网安全、状态与日志存储、测试数据清理 | 应用状态 `WagApp`、帧循环、页面路由与按钮入口；页面在 `crates/ui/src/app/pages/`，通用逻辑在 `app/{table,labels,format,menus,lan_tables,background,queries,shell}.rs` |
+| `crates/ui/src/app.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 联网权限、健康度与程序画像、反扫描、局域网安全、状态与日志存储、测试数据清理 | 应用状态 `WagApp`、帧循环、页面路由与按钮入口；页面在 `crates/ui/src/app/pages/`，通用逻辑在 `app/{table,labels,format,menus,lan_tables,background,queries,shell,tooltips}.rs` |
+| `crates/ui/src/app/pages/mod.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 页面列表页签切换 `tab_switch` 与列表剩余高度 `list_height` |
+| `crates/ui/src/app/tooltips.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 防护、IDS、网络检测、事件链、局域网安全、审计与DNS记录、本机配置完整性 | 专业标签与统计指标 tooltip 文案 `Tip`、`tip_text` |
 | `crates/ui/src/app/pages/connections.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | `connections_page` 连接页筛选/汇总/列显隐/右键菜单 |
 | `crates/ui/src/app/pages/health.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 健康度与程序画像 | `health_page` 健康度卡片、检测摘要与模块健康表 |
 | `crates/ui/src/app/pages/profiles.rs` | [联网权限](features/联网权限/联网权限.md) | 界面外壳与连接扫描 | `profiles_page`、`apply_optimistic_permission_action` |
-| `crates/ui/src/app/pages/protection.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 本机配置完整性、反扫描 | `protection_page`、`config_integrity_section`、`antiscan_section` |
-| `crates/ui/src/app/pages/lan_devices.rs` | [局域网安全](features/局域网安全/局域网安全.md) | 界面外壳与连接扫描 | `lan_section`、`lan_devices_section` |
-| `crates/ui/src/app/pages/lan_security.rs` | [局域网安全](features/局域网安全/局域网安全.md) | 界面外壳与连接扫描 | `ipv6_security_section`、`dns_security_section`、`name_resolution_section` |
+| `crates/ui/src/app/pages/protection.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 本机配置完整性、反扫描 | `protection_page`、`config_integrity_section`、`antiscan_section`；列表页签与右键封禁 |
+| `crates/ui/src/app/pages/lan_devices.rs` | [局域网安全](features/局域网安全/局域网安全.md) | 界面外壳与连接扫描 | `lan_section`、`lan_devices_section`；设备/网关/DHCP/事件页签与右键信任/封禁 |
+| `crates/ui/src/app/pages/lan_security.rs` | [局域网安全](features/局域网安全/局域网安全.md) | 界面外壳与连接扫描、独立DNS监控 | `ipv6_security_section`、`dns_security_section`、`name_resolution_section`；事件/封禁页签、DNS 监控启用气泡确认 |
 | `crates/ui/src/app/pages/logs.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | 界面外壳与连接扫描 | `logs_page` 记录页统计、即时搜索与气泡清空 |
-| `crates/ui/src/app/pages/dns.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | 界面外壳与连接扫描 | `dns_page` 采集开关、中文状态列与气泡清空 |
+| `crates/ui/src/app/pages/dns.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | 界面外壳与连接扫描 | `dns_page` 采集开关提示、中文状态列与气泡清空 |
 | `crates/ui/src/app/pages/traffic.rs` | [流量统计](features/流量统计/流量统计.md) | 界面外壳与连接扫描 | `traffic_page` 流量曲线与表格 |
-| `crates/ui/src/app/pages/ids.rs` | [IDS](features/IDS检测/IDS检测.md) | 界面外壳与连接扫描 | `ids_page` IDS 设置、告警与抑制规则 |
-| `crates/ui/src/app/pages/network_detection.rs` | [网络检测](features/网络检测/网络检测.md) | 界面外壳与连接扫描 | `network_detection_page` 弹性设置、网卡下拉与告警/封禁 |
-| `crates/ui/src/app/pages/incidents.rs` | [事件链](features/事件链/事件链.md) | 界面外壳与连接扫描 | `incidents_page`、`incident_banner_bar` |
+| `crates/ui/src/app/pages/ids.rs` | [IDS](features/IDS检测/IDS检测.md) | 界面外壳与连接扫描 | `ids_page` IDS 设置、告警/抑制规则页签与右键处置 |
+| `crates/ui/src/app/pages/network_detection.rs` | [网络检测](features/网络检测/网络检测.md) | 界面外壳与连接扫描 | `network_detection_page` 弹性设置、网卡下拉、告警/封禁页签与右键解除 |
+| `crates/ui/src/app/pages/incidents.rs` | [事件链](features/事件链/事件链.md) | 界面外壳与连接扫描 | `incidents_page`、`incident_banner_bar`；事件链启用开关与 Story 开关 |
 | `crates/ui/src/app/pages/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/首次联网拦截询问.md) | 界面外壳与连接扫描 | `first_request_window` 独立视口与弹窗纯函数 |
 | `crates/ui/src/app/pages/settings.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 测试数据清理、IP归属查询 | `settings_page` 设置与清理入口 |
 | `crates/ui/src/app/table.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 通用表格计划、列显隐/排序、连接列集合与 `head_table_plan` |
-| `crates/ui/src/app/labels.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | IDS、网络检测、事件链 | 模块名、告警/规则/设备标签与列表过滤纯函数 |
-| `crates/ui/src/app/format.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 审计与DNS记录、本机配置完整性、流量统计、IP归属查询 | 时间/字节/范围格式化、DNS 状态码映射与流量曲线 |
-| `crates/ui/src/app/menus.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 联网权限 | `permission_row_context_menu`、`connection_row_context_menu` |
+| `crates/ui/src/app/labels.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | IDS、网络检测、事件链、反扫描 | 模块名与本地化显示名、告警/规则/反扫描/事件链状态标签与列表过滤纯函数 |
+| `crates/ui/src/app/format.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 审计与DNS记录、本机配置完整性、流量统计、IP归属查询 | 时间/字节/范围格式化、DNS 状态码映射、配置生效范围 SID/网卡名称解析与流量曲线 |
+| `crates/ui/src/app/menus.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 联网权限、反扫描、IDS、网络检测、局域网安全 | 连接/联网权限与各列表行右键菜单，通过提权写命令处置规则、告警与封禁 |
 | `crates/ui/src/app/lan_tables.rs` | [局域网安全](features/局域网安全/局域网安全.md) | 界面外壳与连接扫描 | 局域网事件/封禁表格构造与渲染 |
 | `crates/ui/src/app/background.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 测试数据清理 | `poll_background`、刷新调度、写操作线程与清理入口 |
 | `crates/ui/src/app/queries.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 审计与DNS记录、网络检测、IDS、事件链、流量统计 | 各页查询线程 `spawn_*`、请求参数与输入同步 |
-| `crates/ui/src/app/shell.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 事件链 | `status_bar`、`toast_overlay`、`toast_card`、`nav_menu` |
-| `crates/ui/src/design.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 设计令牌、文本角色、按钮、面板、徽标与气泡确认 `confirm_popup`；布局组件与状态条/表单/弹性表单位于 `crates/ui/src/design/layout.rs` |
-| `crates/ui/src/design/layout.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 网络检测 | `stats_strip`、`cell_clip_rect`、`form_grid`、`form_flow`、`flow_rows`、`split_columns`、`kv_row` |
+| `crates/ui/src/app/shell.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 事件链 | `status_bar`、`service_status_tooltip`、`toast_overlay`、`toast_card`、`nav_menu` |
+| `crates/ui/src/design.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 设计令牌、文本角色、按钮、面板、`panel_head_tabs`、徽标、分段控件与气泡确认 `confirm_popup`/`confirm_popup_state`；布局组件与状态条/表单/弹性表单位于 `crates/ui/src/design/layout.rs` |
+| `crates/ui/src/design/layout.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 网络检测 | `stats_strip`、`StatCell::with_tooltip`、`cell_clip_rect`、`form_grid`、`form_flow`、`flow_rows`、`split_columns`、`kv_row`、`kv_row_tooltip` |
 | `crates/ui/src/refresh.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 反扫描、局域网安全 | 统一刷新调度（含 AntiScan/Lan 任务） |
 | `crates/ui/src/i18n.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 中英文文案表 |
 | `crates/ui/src/theme.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 主题切换、中文字体与标题粗体字族回退、调用 `design::install` |
@@ -166,14 +168,14 @@
 | `crates/protected/src/lib.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | — | 受保护模式配置/密钥类型与公共导出 |
 | `crates/protected/src/crypto.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | — | CNG ECDSA P-256 生成/签验与旧 PKCS#8 转换 |
 | `crates/protected/src/dpapi.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | — | DPAPI 用户级加解密 |
-| `crates/protected/src/acl.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | — | 当前用户 SID、所有者 ACL 与管道 SDDL |
+| `crates/protected/src/acl.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | 本机配置完整性 | 当前用户 SID、SID 转账户名 `account_name_for_sid`、所有者 ACL 与管道 SDDL |
 | `crates/protected/src/store.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | — | ProtectedStore 生命周期、旧配置兼容与 OwnerSigner |
 | `crates/svc/src/process.rs` | [事件链](features/事件链/事件链.md) | [IDS](features/IDS检测/IDS检测.md)、[健康度与程序画像](features/健康度与程序画像/健康度与程序画像.md)、[联网权限](features/联网权限/联网权限.md)、[测试数据清理](features/测试数据清理/测试数据清理.md)、服务运行时 | 进程/流轮询、画像保存与清空、PID 路径查询、健康度统计、画像与联网权限聚合；测试在 `crates/svc/src/process/tests.rs` |
 | `crates/svc/src/network_block.rs` | [网络检测](features/网络检测/网络检测.md) | [IDS](features/IDS检测/IDS检测.md)、服务运行时 | 共享临时封禁服务与动态 WFP 会话 |
 | `crates/svc/src/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/首次联网拦截询问.md) | [测试数据清理](features/测试数据清理/测试数据清理.md)、服务运行时 | 首次请求守卫、订阅/会话、pending/history、清空与决策；测试在 `crates/svc/src/first_request/tests.rs` |
-| `crates/svc/src/ids_service.rs` | [IDS](features/IDS检测/IDS检测.md) | 服务运行时 | IDS 服务、状态持久化、告警/抑制/封禁；测试在 `crates/svc/src/ids_service/tests.rs` |
-| `crates/svc/src/network_detect.rs` | [网络检测](features/网络检测/网络检测.md) | 服务运行时 | 网络检测服务、Suricata 宿主、设备枚举与状态持久化；测试在 `crates/svc/src/network_detect/tests.rs` |
-| `crates/svc/src/incident_service.rs` | [事件链](features/事件链/事件链.md) | [测试数据清理](features/测试数据清理/测试数据清理.md)、服务运行时 | 事件链消费、SQLite v2 持久化、裁决与清空 |
+| `crates/svc/src/ids_service.rs` | [IDS](features/IDS检测/IDS检测.md) | 服务运行时 | IDS 服务、状态持久化、告警/抑制/封禁；IOC 文件缺失按未加载不记错误；测试在 `crates/svc/src/ids_service/tests.rs` |
+| `crates/svc/src/network_detect.rs` | [网络检测](features/网络检测/网络检测.md) | 服务运行时 | 网络检测服务、Suricata 宿主、设备枚举与状态持久化；缺 Suricata 不写 last_error；测试在 `crates/svc/src/network_detect/tests.rs` |
+| `crates/svc/src/incident_service.rs` | [事件链](features/事件链/事件链.md) | [测试数据清理](features/测试数据清理/测试数据清理.md)、服务运行时 | 事件链消费、启用开关丢弃队列门控、SQLite v2 持久化、裁决与清空 |
 | `crates/svc/src/protected_mode.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | 服务运行时 | ProtectedRuntime 验签与一次性 nonce 存储 |
 | `crates/svc/src/migration.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | — | 旧审计 JSONL/旧规则导出迁移与报告 |
 | `crates/ui/src/cli.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | CLI 命令类型、参数解析、usage 与入口；执行/输出/doctor 拆到 `cli/{execute,format,doctor,client}.rs` |

@@ -57,7 +57,7 @@ corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、dns
 | `crates/protected/` | ECDSA P-256 CNG 密钥/签名/验签、DPAPI、所有者 ACL/SDDL、ProtectedStore 生命周期与旧版配置/PKCS#8 兼容 | 服务管道、SCM、规则/检测业务 |
 | `crates/rules/` | 程序/IP 规则模型、规则名、到期与作用域编码、分组清理、导入导出文档、文件夹 `.exe` 快照扫描、严格模式放行名单规划 | WFP 会话调用、服务持久化、UI 控件状态 |
 | `crates/svc/` | 服务入口与 SCM 集成、模块宿主（18 模块，含 order 45 dns-monitor）、控制面管道服务器（含受保护签名）、命令路由、规则/审计/DNS/独立 DNS 监控/配置/流量/新程序/反扫描/局域网/进程/网络封禁/首次请求/IDS/网络检测/事件链服务、受保护运行时、迁移、提权助手、自检 | UI 渲染、规则展示、界面直连数据库 |
-| `crates/ui/` | egui 应用外壳（11 页，含健康度/联网权限）、统一 5 秒刷新调度、顶部菜单无页名标题、连接页筛选/汇总/列显示/横向滚动/右键阻止菜单/公司名悬浮/签名缓存、通用列表最小宽度/排序三角/列显示/横向滚动/内部滚动、联网权限页防火墙开关与白名单右键菜单、独立视口联网申请弹窗（主窗口隐藏仍显示）、记录页、DNS 页、流量 10 分钟曲线与并排统计、防护配置完整性/反扫描/局域网安全子页、IDS/网络检测/事件链页、IP 归属后台查询与设置、CLI/doctor/诊断包、受保护签名器初始化、提权调用、开机自启、托盘（原版 app.ico）、主题三档跟随系统、本地化、设置持久化 | 直接调用 WFP、直接打开 SQLite 或服务端数据文件、直接加载 Npcap（IP 归属固定只连 whois.cymru.com:43 且默认关闭）、收集 protected-mode 私钥 |
+| `crates/ui/` | egui 应用外壳（11 页，含健康度/联网权限）、统一 5 秒刷新调度、顶部菜单无页名标题、连接页筛选/汇总/列显示/横向滚动/右键阻止菜单/公司名悬浮/签名缓存、通用列表最小宽度/排序三角/列显示/横向滚动/内部滚动、列表页签内嵌面板标题、列表行右键菜单与气泡确认、防护/IDS/网络检测无外层滚动、底部状态栏模块状态悬浮网格、专业设置与统计标签 tooltip、联网权限页防火墙开关与白名单右键菜单、独立视口联网申请弹窗（主窗口隐藏仍显示）、记录页、DNS 页、流量 10 分钟曲线与并排统计、防护配置完整性/反扫描/局域网安全子页、IDS/网络检测/事件链页、IP 归属后台查询与设置、CLI/doctor/诊断包、受保护签名器初始化、提权调用、开机自启、托盘（原版 app.ico）、主题三档跟随系统、本地化、设置持久化 | 直接调用 WFP、直接打开 SQLite 或服务端数据文件、直接加载 Npcap（IP 归属固定只连 whois.cymru.com:43 且默认关闭）、收集 protected-mode 私钥 |
 | `docs/` | 重写分析与基线文档、本 atlas 项目地图 | 生成的 API 文档或临时草稿 |
 | `tools/` | PowerShell 内存测量脚本 | 业务运行时逻辑 |
 
@@ -91,7 +91,7 @@ corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、dns
 
 - 命名规范：crate 使用短名 `contracts`、`corelib`、`wfp`、`svc`、`ui`、`antiscan`、`lan`、`protected`、`ids`、`netdetect`、`processmon`、`incidents` 等；代码符号沿用英文，文档与用户文案用中文；禁止把 `corelib` 改回 `core`。
 - 分层规则：依赖方向为 `ui/svc → wfp/contracts/corelib`；`contracts` 不依赖 `wfp/svc/ui`，`wfp` 不依赖 `svc/ui`，`antiscan`/`lan` 为纯领域库不依赖 `svc/ui/npcap/wfp`；例如 `crates/contracts/src/lib.rs` 只导出协议常量与客户端类型，不引用 WFP。
-- 界面规范：视觉基线为 `design/ui-redesign.html`（工具属性、无阴影无动画、1px 边框分区）；浅/深色板、文本角色、按钮、面板、徽标与气泡确认定义在 `crates/ui/src/design.rs`，状态条/表单网格/弹性表单/分列等布局组件定义在 `crates/ui/src/design/layout.rs`，页面统一经 `design::*` 取色、排版与绘制徽标，主题切换走 `theme::apply_resolved` → `design::install`，标题粗体用 `theme::bold_family`；页面函数禁止写死色值、阴影或自绘重复组件，新增组件先落 `design.rs` 或 `crates/ui/src/design/layout.rs` 并补无头布局/令牌单测。
+- 界面规范：视觉基线为 `design/ui-redesign.html`（工具属性、无阴影无动画、1px 边框分区）；浅/深色板、文本角色、按钮、面板、面板标题页签 `panel_head_tabs`、分段控件、徽标与气泡确认定义在 `crates/ui/src/design.rs`，状态条/表单网格/弹性表单/分列等布局组件与有提示的表单项/状态项定义在 `crates/ui/src/design/layout.rs`，页面统一经 `design::*` 取色、排版与绘制徽标，专业标签提示文案集中在 `crates/ui/src/app/tooltips.rs`，主题切换走 `theme::apply_resolved` → `design::install`，标题粗体用 `theme::bold_family`；页面函数禁止写死色值、阴影或自绘重复组件，新增组件先落 `design.rs` 或 `crates/ui/src/design/layout.rs` 并补无头布局/令牌单测。列表页签使用 `panel_head_tabs` 替代标题文字，行操作统一用右键菜单，行内操作按钮与“操作”列不新增；分段/页签组件必须复用 `segmented_frame`/`seg_item` 以保持圆角外框连续。
 - 模块拆分：单个源文件只承载单一职责；界面页面放入 `crates/ui/src/app/pages/`，界面通用逻辑按表格/标签/格式化/查询/后台拆到 `crates/ui/src/app/` 子模块，CLI 按解析/执行/输出/诊断拆分；服务与领域库超过约千行时按领域拆到同名目录子模块，私有共享项经父模块 re-export 或 `pub(super)` 暴露；内联测试移入同级 `tests.rs`，避免主源文件继续膨胀。
 - 错误处理：错误类型用 `thiserror` 派生并带上下文；权限或协议校验失败返回明确错误码；不在库代码 panic 作为控制流；FFI 返回码经 `map_error` 或 `win32_error` 转换；`RuleError` 在路由层映射为 `InvalidRequest`/`NotFound`/`Conflict`/`Internal`；非管理员下 WFP 订阅、DNS ETW 与 Npcap 抓包失败降级为错误状态与日志。
 - 日志规范：服务日志通过 `FileLog` 写入按天文件，固定级别 `INFO`/`WARN`/`ERROR`，错误码以 `WAG-` 开头；不在日志中记录凭据或大块原始报文；非只读用户操作由 `CommandRouter::dispatch_with_permissions` 统一记录 `WAG-OP-001`（成功）与 `WAG-OP-002`（失败/权限拒绝），含操作中文名、命令名与截断后的参数摘要。

@@ -307,6 +307,18 @@ pub fn confirm_popup(
     confirm_label: &str,
     cancel_label: &str,
 ) -> bool {
+    confirm_popup_state(ui, anchor_response, id_salt, message, confirm_label, cancel_label).0
+}
+
+/// 同 `confirm_popup`，额外返回气泡当前是否仍处于打开状态。
+pub fn confirm_popup_state(
+    ui: &mut Ui,
+    anchor_response: &Response,
+    id_salt: &str,
+    message: &str,
+    confirm_label: &str,
+    cancel_label: &str,
+) -> (bool, bool) {
     let popup_id = ui.make_persistent_id(("wag_confirm_popup", id_salt));
     let mut confirmed = false;
     let mut dismiss = false;
@@ -332,7 +344,8 @@ pub fn confirm_popup(
     if dismiss {
         egui::Popup::close_id(ui.ctx(), popup_id);
     }
-    confirmed
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    (confirmed, open)
 }
 
 /* ============ 导航 / 子页签 / 分段 ============ */
@@ -398,17 +411,16 @@ pub fn sub_tab(ui: &mut Ui, text: &str, selected: bool) -> Response {
 }
 
 /// 分段控件单项：选中强调底，其余面板底；外框由 `segmented_frame` 提供。
-pub fn seg_item(ui: &mut Ui, text: &str, selected: bool, first: bool) -> Response {
+/// 首尾项使用与外框匹配的内圆角，避免方形填充遮住外框圆角导致边框断开。
+pub fn seg_item(ui: &mut Ui, text: &str, selected: bool, first: bool, last: bool) -> Response {
     let p = pal(ui);
-    if !first {
-        let rect = ui.available_rect_before_wrap();
-        ui.painter().vline(
-            rect.left(),
-            rect.y_range(),
-            Stroke::new(1.0, p.border_strong),
-        );
-    }
-    ui.add(
+    let radius = CornerRadius {
+        nw: if first { 3 } else { 0 },
+        ne: if last { 3 } else { 0 },
+        sw: if first { 3 } else { 0 },
+        se: if last { 3 } else { 0 },
+    };
+    let response = ui.add(
         egui::Button::new(
             RichText::new(text)
                 .size(12.0)
@@ -417,9 +429,18 @@ pub fn seg_item(ui: &mut Ui, text: &str, selected: bool, first: bool) -> Respons
         )
         .fill(if selected { p.accent_bg } else { p.panel })
         .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::ZERO)
+        .corner_radius(radius)
         .min_size(Vec2::new(0.0, 26.0)),
-    )
+    );
+    if !first {
+        let rect = response.rect;
+        ui.painter().vline(
+            rect.left(),
+            egui::Rangef::new(rect.top() + 1.0, rect.bottom() - 1.0),
+            Stroke::new(1.0, p.border_strong),
+        );
+    }
+    response
 }
 
 pub fn segmented_frame(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) -> Response {
@@ -455,11 +476,34 @@ pub fn panel(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) -> egui::InnerResp
 
 /// 分区标题行：左标题、右操作；底部 1px 分隔线。
 pub fn panel_head(ui: &mut Ui, text: &str, add_right: impl FnOnce(&mut Ui)) {
+    panel_head_with_left(
+        ui,
+        |ui| {
+            ui.label(title(text));
+        },
+        add_right,
+    );
+}
+
+/// 分区标题行：左侧用页签等内容替代标题文字，右操作；底部 1px 分隔线。
+pub fn panel_head_tabs(
+    ui: &mut Ui,
+    add_left: impl FnOnce(&mut Ui),
+    add_right: impl FnOnce(&mut Ui),
+) {
+    panel_head_with_left(ui, add_left, add_right);
+}
+
+fn panel_head_with_left(
+    ui: &mut Ui,
+    add_left: impl FnOnce(&mut Ui),
+    add_right: impl FnOnce(&mut Ui),
+) {
     let p = pal(ui);
     let response = ui.horizontal(|ui| {
         ui.set_min_height(36.0);
         ui.add_space(14.0);
-        ui.label(title(text));
+        add_left(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(14.0);
             add_right(ui);
