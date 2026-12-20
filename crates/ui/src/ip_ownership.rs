@@ -77,6 +77,7 @@ impl OwnershipInfo {
         }
     }
 
+    #[allow(dead_code)]
     pub fn tooltip_text(&self, zh: bool) -> String {
         let header = if zh {
             "IP 归属（来源：whois.cymru.com）"

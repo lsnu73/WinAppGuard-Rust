@@ -6,6 +6,7 @@ mod elevation;
 mod file_dialog;
 mod i18n;
 mod icon;
+mod ip_geo;
 mod ip_ownership;
 mod p1;
 mod refresh;
