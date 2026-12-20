@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use windows_sys::core::GUID;
 
-/// 首次联网拦截动态会话：放行内置/已许可程序（权重 `WEIGHT_ALLOW`）、可选放行局域网范围，
+/// 首次联网拦截动态会话：放行内置/已许可程序（权重 `WEIGHT_ALLOW`）、可选放行局域网与回环范围，
 /// 再写无条件低权重阻止全部（权重 `WEIGHT_BLOCK_ALL`），让未放行程序出站时被拦截并提示用户决策。
 /// 动态会话随引擎句柄关闭自动撤销，不落盘。
 pub struct FirstRequestSession {
@@ -122,7 +122,7 @@ pub(crate) fn build_specs(permitted: &[String], allow_lan: bool) -> Vec<FilterSp
     specs
 }
 
-pub fn lan_ipv4_ranges() -> [(Ipv4Addr, Ipv4Addr); 6] {
+pub fn lan_ipv4_ranges() -> [(Ipv4Addr, Ipv4Addr); 7] {
     [
         (Ipv4Addr::new(10, 0, 0, 0), Ipv4Addr::new(10, 255, 255, 255)),
         (
@@ -138,6 +138,10 @@ pub fn lan_ipv4_ranges() -> [(Ipv4Addr, Ipv4Addr); 6] {
             Ipv4Addr::new(169, 254, 255, 255),
         ),
         (
+            Ipv4Addr::new(127, 0, 0, 0),
+            Ipv4Addr::new(127, 255, 255, 255),
+        ),
+        (
             Ipv4Addr::new(224, 0, 0, 0),
             Ipv4Addr::new(239, 255, 255, 255),
         ),
@@ -148,7 +152,7 @@ pub fn lan_ipv4_ranges() -> [(Ipv4Addr, Ipv4Addr); 6] {
     ]
 }
 
-pub fn lan_ipv6_ranges() -> [(Ipv6Addr, Ipv6Addr); 3] {
+pub fn lan_ipv6_ranges() -> [(Ipv6Addr, Ipv6Addr); 4] {
     [
         (
             Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0),
@@ -167,6 +171,10 @@ pub fn lan_ipv6_ranges() -> [(Ipv6Addr, Ipv6Addr); 3] {
             Ipv6Addr::new(
                 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
             ),
+        ),
+        (
+            Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1),
+            Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1),
         ),
     ]
 }
@@ -339,7 +347,7 @@ mod tests {
                     .unwrap_or(false)
             })
             .collect();
-        assert_eq!(lan_specs.len(), 9);
+        assert_eq!(lan_specs.len(), 11);
         for spec in lan_specs {
             assert_eq!(spec.action, FilterAction::Permit);
             assert_eq!(spec.weight, WEIGHT_ALLOW);
@@ -361,24 +369,25 @@ mod tests {
     }
 
     #[test]
-    fn lan_address_classification_covers_private_and_excludes_loopback_and_public() {
+    fn lan_address_classification_covers_private_and_loopback_and_excludes_public() {
         for address in [
             "10.1.2.3",
             "172.16.0.1",
             "172.31.255.254",
             "192.168.1.1",
             "169.254.1.2",
+            "127.0.0.1",
+            "127.255.255.254",
             "224.0.0.251",
             "fc00::1",
             "fd12:3456::1",
             "fe80::1",
             "ff02::1",
+            "::1",
         ] {
-            assert!(is_lan_address(address), "{address} 应属于局域网");
+            assert!(is_lan_address(address), "{address} 应属于局域网/回环放行范围");
         }
         for address in [
-            "127.0.0.1",
-            "::1",
             "8.8.8.8",
             "203.0.113.9",
             "172.32.0.1",
@@ -386,8 +395,23 @@ mod tests {
             "",
             "bad",
         ] {
-            assert!(!is_lan_address(address), "{address} 不应属于局域网放行范围");
+            assert!(!is_lan_address(address), "{address} 不应属于局域网/回环放行范围");
         }
+    }
+
+    #[test]
+    fn loopback_ranges_are_generated_for_both_address_families() {
+        let specs = lan_range_specs();
+        assert!(specs.iter().any(|spec| {
+            spec.ip_range == Some((
+                IpAddr::V4(Ipv4Addr::new(127, 0, 0, 0)),
+                IpAddr::V4(Ipv4Addr::new(127, 255, 255, 255)),
+            ))
+        }));
+        assert!(specs.iter().any(|spec| {
+            let loopback = IpAddr::V6(Ipv6Addr::LOCALHOST);
+            spec.ip_range == Some((loopback, loopback))
+        }));
     }
 
     #[test]

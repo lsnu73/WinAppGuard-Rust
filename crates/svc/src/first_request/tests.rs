@@ -364,6 +364,22 @@ use super::*;
             "allow_lan 开启后局域网请求不弹窗"
         );
 
+        let (dir_loopback, exe_loopback) = temp_exe("loopback");
+        for address in ["127.0.0.1", "::1"] {
+            service.ingest_block_event_for_test(
+                BlockEvent {
+                    remote_address: address.to_string(),
+                    ..block_event(&exe_loopback, 19495)
+                },
+                2500,
+            );
+        }
+        assert_eq!(
+            service.query().pending.len(),
+            1,
+            "allow_lan 开启后 IPv4/IPv6 回环请求不弹窗"
+        );
+
         let (dir3, exe3) = temp_exe("public");
         service.ingest_block_event_for_test(block_event(&exe3, 443), 3000);
         assert_eq!(service.query().pending.len(), 2, "公网请求仍需弹窗");
@@ -388,7 +404,7 @@ use super::*;
             "已有整程序放行规则的程序不弹窗"
         );
 
-        for dir in [dir1, dir2, dir3, dir4] {
+        for dir in [dir1, dir2, dir_loopback, dir3, dir4] {
             let _ = std::fs::remove_dir_all(dir);
         }
         let _ = std::fs::remove_dir_all(base);
