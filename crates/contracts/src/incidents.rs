@@ -16,6 +16,8 @@ fn default_none() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct IncidentSettingsDto {
     #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
     pub script_delivery_enabled: bool,
     #[serde(default = "default_true")]
     pub lolbin_c2_enabled: bool,
@@ -26,6 +28,7 @@ pub struct IncidentSettingsDto {
 impl Default for IncidentSettingsDto {
     fn default() -> Self {
         Self {
+            enabled: true,
             script_delivery_enabled: true,
             lolbin_c2_enabled: true,
             block_evasion_enabled: true,
@@ -241,11 +244,16 @@ mod tests {
     #[test]
     fn incident_defaults_enable_all_stories() {
         let s = IncidentSettingsDto::default();
+        assert!(s.enabled);
         assert!(s.script_delivery_enabled);
         assert!(s.lolbin_c2_enabled);
         assert!(s.block_evasion_enabled);
         let round: IncidentSettingsDto = serde_json::from_str("{}").unwrap();
         assert_eq!(round, s);
+        let disabled: IncidentSettingsDto =
+            serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(!disabled.enabled);
+        assert!(disabled.script_delivery_enabled);
     }
 
     #[test]

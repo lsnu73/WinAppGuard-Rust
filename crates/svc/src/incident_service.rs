@@ -215,24 +215,35 @@ impl IncidentService {
     }
 
     fn tick(&self, now_ms: i64) {
-        // 高优先级与批量队列分片消费，避免一次持有锁过久。
-        for _ in 0..4 {
-            let priority = self.bus.drain_priority(256);
-            let bulk = self.bus.drain_bulk(1024);
-            if priority.is_empty() && bulk.is_empty() {
-                break;
+        // 功能关闭时丢弃队列中的遥测事件，避免重新开启后处理陈旧事件。
+        if !self.current_settings().enabled {
+            loop {
+                let priority = self.bus.drain_priority(1024);
+                let bulk = self.bus.drain_bulk(2048);
+                if priority.is_empty() && bulk.is_empty() {
+                    break;
+                }
             }
-            for event in priority.into_iter().chain(bulk) {
-                let incidents = {
-                    let mut engine = self.engine.lock().unwrap_or_else(|e| e.into_inner());
-                    engine.handle_event(event, now_ms)
-                };
-                for incident in incidents {
-                    if let Err(err) = self.history.upsert_incident(&incident) {
-                        self.log.warn(
-                            "WAG-INC-903",
-                            format!("写入事件链 {} 失败: {err}", incident.id),
-                        );
+        } else {
+            // 高优先级与批量队列分片消费，避免一次持有锁过久。
+            for _ in 0..4 {
+                let priority = self.bus.drain_priority(256);
+                let bulk = self.bus.drain_bulk(1024);
+                if priority.is_empty() && bulk.is_empty() {
+                    break;
+                }
+                for event in priority.into_iter().chain(bulk) {
+                    let incidents = {
+                        let mut engine = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+                        engine.handle_event(event, now_ms)
+                    };
+                    for incident in incidents {
+                        if let Err(err) = self.history.upsert_incident(&incident) {
+                            self.log.warn(
+                                "WAG-INC-903",
+                                format!("写入事件链 {} 失败: {err}", incident.id),
+                            );
+                        }
                     }
                 }
             }
@@ -566,6 +577,7 @@ mod tests {
         let (base, paths, log, history) = setup("story");
         let service = IncidentService::new(&paths, log.clone(), history.clone());
         let settings = IncidentSettingsDto {
+            enabled: true,
             script_delivery_enabled: true,
             lolbin_c2_enabled: false,
             block_evasion_enabled: true,
@@ -602,6 +614,43 @@ mod tests {
         assert!(detail.incident.is_some());
         let missing = service.query_detail(&IncidentQueryRequest { incident_id: 9999 });
         assert!(missing.incident.is_none());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn disabled_incidents_discards_events_until_reenabled() {
+        let (base, paths, log, history) = setup("disabled");
+        let service = IncidentService::new(&paths, log.clone(), history);
+        let disabled = IncidentSettingsDto {
+            enabled: false,
+            script_delivery_enabled: true,
+            lolbin_c2_enabled: true,
+            block_evasion_enabled: true,
+        };
+        let view = service.configure(&disabled);
+        assert!(!view.settings.enabled);
+        let now = clock::now_unix_ms();
+        for event in script_delivery_events(now) {
+            service.publish(event);
+        }
+        service.tick(now + 100);
+        let view = service.query(&IncidentsQuery::default());
+        assert!(view.incidents.is_empty());
+        assert_eq!(view.status.story_fires, 0);
+        assert_eq!(view.status.active_incidents, 0);
+
+        let enabled = IncidentSettingsDto {
+            enabled: true,
+            ..disabled
+        };
+        service.configure(&enabled);
+        for event in script_delivery_events(now + 200) {
+            service.publish(event);
+        }
+        service.tick(now + 300);
+        let view = service.query(&IncidentsQuery::default());
+        assert!(!view.incidents.is_empty());
+        assert!(view.status.story_fires >= 1);
         let _ = std::fs::remove_dir_all(base);
     }
 

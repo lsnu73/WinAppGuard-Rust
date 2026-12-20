@@ -688,6 +688,7 @@ impl WagApp {
     }
 
     pub(crate) fn sync_incident_inputs(&mut self, settings: &IncidentSettingsDto) {
+        self.incidents_enabled_input = settings.enabled;
         self.incidents_script_input = settings.script_delivery_enabled;
         self.incidents_lolbin_input = settings.lolbin_c2_enabled;
         self.incidents_evasion_input = settings.block_evasion_enabled;

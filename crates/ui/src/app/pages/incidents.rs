@@ -15,22 +15,20 @@ impl WagApp {
         }
         if let Some(view) = &view {
             let status = &view.status;
+            let enabled = view.settings.enabled;
             design::stats_strip(
                 ui,
                 &[
                     design::stat_tone(
                         lang.pick("状态", "Status"),
-                        if status.started {
-                            lang.pick("已启动", "Started")
-                        } else {
-                            lang.pick("未启动", "Not started")
-                        },
-                        if status.started {
+                        incident_running_text(enabled, status.started, lang),
+                        if enabled && status.started {
                             design::Tone::Ok
                         } else {
                             design::Tone::Warn
                         },
-                    ),
+                    )
+                    .with_tooltip(tip_text(Tip::IncidentStatus, lang)),
                     design::stat_tone(
                         lang.pick("活动事件链", "Active incidents"),
                         status.active_incidents.to_string(),
@@ -39,25 +37,32 @@ impl WagApp {
                         } else {
                             design::Tone::Mute
                         },
-                    ),
-                    design::stat(lang.pick("进程数", "Processes"), status.processes.to_string()),
-                    design::stat(lang.pick("待处理", "Pending"), status.pending.to_string()),
+                    )
+                    .with_tooltip(tip_text(Tip::IncidentActive, lang)),
+                    design::stat(lang.pick("进程数", "Processes"), status.processes.to_string())
+                        .with_tooltip(tip_text(Tip::IncidentProcesses, lang)),
+                    design::stat(lang.pick("待处理", "Pending"), status.pending.to_string())
+                        .with_tooltip(tip_text(Tip::IncidentPending, lang)),
                     design::stat(
                         lang.pick("Story 触发", "Story fires"),
                         status.story_fires.to_string(),
-                    ),
+                    )
+                    .with_tooltip(tip_text(Tip::IncidentStoryFires, lang)),
                     design::stat(
                         lang.pick("总线发布 / 丢弃", "Bus pub/drop"),
                         format!("{} / {}", status.bus_published, status.bus_dropped),
-                    ),
+                    )
+                    .with_tooltip(tip_text(Tip::IncidentBus, lang)),
                     design::stat(
                         lang.pick("候选 / 未归属", "Candidates/unattributed"),
                         format!("{} / {}", status.candidates, status.unattributed),
-                    ),
+                    )
+                    .with_tooltip(tip_text(Tip::IncidentCandidates, lang)),
                     design::stat(
                         lang.pick("待处理丢弃 / 截断", "Pending dropped/truncated"),
                         format!("{} / {}", status.pending_dropped, status.truncated_incidents),
-                    ),
+                    )
+                    .with_tooltip(tip_text(Tip::IncidentPendingDropped, lang)),
                 ],
             );
         } else if local_error.is_none() {
@@ -66,36 +71,56 @@ impl WagApp {
         }
 
         let before_incidents = (
+            self.incidents_enabled_input,
             self.incidents_script_input,
             self.incidents_lolbin_input,
             self.incidents_evasion_input,
         );
         design::panel(ui, |ui| {
-            design::panel_head(ui, lang.pick("Story 开关", "Story switches"), |_| {});
+            design::panel_head(ui, lang.pick("事件链设置", "Incident settings"), |_| {});
             design::form_grid(ui, |grid| {
-                grid.item(lang.pick("启用的 Story", "Enabled stories"), None, |ui| {
-                    ui.checkbox(
-                        &mut self.incidents_script_input,
-                        lang.pick("脚本投递", "Script delivery"),
-                    );
-                    ui.checkbox(
-                        &mut self.incidents_lolbin_input,
-                        lang.pick("LOLBin C2", "LOLBin C2"),
-                    );
-                    ui.checkbox(
-                        &mut self.incidents_evasion_input,
-                        lang.pick("阻断规避", "Block evasion"),
-                    );
-                });
+                grid.item_tooltip(
+                    lang.pick("启用事件链", "Enable incidents"),
+                    tip_text(Tip::IncidentEnabled, lang),
+                    |ui| {
+                        ui.checkbox(
+                            &mut self.incidents_enabled_input,
+                            lang.pick("启用", "Enable"),
+                        );
+                    },
+                );
+                grid.item_tooltip(
+                    lang.pick("启用的 Story", "Enabled stories"),
+                    tip_text(Tip::IncidentStory, lang),
+                    |ui| {
+                        ui.checkbox(
+                            &mut self.incidents_script_input,
+                            lang.pick("脚本投递", "Script delivery"),
+                        )
+                        .on_hover_text(tip_text(Tip::IncidentStoryScript, lang));
+                        ui.checkbox(
+                            &mut self.incidents_lolbin_input,
+                            lang.pick("LOLBin C2", "LOLBin C2"),
+                        )
+                        .on_hover_text(tip_text(Tip::IncidentStoryLolbin, lang));
+                        ui.checkbox(
+                            &mut self.incidents_evasion_input,
+                            lang.pick("阻断规避", "Block evasion"),
+                        )
+                        .on_hover_text(tip_text(Tip::IncidentStoryEvasion, lang));
+                    },
+                );
             });
         });
         let after_incidents = (
+            self.incidents_enabled_input,
             self.incidents_script_input,
             self.incidents_lolbin_input,
             self.incidents_evasion_input,
         );
         if before_incidents != after_incidents {
             let settings = IncidentSettingsDto {
+                enabled: self.incidents_enabled_input,
                 script_delivery_enabled: self.incidents_script_input,
                 lolbin_c2_enabled: self.incidents_lolbin_input,
                 block_evasion_enabled: self.incidents_evasion_input,
@@ -158,7 +183,8 @@ impl WagApp {
                             );
                         }
                     });
-                ui.label(lang.pick("Story", "Story"));
+                ui.label(lang.pick("Story", "Story"))
+                    .on_hover_text(tip_text(Tip::IncidentStory, lang));
                 egui::ComboBox::from_id_salt("incident_story_filter")
                     .selected_text(incident_story_label(&self.incidents_story_filter, lang))
                     .show_ui(ui, |ui| {
@@ -365,7 +391,8 @@ impl WagApp {
                                 ui.add_space(4.0);
                                 let mut submit_verdict = false;
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(lang.pick("裁决", "Verdict"));
+                                    ui.label(lang.pick("裁决", "Verdict"))
+                                        .on_hover_text(tip_text(Tip::IncidentVerdict, lang));
                                     egui::ComboBox::from_id_salt("incident_verdict")
                                         .selected_text(incident_verdict_label(
                                             &self.incident_verdict_input,

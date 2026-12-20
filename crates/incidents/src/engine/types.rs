@@ -136,6 +136,7 @@ impl From<&IncidentSettingsDto> for IncidentEngineOptions {
 impl From<&IncidentEngineOptions> for IncidentSettingsDto {
     fn from(options: &IncidentEngineOptions) -> Self {
         Self {
+            enabled: true,
             script_delivery_enabled: options.script_delivery_enabled,
             lolbin_c2_enabled: options.lolbin_c2_enabled,
             block_evasion_enabled: options.block_evasion_enabled,
