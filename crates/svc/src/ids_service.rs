@@ -178,8 +178,8 @@ impl IdsService {
     fn load_ioc(&self, min_confidence: i32) {
         self.record_ioc_attempt();
         if !self.ioc_path.is_file() {
-            let message = format!("未找到 ThreatFox IOC 文件: {}", self.ioc_path.display());
-            self.set_ioc_error(Some(message));
+            // ThreatFox IOC 文件是可选的本地情报源，缺失时仅视为未加载而非错误。
+            self.set_ioc_error(None);
             return;
         }
         let mut store = self.ioc.lock().unwrap_or_else(|e| e.into_inner());

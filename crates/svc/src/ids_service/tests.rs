@@ -269,7 +269,8 @@ use super::*;
         };
         let view = service.configure(&settings);
         assert!(!view.status.ioc_loaded);
-        assert!(view.status.ioc_last_error.is_some());
+        assert!(view.status.ioc_last_error.is_none());
+        assert!(view.status.ioc_last_attempt_unix_ms.is_some());
 
         // 注入过期告警与当前告警
         let now = clock::now_unix_ms();

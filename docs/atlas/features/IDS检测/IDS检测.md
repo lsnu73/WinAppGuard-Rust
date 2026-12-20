@@ -1,6 +1,6 @@
 # IDS
 
-- 最后校验：2026-12-17（@ `master`）
+- 最后校验：2026-12-20（@ `master`）
 - 状态：已上线
 
 ## 1. 业务需求
@@ -15,9 +15,9 @@
 - 观察入口：`crates/svc/src/process.rs:ProcessService` 的 2s TCP 连接轮询把新连接映射为 `ids::FlowObservation` 调用 `IdsService::observe_flow`，同时发布事件链 `TelemetryEvent::Flow`；`crates/svc/src/records/dns.rs:DnsService::add_query_observer` 订阅 DNS ETW 事件，`IncidentModule` 将查询映射为 `ids::DnsObservation` 调用 `IdsService::observe_dns`。
 - 分析与告警：`crates/ids/src/analyzer.rs:IdsAnalyzer::observe_flow`/`observe_dns` 更新有界 FlowCollector 与窗口；`IdsService` 维护线程每 2s 调 `IdsAnalyzer::evaluate(now, &suppressions, ioc)` 获取 `IdsFinding`，转为 `contracts::IdsAlertDto`（id 递增、时间、远端/本地字段、endpoint_kind）追加到状态并裁剪到 1000 条/保留期后保存 ids/state.json。
 - 规则：`beaconing`（10 分钟 ≥6 次、4s–5min 间隔、抖动/字节阈值、排除系统进程与常见噪声端口）、`scan`（出站 TCP 60s 同主机 ≥15 端口或同非 80/443 端口 ≥15 主机，30 端点升 high）、`lateral`（10 分钟 ≥3 台内网主机的 445/3389/5985/135/139）、`dns`（同 PID+父域 ≥20 子域/≥10 长域名/失败率 ≥70%，识别常见双后缀）、`ioc`（ThreatFox CSV IP/域名匹配）；统一 30 分钟冷却，支持 conservative 阈值与抑制规则。
-- IOC：`crates/ids/src/ioc.rs:ThreatFoxIocStore::load_csv` 读取 `threatfox/full.csv`（存在时），按最低置信度过滤、URL 提取域名、私有 IP 跳过；加载失败保留旧库并记录错误。
+- IOC：`crates/ids/src/ioc.rs:ThreatFoxIocStore::load_csv` 读取 `threatfox/full.csv`（存在时），按最低置信度过滤、URL 提取域名、私有 IP 跳过；文件缺失按未加载处理且不记录 `ioc_last_error`；加载失败保留旧库并记录错误。
 - 写路径与封禁：`IdsService::configure` 规范化设置并重载 IOC/分析器；`ack` 单条或全部确认；`suppress` 新增或移除抑制；`clear` 清空告警（保留抑制）；`block_alert` 调 `crates/svc/src/network_block.rs:NetworkBlockService::add` 建动态 WFP 出站封禁并更新告警状态 `blocked`。
-- IPC/界面：`crates/svc/src/router.rs` 注册 `query.ids.alerts`（Read）、`write.ids.*`（Write）、`alert.ids.ack/ack-all/suppress/clear`（Alert）；`crates/ui/src/app/pages/ids.rs:ids_page` 按 `RefreshTask::Ids` 轮询，设置/确认/抑制/清空/封禁经提权通道（受保护模式所有者可直接免 UAC）。
+- IPC/界面：`crates/svc/src/router.rs` 注册 `query.ids.alerts`（Read）、`write.ids.*`（Write）、`alert.ids.ack/ack-all/suppress/clear`（Alert）；`crates/ui/src/app/pages/ids.rs:ids_page` 按 `RefreshTask::Ids` 轮询，设置/确认/抑制/清空/封禁经提权通道（受保护模式所有者可直接免 UAC）；设置项拆分为“敏感度”“保留”并带 tooltip，检测项与 IOC 置信度带 tooltip；“临时封禁分钟”位于搜索工具栏一行；告警与抑制规则使用面板标题左侧页签切换并在表格内纵向滚动，页面不包外层滚动；告警表与抑制规则表无“操作”列，右键菜单分别经 `crates/ui/src/app/menus.rs:ids_alert_context_menu` 标记已读/临时封禁、经 `ids_suppression_context_menu` 删除抑制规则；IOC 文件缺失时状态条显示未加载且不显示最近错误。
 
 ## 3. 涉及文件
 
@@ -31,7 +31,9 @@
 | `crates/svc/src/network_block.rs` | 告警临时封禁 | `NetworkBlockService::add` | 动态 WFP 会话，非持久 |
 | `crates/svc/src/records.rs` | DNS 观察订阅 | `DnsService::add_query_observer` | 转发 DnsEtwMonitor 事件 |
 | `crates/svc/src/router.rs` | IDS 命令路由 | `register_ids_handlers` | alert.* 使用 Alert 权限 |
-| `crates/ui/src/app/pages/ids.rs` | IDS 页面 | `ids_page`、告警/抑制界面 | `RefreshTask::Ids` 2000ms |
+| `crates/ui/src/app/pages/ids.rs` | IDS 页面 | `ids_page`、告警/抑制界面 | `RefreshTask::Ids` 2000ms；页签、表内滚动与右键操作 |
+| `crates/ui/src/app/menus.rs` | IDS 行右键菜单 | `ids_alert_context_menu`、`ids_suppression_context_menu` | 告警已读/封禁、抑制删除 |
+| `crates/ui/src/app/tooltips.rs` | IDS 提示文案 | `tip_text` | 检测项、IOC 与统计指标说明 |
 
 ## 4. 数据流 / 关键流程
 
@@ -55,9 +57,10 @@
 ## 7. 已知限制与注意事项
 
 - 检测默认关闭；流来源为 TCP 表轮询而非 Kernel-Network ETW，连接级事件只有元数据、无精确字节增长曲线，短连接可能漏记或延迟。
-- ThreatFox IOC 仅在用户提供 `threatfox/full.csv` 时加载；未实现 C# 的硬白名单与 Suricata dataset 集成（见 [tech-debt.md](../../tech-debt.md)）。
+- ThreatFox IOC 仅在用户提供 `threatfox/full.csv` 时加载，文件缺失按未加载处理且不写 `ioc_last_error`，解析或阈值重过滤失败才显示最近错误；未实现 C# 的硬白名单与 Suricata dataset 集成（见 [tech-debt.md](../../tech-debt.md)）。
 - 告警保留期与 1000 条上限同时生效；抑制匹配基于规则/进程/目标，忽略已过期项；清空只清告警不删除抑制。
 - `alert.*` 权限在受保护模式所有者下免 UAC；未启用受保护模式的普通界面仍通过 UAC 助手。
+- IDS 页取消页面外层滚动，告警与抑制列表在面板内滚动；行操作只通过右键菜单提供，不显示操作列。
 
 - ThreatFox 运维状态与界面：`ThreatFoxIocStore` 累计坏行 `bad_lines()`，域名与 URL host 统一过滤硬白名单，加载/重载失败保留旧库/旧阈值/旧坏行；`IdsStatusDto` 增加 `ioc_bad_lines/ioc_last_attempt_unix_ms/ioc_dataset_*`，IDS 页展示坏行与 dataset 计数；threatfox/datasets.json 读取生成时间与 IP/域名计数。
 
