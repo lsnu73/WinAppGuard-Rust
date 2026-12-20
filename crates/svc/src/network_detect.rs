@@ -27,6 +27,7 @@ const COOLDOWN_MS: i64 = 60_000;
 const SLEEP_CHUNK: Duration = Duration::from_millis(100);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const UNKNOWN_PROCESS: &str = "未知进程";
+const MISSING_SURICATA_ERROR: &str = "未找到 Suricata（suricata.exe）";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -231,11 +232,11 @@ impl NetworkDetectionService {
             runtime.collecting = false;
         }
         let Some(exe) = self.resolve_exe() else {
-            let message = "未找到 Suricata（suricata.exe）".to_string();
+            // Suricata 是可选外部程序，未安装时仅保持未启动，不作为界面错误展示。
             let mut runtime = self.lock_runtime();
             runtime.preparing = false;
-            runtime.last_error = Some(message.clone());
-            return Err(message);
+            runtime.last_error = None;
+            return Err(MISSING_SURICATA_ERROR.to_string());
         };
 
         let base = self.suricata_dir();
@@ -587,8 +588,10 @@ impl NetworkDetectionService {
         self.persist();
         if normalized.enabled {
             if let Err(err) = self.start_runtime() {
-                let mut runtime = self.lock_runtime();
-                runtime.last_error = Some(err);
+                if err != MISSING_SURICATA_ERROR {
+                    let mut runtime = self.lock_runtime();
+                    runtime.last_error = Some(err);
+                }
             }
         } else {
             self.stop_runtime();

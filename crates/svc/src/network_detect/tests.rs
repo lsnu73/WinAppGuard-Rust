@@ -66,8 +66,8 @@ use super::*;
         );
         assert_eq!(view.settings.capture_device_id, "dev0");
         assert!(view.settings.enabled);
-        // 没有规则目录：状态记录 last_error 且不崩溃
-        assert!(view.status.last_error.is_some(), "{:?}", view.status);
+        // 没有 Suricata：可选外部程序缺失时保持未启动且不记录界面错误。
+        assert!(view.status.last_error.is_none(), "{:?}", view.status);
         assert!(!view.status.running);
 
         let paths = AppPaths::with_roots(base.join("svc"), base.join("local"));
@@ -87,7 +87,7 @@ use super::*;
     }
 
     #[test]
-    fn missing_suricata_reports_clear_last_error() {
+    fn missing_suricata_stays_stopped_without_status_error() {
         let (base, _shared, service) = service_with_shared("missing");
         let settings = NetworkDetectionSettingsDto {
             enabled: true,
@@ -96,10 +96,7 @@ use super::*;
         let view = service.configure(&settings);
         assert!(!view.status.running);
         assert!(!view.status.collecting);
-        assert_eq!(
-            view.status.last_error.as_deref(),
-            Some("未找到 Suricata（suricata.exe）")
-        );
+        assert!(view.status.last_error.is_none(), "{:?}", view.status);
         let _ = std::fs::remove_dir_all(base);
     }
 
