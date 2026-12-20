@@ -50,7 +50,7 @@
 | `crates/ui/src/app/tooltips.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 防护、IDS、网络检测、事件链、局域网安全、审计与DNS记录、本机配置完整性 | 专业标签与统计指标 tooltip 文案 `Tip`、`tip_text` |
 | `crates/ui/src/app/pages/connections.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | `connections_page` 连接页筛选/汇总/列显隐/右键菜单 |
 | `crates/ui/src/app/pages/health.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 健康度与程序画像 | `health_page` 健康度卡片、检测摘要、模块健康表与功能总控开关 |
-| `crates/ui/src/app/pages/profiles.rs` | [联网权限](features/联网权限/联网权限.md) | 界面外壳与连接扫描 | `profiles_page`、`apply_optimistic_permission_action` |
+| `crates/ui/src/app/pages/profiles.rs` | [联网权限](features/联网权限/联网权限.md) | 界面外壳与连接扫描 | `profiles_page`、`apply_optimistic_permission_action`；右键“添加规则…”经 `open_rule_editor_from` 预填打开规则编辑器 |
 | `crates/ui/src/app/pages/protection.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 本机配置完整性、反扫描 | `protection_page`、`config_integrity_section`、`antiscan_section`；列表页签与右键封禁 |
 | `crates/ui/src/app/pages/lan_devices.rs` | [局域网安全](features/局域网安全/局域网安全.md) | 界面外壳与连接扫描 | `lan_section`、`lan_devices_section`；设备/网关/DHCP/事件页签与右键信任/封禁 |
 | `crates/ui/src/app/pages/lan_security.rs` | [局域网安全](features/局域网安全/局域网安全.md) | 界面外壳与连接扫描、独立DNS监控 | `ipv6_security_section`、`dns_security_section`、`name_resolution_section`；事件/封禁页签、DNS 监控启用气泡确认 |
@@ -60,33 +60,33 @@
 | `crates/ui/src/app/pages/ids.rs` | [IDS](features/IDS检测/IDS检测.md) | 界面外壳与连接扫描 | `ids_page` IDS 设置、告警/抑制规则页签与右键处置 |
 | `crates/ui/src/app/pages/network_detection.rs` | [网络检测](features/网络检测/网络检测.md) | 界面外壳与连接扫描 | `network_detection_page` 弹性设置、网卡下拉、告警/封禁页签与右键解除 |
 | `crates/ui/src/app/pages/incidents.rs` | [事件链](features/事件链/事件链.md) | 界面外壳与连接扫描 | `incidents_page`、`incident_banner_bar`；事件链启用开关与 Story 开关 |
-| `crates/ui/src/app/pages/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/首次联网拦截询问.md) | 界面外壳与连接扫描 | `first_request_window` 独立视口与弹窗纯函数 |
+| `crates/ui/src/app/pages/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/首次联网拦截询问.md) | 界面外壳与连接扫描 | `first_request_window` 独立视口与弹窗纯函数；“添加规则…”按钮经 `rule_editor_prefill` 预填并打开规则编辑器 |
 | `crates/ui/src/app/pages/settings.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 测试数据清理、IP归属查询 | `settings_page` 设置与清理入口 |
 | `crates/ui/src/app/table.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 通用表格计划、列显隐/排序、连接列集合与 `head_table_plan` |
-| `crates/ui/src/app/labels.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 规则管理与严格模式、健康度与程序画像、IDS、网络检测、事件链、反扫描 | 模块名与本地化显示名、规则标签/校验/编辑回填、功能总控按钮文案、告警/规则/反扫描/事件链状态标签与列表过滤纯函数 |
+| `crates/ui/src/app/labels.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 规则管理与严格模式、健康度与程序画像、IDS、网络检测、事件链、反扫描 | 模块名与本地化显示名、规则标签/校验/编辑回填与 DTO 构造、规则筛选 `rule_matches_filters`、分组 `collect_rule_groups`/`auto_rule_group`、预填 `rule_editor_prefill`、冲突详情 `conflicts_for_rule`/`conflict_rule_detail_rows`、功能总控按钮文案、告警/规则/反扫描/事件链状态标签与列表过滤纯函数 |
 | `crates/ui/src/app/format.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 审计与DNS记录、本机配置完整性、流量统计、IP归属查询 | 时间/字节/范围格式化、DNS 状态码映射、配置生效范围 SID/网卡名称解析与流量曲线 |
-| `crates/ui/src/app/menus.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 联网权限、反扫描、IDS、网络检测、局域网安全 | 连接/联网权限与各列表行右键菜单，通过提权写命令处置规则、告警与封禁 |
+| `crates/ui/src/app/menus.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 联网权限、反扫描、IDS、网络检测、局域网安全 | 连接/联网权限与各列表行右键菜单，通过提权写命令处置规则、告警与封禁；规则写请求携带 `auto_rule_group` 分组，“添加规则…”经 `rule_editor_prefill` 预填编辑器 |
 | `crates/ui/src/app/lan_tables.rs` | [局域网安全](features/局域网安全/局域网安全.md) | 界面外壳与连接扫描 | 局域网事件/封禁表格构造与渲染 |
 | `crates/ui/src/app/background.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 测试数据清理、健康度与程序画像 | `poll_background`、刷新调度、写操作线程、功能总控 `spawn_feature_toggle`/`reset_feature_input_sync` 与清理入口 |
 | `crates/ui/src/app/queries.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 规则管理与严格模式、审计与DNS记录、网络检测、IDS、事件链、流量统计 | 各页查询线程 `spawn_*`（含规则列表与冲突）、请求参数与输入同步 |
-| `crates/ui/src/app/shell.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 事件链 | `status_bar`、`service_status_tooltip`、`toast_overlay`、`toast_card`、`nav_menu` |
-| `crates/ui/src/design.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 设计令牌、文本角色、按钮、面板、`panel_head_tabs`、徽标、分段控件与气泡确认 `confirm_popup`/`confirm_popup_state`；布局组件与状态条/表单/弹性表单位于 `crates/ui/src/design/layout.rs` |
+| `crates/ui/src/app/shell.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 事件链 | `status_bar`、`service_status_popup`、`toast_overlay`、`toast_card`、`nav_menu` |
+| `crates/ui/src/design.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 设计令牌、文本角色、按钮、面板、`panel_head_tabs`、徽标、分段控件与气泡确认 `confirm_popup`/`confirm_popup_state`、可交互悬浮提示 `ResponseTooltipExt`/`hover_tip`/`interactive_tooltip`；布局组件与状态条/表单/弹性表单位于 `crates/ui/src/design/layout.rs` |
 | `crates/ui/src/design/layout.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 网络检测、规则管理与严格模式 | `stats_strip`、`StatCell::with_tooltip`、`cell_clip_rect`、`form_grid`、`form_flow`、`flow_rows`、`split_columns`、`kv_row`、`kv_row_tooltip`、`field_card_column`、`field_group`、`field_inline_row`、`field_row_divider` |
 | `crates/ui/src/refresh.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 反扫描、局域网安全 | 统一刷新调度（含 AntiScan/Lan 任务） |
 | `crates/ui/src/i18n.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 中英文文案表 |
 | `crates/ui/src/theme.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 主题切换、中文字体与标题粗体字族回退、调用 `design::install` |
-| `crates/contracts/src/rules.rs` | [控制面协议](features/控制面协议/控制面协议.md) | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | 规则与严格模式 IPC DTO；含策略规则请求、启停请求、冲突 DTO 与 `RulesView.conflicts` |
+| `crates/contracts/src/rules.rs` | [控制面协议](features/控制面协议/控制面协议.md) | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | 规则与严格模式 IPC DTO；含策略规则请求、`excludeIps` 排除 IP、启停请求、冲突 DTO 与 `RulesView.conflicts` |
 | `crates/corelib/src/signature.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | Authenticode 签名校验 |
 | `crates/rules/src/lib.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 规则领域库导出 |
-| `crates/rules/src/model.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 规则、规则书与批量结果 |
+| `crates/rules/src/model.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 规则、规则书与批量结果；`Rule::new_policy_with_excludes` 校验排除 IP 差集非空 |
 | `crates/rules/src/expiry.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 到期编码解析与过期判断 |
 | `crates/rules/src/scope.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 协议与端口范围 |
-| `crates/rules/src/naming.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 确定性规则名生成 |
-| `crates/rules/src/export.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 规则导入导出文档 |
+| `crates/rules/src/naming.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 确定性规则名生成；策略规则名种子包含排除 IP 排序键 |
+| `crates/rules/src/export.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 规则导入导出文档；保留 `ExcludeIps`，非策略规则携带时拒绝 |
 | `crates/rules/src/folder.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 文件夹 .exe 快照扫描 |
-| `crates/rules/src/strict.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | WFP过滤封装 | 严格模式放行名单规划 |
-| `crates/svc/src/rules.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | 服务运行时 | 规则后端 trait、WFP/内存后端与 RuleManager 公共类型；策略规则 `policy_rule_specs` 展开过滤器和 `parse_ip_range_entry` 解析；方法拆到 `crates/svc/src/rules/manager.rs` 与 `crates/svc/src/rules/strict.rs` |
-| `crates/svc/src/rules/manager.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | 首次联网拦截询问 | RuleManager 增删改查、`save_policy`/`set_enabled` 策略保存启停、冲突列表、首次请求决策、到期清理与篡改巡检 |
+| `crates/rules/src/strict.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | WFP过滤封装 | 严格模式放行名单规划；跳过带 `remote_ips` 或 `exclude_ips` 的规则 |
+| `crates/svc/src/rules.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | 服务运行时 | 规则后端 trait、WFP/内存后端与 RuleManager 公共类型；策略规则 `policy_rule_specs` 按扣除排除 IP 后的剩余区间展开过滤器；方法拆到 `crates/svc/src/rules/manager.rs` 与 `crates/svc/src/rules/strict.rs` |
+| `crates/svc/src/rules/manager.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | 首次联网拦截询问 | RuleManager 增删改查、`save_policy`/`set_enabled` 策略保存启停（含排除 IP）、冲突列表、首次请求决策、到期清理与篡改巡检；`allows_program_any`/`blocks_program_any` 排除带 `exclude_ips` 的规则 |
 | `crates/svc/src/rules/strict.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | 服务运行时 | 严格模式/临时锁网状态机方法 |
 | `crates/svc/src/elevated_ipc.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | 服务运行时 | UAC 提权助手入口 |
 | `crates/ui/src/p1.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | 规则管理与严格模式 | 连接筛选汇总与规则状态纯逻辑 |
@@ -102,7 +102,7 @@
 | `crates/history/src/history/incidents.rs` | [事件链](features/事件链/事件链.md) | — | 事件链 v2 upsert、查询、裁剪与清空 |
 | `crates/history/src/history/schema.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | — | schema 初始化、旧 C# 迁移与损坏改名 |
 | `crates/configguard/src/lib.rs` | [本机配置完整性](features/本机配置完整性/本机配置完整性.md) | — | 只读配置采集与基线分析 |
-| `crates/corelib/src/dnscache.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | — | DNS 客户端缓存读取与域名推测来源 |
+| `crates/corelib/src/dnscache.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | `read_dns_cache_snapshot` | 经 WMI `MSFT_DnsClientCache` 读取有效 DNS 缓存记录，不发包不阻塞 |
 | `crates/corelib/src/dns_etw.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | — | DNS Client ETW 实时会话与多订阅者 |
 | `crates/svc/src/records.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | 服务运行时 | 记录服务模块根与公共工具；设置/域名索引、审计与 DNS 服务拆到 `records/{settings,audit,dns}.rs` |
 | `crates/svc/src/records/settings.rs` | [审计与DNS记录](features/审计与DNS记录/审计与DNS记录.md) | — | `SettingsStore` 审计/DNS 设置与 `DomainIndex` 域名候选索引 |
@@ -184,7 +184,7 @@
 | `crates/ui/src/cli/doctor.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | doctor 检查与诊断包 |
 | `crates/ui/src/cli/client.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | [控制面协议](features/控制面协议/控制面协议.md) | CLI 错误映射、查询封装与提权写步骤 |
 | `crates/ui/src/icon.rs` | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | — | 原版 app.ico 解码为窗口/托盘图标 |
-| `crates/wfp/src/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/首次联网拦截询问.md) | [WFP过滤封装](features/WFP过滤封装/WFP过滤封装.md) | 首次请求动态 block-all/允许会话 |
+| `crates/wfp/src/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/首次联网拦截询问.md) | [WFP过滤封装](features/WFP过滤封装/WFP过滤封装.md) | 首次请求动态 block-all/允许会话；`allow_lan` 范围含回环 `127.0.0.0/8` 与 `::1` |
 | `crates/contracts/src/dnsmon.rs` | [独立DNS监控](features/独立DNS监控/独立DNS监控.md) | [控制面协议](features/控制面协议/控制面协议.md) | DNS 监控设置/状态/视图/配置 DTO |
 | `crates/contracts/src/process.rs` | [健康度与程序画像](features/健康度与程序画像/健康度与程序画像.md) | [控制面协议](features/控制面协议/控制面协议.md)、[联网权限](features/联网权限/联网权限.md) | 程序画像、进程健康与联网权限 DTO |
 | `crates/antiscan/src/dedup.rs` | [反扫描](features/反扫描/反扫描.md) | — | TCP/UDP/ICMP 探针去重（2s/300ms/2s，上限 4096） |
@@ -201,9 +201,9 @@
 | `crates/lan/src/scan.rs` | [局域网安全](features/局域网安全/局域网安全.md) | [局域网安全](features/局域网安全/局域网安全.md) | 有界主机枚举、ICMP 主动扫描与 NetBIOS 名称解析 |
 | `crates/ui/src/ip_ownership.rs` | [IP归属查询](features/IP归属查询/IP归属查询.md) | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | Team Cymru WHOIS 后台查询、隐私过滤与缓存 |
 | `crates/contracts/src/features.rs` | [健康度与程序画像](features/健康度与程序画像/健康度与程序画像.md) | [控制面协议](features/控制面协议/控制面协议.md) | 功能总控可切换名单 `TOGGLEABLE_FEATURES`、`FeatureSwitchRequest`、`FeatureSwitchResult` |
-| `crates/contracts/src/iprange.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | [控制面协议](features/控制面协议/控制面协议.md) | 目标 IP 单地址/CIDR/起止范围规范化 `parse_ip_range_entry` 与范围重叠 `ip_ranges_overlap` |
-| `crates/rules/src/conflicts.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 策略与旧规则冲突检测 `detect_conflicts` |
+| `crates/contracts/src/iprange.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | [控制面协议](features/控制面协议/控制面协议.md) | 目标 IP 单地址/CIDR/起止范围规范化 `parse_ip_range_entry`、范围重叠 `ip_ranges_overlap` 与排除差集 `subtract_ip_ranges`/`full_ip_ranges`/`ip_range_entry_from_bounds` |
+| `crates/rules/src/conflicts.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | — | 策略与旧规则冲突检测 `detect_conflicts`；按扣除排除 IP 后的剩余范围计算重叠 |
 | `crates/svc/src/feature_control.rs` | [健康度与程序画像](features/健康度与程序画像/健康度与程序画像.md) | [服务运行时](features/服务运行时/服务运行时.md) | 功能总控统一开关 `set_feature_enabled` 按功能名调用各服务配置接口 |
 | `crates/svc/src/router/handlers_features.rs` | [服务运行时](features/服务运行时/服务运行时.md) | [控制面协议](features/控制面协议/控制面协议.md)、[健康度与程序画像](features/健康度与程序画像/健康度与程序画像.md) | 功能开关命令路由 `register_feature_handlers` |
-| `crates/ui/src/app/pages/rules.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | `rules_page` 规则列表/冲突面板/页签弹窗/进程选择窗口 |
+| `crates/ui/src/app/pages/rules.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | `rules_page` 规则列表/搜索与动作/方向/分组/状态筛选/冲突详情弹窗/页签弹窗（分组选择与新建、目标 IP 与排除 IP）/进程选择窗口/`open_rule_editor_from` 预填入口 |
 | `crates/ui/src/file_dialog.rs` | [规则管理与严格模式](features/规则管理与严格模式/规则管理与严格模式.md) | [界面外壳与连接扫描](features/界面外壳与连接扫描/界面外壳与连接扫描.md) | `pick_executable_file` 调用系统 `GetOpenFileNameW` 选择 `.exe` |
