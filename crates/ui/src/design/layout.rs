@@ -817,3 +817,79 @@ fn kv_row_inner(
 }
 
 /* ============ 徽标 / 空状态 ============ */
+
+fn field_card_shell(ui: &mut Ui, add_content: impl FnOnce(&mut Ui)) {
+    let p = pal(ui);
+    let width = ui.available_width();
+    egui::Frame::new()
+        .fill(p.canvas)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_min_width((width - 20.0).max(0.0));
+            add_content(ui);
+        });
+}
+
+/// 左右排列的表单卡片：左侧加粗名称，右侧控件区。
+pub fn field_card_column(
+    ui: &mut Ui,
+    label_text: &str,
+    tooltip: &str,
+    add_content: impl FnOnce(&mut Ui),
+) {
+    let p = pal(ui);
+    field_card_shell(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            let response = ui.add_sized(
+                [88.0, 28.0],
+                egui::Label::new(title(label_text).color(p.text)),
+            );
+            if !tooltip.is_empty() {
+                response.on_hover_text(tooltip);
+            }
+            ui.vertical(|ui| {
+                add_content(ui);
+            });
+        });
+    });
+}
+
+/// 无标题表单分组容器，用于多个左右排列表单共用一个块。
+pub fn field_group(ui: &mut Ui, add_content: impl FnOnce(&mut Ui)) {
+    field_card_shell(ui, add_content);
+}
+
+/// 分组内左右排列的单行表单。
+pub fn field_inline_row(
+    ui: &mut Ui,
+    label_text: &str,
+    tooltip: &str,
+    label_width: f32,
+    add_control: impl FnOnce(&mut Ui),
+) {
+    let p = pal(ui);
+    ui.horizontal_top(|ui| {
+        let response = ui.add_sized(
+            [label_width, 28.0],
+            egui::Label::new(title(label_text).color(p.text)),
+        );
+        if !tooltip.is_empty() {
+            response.on_hover_text(tooltip);
+        }
+        add_control(ui);
+    });
+}
+
+/// 分组内表单行之间的 1px 分隔线。
+pub fn field_row_divider(ui: &mut Ui) {
+    let p = pal(ui);
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 9.0), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0, p.rowline),
+    );
+}

@@ -25,20 +25,21 @@ use contracts::commands::{
     QUERY_NETWORK_DETECTION, QUERY_NETWORK_PERMISSIONS, QUERY_PROCESS_PATHS, QUERY_TRAFFIC,
     REBASELINE_CONFIG_INTEGRITY, RELEASE_ALL_NETWORK_BLOCKS, RELEASE_ANTISCAN_BLOCK,
     RELEASE_NETWORK_BLOCK, RESET_IPV6_BASELINE, RESET_LAN_BASELINE, RULES_ADD_PROGRAM,
-    RULES_DELETE_FOR_PROGRAM, RULES_LIST, SCAN_LAN, STOP_LAN_SCAN, TRUST_IPV6, TRUST_LAN,
-    UNTRUST_LAN,
+    RULES_DELETE, RULES_DELETE_FOR_PROGRAM, RULES_LIST, RULES_SAVE_POLICY, RULES_SET_ENABLED,
+    SCAN_LAN, SET_FEATURE_ENABLED, STOP_LAN_SCAN, TRUST_IPV6, TRUST_LAN, UNTRUST_LAN,
 };
 use contracts::{
     AntiScanBlockDto, AntiScanView, AuditQueryResult, ConfigIntegrityView, DnsMonitorView,
-    DnsQueryResult, FirstRequestPromptDto, FirstRequestPromptView, IdsAlertDto, IdsCommandRequest,
+    DnsQueryResult, FeatureSwitchRequest, FirstRequestPromptDto, FirstRequestPromptView,
+    IdsAlertDto, IdsCommandRequest,
     IdsSettingsDto, IdsSuppressionDto, IdsView, IncidentCommandRequest, IncidentDetailView,
     IncidentDto, IncidentQueryRequest, IncidentSettingsDto, IncidentsView, LanBlockDto,
     LanEventDto, LanView, ModuleState, NetworkAlertDto, NetworkCaptureDeviceDto,
     NetworkDetectionSettingsDto, NetworkDetectionView, NetworkPermissionDto, NetworkPermissionsView, NetworkRequest, PipeClient,
-    RulesView, SecurityView, ServiceRequest, StatusPayload,
-    TrafficProgramDto, TrafficSeriesDto, TrafficView, NETWORK_RULE_CATEGORIES, PROTOCOL_VERSION,
-};
-use corelib::{
+    RuleConflictDto, RuleDto, RulePolicyRequest, RulesView, SecurityView, ServiceRequest,
+    StatusPayload, TrafficProgramDto, TrafficSeriesDto, TrafficView, NETWORK_RULE_CATEGORIES,
+    PROTOCOL_VERSION,
+};use corelib::{
     verify_authenticode, AppPaths, JsonStateFile, ProcessPathCache, SignatureStatus, TcpConnection,
     TcpState,
 };
@@ -123,6 +124,7 @@ fn request_ui_repaint() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum UiPage {
     Connections,
+    Rules,
     Traffic,
     Health,
     Profiles,
@@ -136,8 +138,9 @@ pub(crate) enum UiPage {
 }
 
 impl UiPage {
-    const ALL: [UiPage; 11] = [
+    const ALL: [UiPage; 12] = [
         UiPage::Connections,
+        UiPage::Rules,
         UiPage::Traffic,
         UiPage::Health,
         UiPage::Profiles,
@@ -153,6 +156,7 @@ impl UiPage {
     fn title(self, lang: Lang) -> &'static str {
         lang.text(match self {
             UiPage::Connections => Text::NavConnections,
+            UiPage::Rules => Text::NavRules,
             UiPage::Traffic => Text::NavTraffic,
             UiPage::Health => Text::NavHealth,
             UiPage::Profiles => Text::NavProfiles,
@@ -482,6 +486,7 @@ struct FirstRequestOpMsg {
 pub(crate) struct OpMsg {
     success: bool,
     message: String,
+    feature_toggle: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -502,6 +507,71 @@ pub(crate) struct PendingAction {
     command: &'static str,
     params: Value,
     label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RulePortRow {
+    pub protocol: String,
+    pub from: String,
+    pub to: String,
+}
+
+impl Default for RulePortRow {
+    fn default() -> Self {
+        Self {
+            protocol: "tcp".to_string(),
+            from: String::new(),
+            to: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RuleEditorTab {
+    #[default]
+    General,
+    Rules,
+    Programs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProcessPickerItem {
+    pub pid: u32,
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RuleEditorState {
+    pub tab: RuleEditorTab,
+    pub replace_name: Option<String>,
+    pub name: String,
+    pub comment: String,
+    pub action: String,
+    pub direction: String,
+    pub all_programs: bool,
+    pub programs: Vec<String>,
+    pub remote_ips: Vec<String>,
+    pub port_rows: Vec<RulePortRow>,
+    pub group: String,
+}
+
+impl Default for RuleEditorState {
+    fn default() -> Self {
+        Self {
+            tab: RuleEditorTab::General,
+            replace_name: None,
+            name: String::new(),
+            comment: String::new(),
+            action: "allow".to_string(),
+            direction: "outbound".to_string(),
+            all_programs: false,
+            programs: Vec::new(),
+            remote_ips: Vec::new(),
+            port_rows: Vec::new(),
+            group: String::new(),
+        }
+    }
 }
 
 const TABLE_MIN_COL_WIDTH: f32 = 36.0;
@@ -544,6 +614,16 @@ pub struct WagApp {
     summary_sort_ascending: bool,
     rules_revision: u64,
     rules_error: Option<String>,
+    rules: Vec<RuleDto>,
+    rules_conflicts: Vec<RuleConflictDto>,
+    rule_search: String,
+    rule_editor: RuleEditorState,
+    rule_editor_open: bool,
+    rule_editor_error: Option<String>,
+    process_picker_open: bool,
+    process_picker_search: String,
+    process_picker_items: Vec<ProcessPickerItem>,
+    process_picker_selected: Vec<String>,
     audit_tx: Sender<AuditMsg>,
     audit_rx: Receiver<AuditMsg>,
     dns_tx: Sender<DnsMsg>,
@@ -810,6 +890,16 @@ impl WagApp {
             summary_sort_ascending: true,
             rules_revision: 0,
             rules_error: None,
+            rules: Vec::new(),
+            rules_conflicts: Vec::new(),
+            rule_search: String::new(),
+            rule_editor: RuleEditorState::default(),
+            rule_editor_open: false,
+            rule_editor_error: None,
+            process_picker_open: false,
+            process_picker_search: String::new(),
+            process_picker_items: Vec::new(),
+            process_picker_selected: Vec::new(),
             audit_tx,
             audit_rx,
             dns_tx,
@@ -1035,6 +1125,7 @@ impl WagApp {
     fn render_page(&mut self, ui: &mut egui::Ui) {
         match self.page {
             UiPage::Connections => self.connections_page(ui),
+            UiPage::Rules => self.rules_page(ui),
             UiPage::Logs => self.logs_page(ui),
             UiPage::Dns => self.dns_page(ui),
             UiPage::Traffic => self.traffic_page(ui),

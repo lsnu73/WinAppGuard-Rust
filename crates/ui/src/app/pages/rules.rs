@@ -1,0 +1,1023 @@
+use super::super::*;
+use crate::design;
+
+fn program_file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| path.to_string())
+}
+
+fn collect_running_programs() -> Vec<ProcessPickerItem> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut items = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(processes) = processmon::snapshot_processes(now) {
+        for process in processes {
+            let Some(path) = process.path else {
+                continue;
+            };
+            let path = path.trim();
+            let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+            if path.is_empty()
+                || !Path::new(path)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            {
+                continue;
+            }
+            let key = path.to_ascii_lowercase();
+            if !seen.insert(key) {
+                continue;
+            }
+            let name = if process.name.trim().is_empty() {
+                program_file_name(path)
+            } else {
+                process.name.trim().to_string()
+            };
+            items.push(ProcessPickerItem {
+                pid: process.pid,
+                name,
+                path: path.to_string(),
+            });
+        }
+    }
+    items.sort_by(|left, right| {
+        left.name
+            .to_ascii_lowercase()
+            .cmp(&right.name.to_ascii_lowercase())
+            .then(left.path.to_ascii_lowercase().cmp(&right.path.to_ascii_lowercase()))
+    });
+    items
+}
+
+fn close_icon(ui: &mut egui::Ui, tooltip: &str) -> egui::Response {
+    let color = design::pal(ui).text2;
+    ui.add(
+        egui::Button::new(egui::RichText::new("×").size(20.0).color(color))
+            .frame(false)
+            .min_size(egui::Vec2::new(28.0, 28.0)),
+    )
+    .on_hover_text(tooltip)
+}
+
+fn render_general_tab(ui: &mut egui::Ui, editor: &mut RuleEditorState, lang: Lang) {
+    design::field_group(ui, |ui| {
+        design::field_inline_row(
+            ui,
+            lang.pick("规则名称", "Rule name"),
+            lang.pick("留空时自动生成", "Generated automatically when empty"),
+            72.0,
+            |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut editor.name)
+                        .hint_text(lang.pick("留空自动生成", "Generated if empty"))
+                        .char_limit(80)
+                        .desired_width(ui.available_width()),
+                );
+            },
+        );
+        design::field_row_divider(ui);
+        design::field_inline_row(
+            ui,
+            lang.pick("注释", "Comment"),
+            "",
+            72.0,
+            |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut editor.comment)
+                        .hint_text(lang.pick("可选", "Optional"))
+                        .desired_rows(2)
+                        .char_limit(500)
+                        .desired_width(ui.available_width()),
+                );
+            },
+        );
+        design::field_row_divider(ui);
+        design::field_inline_row(
+            ui,
+            lang.pick("分组", "Group"),
+            "",
+            72.0,
+            |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut editor.group)
+                        .hint_text(lang.pick("分组名称", "Group name"))
+                        .desired_width(ui.available_width()),
+                );
+            },
+        );
+    });
+    ui.add_space(8.0);
+    design::field_card_column(
+        ui,
+        lang.pick("动作", "Action"),
+        lang.pick(
+            "允许放行匹配流量；阻止拒绝匹配流量。",
+            "Allow permits matching traffic; block denies it.",
+        ),
+        |ui| {
+            egui::ComboBox::from_id_salt("rule_editor_action")
+                .width(220.0)
+                .selected_text(rule_action_label(&editor.action, lang))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut editor.action,
+                        "allow".to_string(),
+                        lang.pick("允许", "Allow"),
+                    );
+                    ui.selectable_value(
+                        &mut editor.action,
+                        "block".to_string(),
+                        lang.pick("阻止", "Block"),
+                    );
+                });
+        },
+    );
+    ui.add_space(8.0);
+    design::field_card_column(
+        ui,
+        lang.pick("方向", "Direction"),
+        lang.pick(
+            "仅出站阻止入站；仅入站阻止出站；双向不额外限制。出站匹配远端端口，入站匹配本地端口。",
+            "Outbound only blocks inbound; inbound only blocks outbound; both adds no restriction. Outbound uses remote ports, inbound uses local ports.",
+        ),
+        |ui| {
+            egui::ComboBox::from_id_salt("rule_editor_direction")
+                .width(220.0)
+                .selected_text(rule_direction_label(&editor.direction, lang))
+                .show_ui(ui, |ui| {
+                    for (value, label) in [
+                        ("outbound", lang.pick("仅出站", "Outbound only")),
+                        ("inbound", lang.pick("仅入站", "Inbound only")),
+                        ("both", lang.pick("双向", "Both")),
+                    ] {
+                        ui.selectable_value(&mut editor.direction, value.to_string(), label);
+                    }
+                });
+        },
+    );
+}
+
+fn render_rules_tab(ui: &mut egui::Ui, editor: &mut RuleEditorState, lang: Lang) {
+    let ip_examples = lang.pick(
+        "示例：\n192.168.1.1/24\n192.168.1.10-192.168.1.20\n203.0.113.9\n2001:db8::1/64\n支持单个 IP、CIDR 网段和起止范围；留空表示不限制，不能包含回环、组播或未指定地址。",
+        "Examples:\n192.168.1.1/24\n192.168.1.10-192.168.1.20\n203.0.113.9\n2001:db8::1/64\nSupports single IPs, CIDR ranges and start-end ranges; empty means any. Loopback, multicast and unspecified addresses are not allowed.",
+    );
+    design::field_card_column(
+        ui,
+        lang.pick("目标 IP", "Remote IPs"),
+        ip_examples,
+        |ui| {
+            ui.horizontal(|ui| {
+                if design::button(ui, lang.pick("添加 IP", "Add IP")).clicked() {
+                    editor.remote_ips.push(String::new());
+                }
+                if editor.remote_ips.is_empty() {
+                    ui.label(
+                        design::muted(lang.pick("未限制", "Any"))
+                            .color(design::pal(ui).text3),
+                    );
+                }
+            });
+            if !editor.remote_ips.is_empty() {
+                ui.add_space(4.0);
+                let mut remove_ip: Option<usize> = None;
+                for (index, value) in editor.remote_ips.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 70.0).max(120.0);
+                        let response = ui.add(
+                            egui::TextEdit::singleline(value)
+                                .hint_text(lang.pick(
+                                    "IP、CIDR 或起止范围",
+                                    "IP, CIDR or range",
+                                ))
+                                .char_limit(96)
+                                .desired_width(width),
+                        );
+                        if response.changed() {
+                            value.retain(|c| {
+                                c.is_ascii_hexdigit()
+                                    || c == '.'
+                                    || c == ':'
+                                    || c == '/'
+                                    || c == '-'
+                            });
+                        }
+                        if design::button(ui, lang.pick("移除", "Remove")).clicked() {
+                            remove_ip = Some(index);
+                        }
+                    });
+                    if !rule_ip_row_valid(value) {
+                        ui.colored_label(
+                            design::pal(ui).bad,
+                            lang.pick("IP 格式无效", "Invalid IP"),
+                        )
+                        .on_hover_text(lang.pick(
+                            "支持 IPv4/IPv6、CIDR（如 192.168.1.1/24）或起止范围；不能包含回环、组播或未指定地址",
+                            "Supports IPv4/IPv6, CIDR (e.g. 192.168.1.1/24) or start-end ranges; loopback, multicast and unspecified addresses are not allowed",
+                        ));
+                    }
+                }
+                if let Some(index) = remove_ip {
+                    editor.remote_ips.remove(index);
+                }
+            }
+        },
+    );
+    ui.add_space(8.0);
+    design::field_card_column(
+        ui,
+        lang.pick("协议 / 端口", "Protocol / ports"),
+        lang.pick(
+            "示例：TCP 443、TCP 8000-8100、UDP 53；留空表示不限制。",
+            "Examples: TCP 443, TCP 8000-8100, UDP 53; empty means any.",
+        ),
+        |ui| {
+            ui.horizontal(|ui| {
+                if design::button(ui, lang.pick("添加端口", "Add port")).clicked() {
+                    editor.port_rows.push(RulePortRow::default());
+                }
+                if editor.port_rows.is_empty() {
+                    ui.label(
+                        design::muted(lang.pick("未限制", "Any"))
+                            .color(design::pal(ui).text3),
+                    );
+                }
+            });
+            if !editor.port_rows.is_empty() {
+                ui.add_space(4.0);
+                let mut remove_port: Option<usize> = None;
+                for (index, row) in editor.port_rows.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt(("rule_port_protocol", index))
+                            .width(64.0)
+                            .selected_text(if row.protocol.eq_ignore_ascii_case("udp") {
+                                "UDP"
+                            } else {
+                                "TCP"
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut row.protocol, "tcp".to_string(), "TCP");
+                                ui.selectable_value(&mut row.protocol, "udp".to_string(), "UDP");
+                            });
+                        let from_response = ui.add(
+                            egui::TextEdit::singleline(&mut row.from)
+                                .hint_text(lang.pick("端口", "Port"))
+                                .char_limit(5)
+                                .desired_width(64.0),
+                        );
+                        if from_response.changed() {
+                            row.from.retain(|c| c.is_ascii_digit());
+                        }
+                        ui.label("-");
+                        let to_response = ui.add(
+                            egui::TextEdit::singleline(&mut row.to)
+                                .hint_text(lang.pick("到", "To"))
+                                .char_limit(5)
+                                .desired_width(64.0),
+                        );
+                        if to_response.changed() {
+                            row.to.retain(|c| c.is_ascii_digit());
+                        }
+                        if design::button(ui, lang.pick("移除", "Remove")).clicked() {
+                            remove_port = Some(index);
+                        }
+                    });
+                    if !rule_port_row_valid(row) {
+                        ui.colored_label(
+                            design::pal(ui).bad,
+                            lang.pick("端口范围无效", "Invalid port range"),
+                        )
+                        .on_hover_text(lang.pick(
+                            "起始端口 1-65535，结束端口可留空且不能小于起始端口",
+                            "Start must be 1-65535; end is optional and must not be smaller than start",
+                        ));
+                    }
+                }
+                if let Some(index) = remove_port {
+                    editor.port_rows.remove(index);
+                }
+            }
+        },
+    );
+}
+
+fn render_programs_tab(
+    ui: &mut egui::Ui,
+    editor: &mut RuleEditorState,
+    lang: Lang,
+    open_picker: &mut bool,
+) {
+    design::field_card_column(
+        ui,
+        lang.pick("生效软件", "Programs"),
+        lang.pick(
+            "选择这条规则适用的软件，或对所有软件生效。",
+            "Choose programs this rule applies to, or apply to all programs.",
+        ),
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(
+                    &mut editor.all_programs,
+                    lang.pick("对所有软件生效", "Apply to all programs"),
+                );
+                if editor.all_programs {
+                    editor.programs.clear();
+                } else {
+                    if design::button(ui, lang.pick("选择进程", "Pick process"))
+                        .on_hover_text(lang.pick(
+                            "从运行中的进程选择",
+                            "Pick from running processes",
+                        ))
+                        .clicked()
+                    {
+                        *open_picker = true;
+                    }
+                    if design::button(ui, lang.pick("浏览文件…", "Browse…"))
+                        .on_hover_text(lang.pick("选择可执行文件", "Choose executable file"))
+                        .clicked()
+                    {
+                        if let Some(path) = crate::file_dialog::pick_executable_file() {
+                            if !editor
+                                .programs
+                                .iter()
+                                .any(|p| p.eq_ignore_ascii_case(&path))
+                            {
+                                editor.programs.push(path);
+                            }
+                        }
+                    }
+                    ui.label(
+                        design::muted(format!(
+                            "{} {}",
+                            lang.pick("已选", "Selected"),
+                            editor.programs.len()
+                        ))
+                        .color(design::pal(ui).text3),
+                    );
+                }
+            });
+            if !editor.all_programs && !editor.programs.is_empty() {
+                ui.add_space(6.0);
+                let mut remove_program: Option<String> = None;
+                ui.horizontal_wrapped(|ui| {
+                    for path in &editor.programs {
+                        let label = format!("{} ×", program_file_name(path));
+                        let response = design::button(ui, label).on_hover_text(path.as_str());
+                        if response.clicked() {
+                            remove_program = Some(path.clone());
+                        }
+                    }
+                });
+                if let Some(path) = remove_program {
+                    editor.programs.retain(|p| !p.eq_ignore_ascii_case(&path));
+                }
+            }
+        },
+    );
+}
+
+impl WagApp {
+    pub(crate) fn rules_page(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let op_in_flight = self.op_in_flight;
+        let rules = self.rules.clone();
+        let conflicts = self.rules_conflicts.clone();
+        let rules_error = self.rules_error.clone();
+        let mut editor = self.rule_editor.clone();
+        let mut editor_open = self.rule_editor_open;
+        let mut editor_error = self.rule_editor_error.clone();
+        let mut rule_search = self.rule_search.clone();
+        let mut picker_open = self.process_picker_open;
+        let mut picker_search = self.process_picker_search.clone();
+        let mut picker_items = self.process_picker_items.clone();
+        let mut picker_selected = self.process_picker_selected.clone();
+        let mut open_picker = false;
+        let mut refresh_picker = false;
+        let mut pending: Vec<PendingAction> = Vec::new();
+        let mut close_editor = false;
+
+        let allow_count = rules.iter().filter(|r| r.action == "allow").count();
+        let block_count = rules.iter().filter(|r| r.action == "block").count();
+        let policy_count = rules.iter().filter(|r| r.kind == "policy").count();
+        design::stats_strip(
+            ui,
+            &[
+                design::stat(lang.pick("规则总数", "Total rules"), rules.len().to_string()),
+                design::stat_tone(
+                    lang.pick("允许", "Allowed"),
+                    allow_count.to_string(),
+                    design::Tone::Ok,
+                ),
+                design::stat_tone(
+                    lang.pick("阻止", "Blocked"),
+                    block_count.to_string(),
+                    design::Tone::Bad,
+                ),
+                design::stat(
+                    lang.pick("策略规则", "Policy rules"),
+                    policy_count.to_string(),
+                ),
+                design::stat_tone(
+                    lang.pick("冲突", "Conflicts"),
+                    conflicts.len().to_string(),
+                    if conflicts.is_empty() {
+                        design::Tone::Mute
+                    } else {
+                        design::Tone::Bad
+                    },
+                ),
+            ],
+        );
+
+        if let Some(err) = &rules_error {
+            ui.colored_label(
+                design::pal(ui).bad,
+                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
+            );
+            ui.add_space(8.0);
+        }
+
+        if !conflicts.is_empty() {
+            design::panel(ui, |ui| {
+                design::panel_head(ui, lang.pick("规则冲突", "Rule conflicts"), |_| {});
+                egui::ScrollArea::vertical()
+                    .id_salt("rule_conflicts_scroll")
+                    .max_height(120.0)
+                    .show(ui, |ui| {
+                        for conflict in &conflicts {
+                            let direction = match conflict.direction.as_str() {
+                                "outbound" => lang.pick("出站", "outbound"),
+                                "inbound" => lang.pick("入站", "inbound"),
+                                _ => lang.pick("双向", "both directions"),
+                            };
+                            ui.colored_label(
+                                design::pal(ui).warn,
+                                format!(
+                                    "{} ↔ {}（{}）",
+                                    conflict.allow_rule, conflict.block_rule, direction
+                                ),
+                            );
+                        }
+                    });
+            });
+            ui.add_space(12.0);
+        }
+
+        let mut edit_request: Option<RuleDto> = None;
+        let mut toggle_request: Option<(String, bool)> = None;
+        let mut delete_request: Option<String> = None;
+        let mut filtered: Vec<RuleDto> = rules
+            .iter()
+            .filter(|rule| rule_matches_search(rule, &rule_search))
+            .cloned()
+            .collect();
+        design::panel(ui, |ui| {
+            let full_width = ui.available_width();
+            let labels = [
+                lang.pick("名称", "Name"),
+                lang.pick("类型", "Kind"),
+                lang.pick("动作", "Action"),
+                lang.pick("方向", "Direction"),
+                lang.pick("生效软件", "Programs"),
+                lang.pick("目标 IP", "IPs"),
+                lang.pick("协议 / 端口", "Protocol / ports"),
+                lang.pick("分组", "Group"),
+                lang.pick("状态", "State"),
+                lang.pick("冲突", "Conflicts"),
+            ];
+            let widths = [
+                220.0, 64.0, 58.0, 80.0, 180.0, 140.0, 130.0, 80.0, 64.0, 54.0,
+            ];
+            let mut plan_slot: Option<TablePlan> = None;
+            design::panel_head(ui, lang.pick("规则列表", "Rules"), |ui| {
+                plan_slot = Some(head_table_plan(
+                    ui,
+                    lang,
+                    "rules_table",
+                    &labels,
+                    &widths,
+                    full_width,
+                ));
+                ui.add(
+                    egui::TextEdit::singleline(&mut rule_search)
+                        .hint_text(lang.pick(
+                            "搜索规则、程序、IP、端口或分组",
+                            "Search rules, programs, IPs, ports or groups",
+                        ))
+                        .desired_width(240.0),
+                );
+                if design::primary_button(ui, lang.pick("新建规则", "New rule")).clicked() {
+                    editor = RuleEditorState::default();
+                    editor_error = None;
+                    editor_open = true;
+                }
+            });
+            if filtered.is_empty() {
+                design::empty(ui, lang.pick("暂无匹配的规则。", "No matching rules yet."));
+            } else if let Some(plan) = plan_slot {
+                let conflict_count = |name: &str| {
+                    conflicts
+                        .iter()
+                        .filter(|conflict| {
+                            conflict.allow_rule.eq_ignore_ascii_case(name)
+                                || conflict.block_rule.eq_ignore_ascii_case(name)
+                        })
+                        .count()
+                };
+                render_plan_table_with(
+                    ui,
+                    lang,
+                    plan,
+                    &mut filtered,
+                    |rule, column| match column {
+                        0 => rule.name.clone(),
+                        1 => rule_kind_label(&rule.kind, lang).to_string(),
+                        2 => rule_action_label(&rule.action, lang).to_string(),
+                        3 => rule_direction_label(&rule.direction, lang).to_string(),
+                        4 => rule_programs_display(rule, lang),
+                        5 => rule_ips_display(rule, lang),
+                        6 => rule_ports_display(rule, lang),
+                        7 => rule.group.clone(),
+                        8 => rule.enabled.to_string(),
+                        _ => conflict_count(&rule.name).to_string(),
+                    },
+                    |ui, rule, column| match column {
+                        0 => {
+                            let tip = if rule.comment.trim().is_empty() {
+                                rule.name.clone()
+                            } else {
+                                format!("{}\n{}", rule.name, rule.comment)
+                            };
+                            design::label_with_tooltip(ui, design::mono(rule.name.clone()), tip);
+                        }
+                        1 => {
+                            ui.label(rule_kind_label(&rule.kind, lang));
+                        }
+                        2 => {
+                            let tone = if rule.action == "allow" {
+                                design::Tone::Ok
+                            } else {
+                                design::Tone::Bad
+                            };
+                            design::chip(ui, rule_action_label(&rule.action, lang), tone);
+                        }
+                        3 => {
+                            let direction = if rule.kind == "policy" {
+                                rule.direction.as_str()
+                            } else {
+                                "outbound"
+                            };
+                            ui.label(rule_direction_label(direction, lang));
+                        }
+                        4 => {
+                            design::hover_label(ui, rule_programs_display(rule, lang));
+                        }
+                        5 => {
+                            design::hover_label(ui, rule_ips_display(rule, lang));
+                        }
+                        6 => {
+                            design::hover_label(ui, rule_ports_display(rule, lang));
+                        }
+                        7 => {
+                            ui.label(rule.group.clone());
+                        }
+                        8 => {
+                            if rule.enabled {
+                                design::chip(ui, lang.pick("启用", "Enabled"), design::Tone::Ok);
+                            } else {
+                                design::chip(
+                                    ui,
+                                    lang.pick("已停用", "Disabled"),
+                                    design::Tone::Mute,
+                                );
+                            }
+                        }
+                        _ => {
+                            let count = conflict_count(&rule.name);
+                            if count > 0 {
+                                design::chip(ui, &count.to_string(), design::Tone::Bad);
+                            } else {
+                                ui.label(design::muted("—").color(design::pal(ui).text3));
+                            }
+                        }
+                    },
+                    |rule, response| {
+                        response.container_context_menu(|ui| {
+                            ui.set_min_width(170.0);
+                            let is_policy = rule.kind == "policy";
+                            if ui
+                                .add_enabled(
+                                    is_policy,
+                                    egui::Button::new(lang.pick("编辑规则", "Edit rule")),
+                                )
+                                .clicked()
+                                && is_policy
+                            {
+                                edit_request = Some(rule.clone());
+                                ui.close();
+                            }
+                            let toggle_label = if rule.enabled {
+                                lang.pick("停用规则", "Disable rule")
+                            } else {
+                                lang.pick("启用规则", "Enable rule")
+                            };
+                            if ui.button(toggle_label).clicked() {
+                                toggle_request = Some((rule.name.clone(), !rule.enabled));
+                                ui.close();
+                            }
+                            if ui.button(lang.pick("删除规则", "Delete rule")).clicked() {
+                                delete_request = Some(rule.name.clone());
+                                ui.close();
+                            }
+                        });
+                    },
+                    None,
+                );
+            }
+        });
+
+        if let Some(rule) = edit_request {
+            load_rule_editor(&mut editor, &rule);
+            editor_error = None;
+            editor_open = true;
+        }
+        if let Some((name, enabled)) = toggle_request {
+            pending.push(PendingAction {
+                command: RULES_SET_ENABLED,
+                params: json!({ "ruleName": name, "enabled": enabled }),
+                label: if enabled {
+                    lang.pick("启用规则", "Enable rule").to_string()
+                } else {
+                    lang.pick("停用规则", "Disable rule").to_string()
+                },
+            });
+        }
+        if let Some(name) = delete_request {
+            pending.push(PendingAction {
+                command: RULES_DELETE,
+                params: json!({ "ruleName": name }),
+                label: lang.pick("删除规则", "Delete rule").to_string(),
+            });
+        }
+
+        if editor_open {
+            let modal = egui::Modal::new(egui::Id::unique("wag_rule_editor_modal"))
+                .backdrop_color(egui::Color32::from_black_alpha(110))
+                .frame(
+                    egui::Frame::new()
+                        .fill(design::pal(ui).panel)
+                        .stroke(egui::Stroke::new(1.0, design::pal(ui).border))
+                        .inner_margin(egui::Margin::same(16))
+                        .corner_radius(egui::CornerRadius::same(6)),
+                )
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(520.0);
+                    let editing = editor.replace_name.is_some();
+                    ui.horizontal(|ui| {
+                        ui.label(design::title(if editing {
+                            lang.pick("编辑规则", "Edit rule")
+                        } else {
+                            lang.pick("新建规则", "New rule")
+                        }));
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if close_icon(ui, lang.pick("关闭", "Close")).clicked() {
+                                    close_editor = true;
+                                }
+                            },
+                        );
+                    });
+                    ui.add_space(10.0);
+                    let program_count = if editor.all_programs {
+                        lang.pick("全部", "All").to_string()
+                    } else {
+                        editor.programs.len().to_string()
+                    };
+                    let program_tab_label =
+                        format!("{} ({})", lang.pick("程序", "Programs"), program_count);
+                    let tabs = [
+                        (RuleEditorTab::General, lang.pick("通用", "General")),
+                        (RuleEditorTab::Rules, lang.pick("规则", "Rules")),
+                        (RuleEditorTab::Programs, program_tab_label.as_str()),
+                    ];
+                    editor.tab = tab_switch(ui, editor.tab, &tabs);
+                    ui.add_space(12.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("rule_editor_modal_scroll")
+                        .max_height(380.0)
+                        .show(ui, |ui| {
+                            ui.set_min_height(140.0);
+                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                            match editor.tab {
+                                RuleEditorTab::General => render_general_tab(ui, &mut editor, lang),
+                                RuleEditorTab::Rules => render_rules_tab(ui, &mut editor, lang),
+                                RuleEditorTab::Programs => {
+                                    render_programs_tab(ui, &mut editor, lang, &mut open_picker)
+                                }
+                            }
+                        });
+                    ui.add_space(8.0);
+                    if let Some(err) = &editor_error {
+                        ui.colored_label(design::pal(ui).bad, err);
+                        ui.add_space(4.0);
+                    }
+                    let footer_width = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(footer_width, 28.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if design::button(ui, lang.pick("取消", "Cancel")).clicked() {
+                                close_editor = true;
+                            }
+                            if design::button(ui, lang.pick("重置", "Reset")).clicked() {
+                                editor = RuleEditorState::default();
+                                editor_error = None;
+                            }
+                            let save_response = ui
+                                .add_enabled_ui(!op_in_flight, |ui| {
+                                    design::primary_button(
+                                        ui,
+                                        lang.pick("保存规则", "Save rule"),
+                                    )
+                                })
+                                .inner;
+                        if save_response.clicked() {
+                            if !editor.all_programs && editor.programs.is_empty() {
+                                editor.tab = RuleEditorTab::Programs;
+                                editor_error = Some(
+                                    lang.pick("至少选择一个程序", "Select at least one program")
+                                        .to_string(),
+                                );
+                            } else {
+                                match collect_rule_scopes(&editor.port_rows) {
+                                    Ok(scopes) => match collect_rule_ips(&editor.remote_ips) {
+                                        Ok(remote_ips) => {
+                                            let request = RulePolicyRequest {
+                                                replace_name: editor.replace_name.clone(),
+                                                name: if editor.name.trim().is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(editor.name.trim().to_string())
+                                                },
+                                                comment: if editor.comment.trim().is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(editor.comment.trim().to_string())
+                                                },
+                                                action: editor.action.clone(),
+                                                direction: editor.direction.clone(),
+                                                all_programs: editor.all_programs,
+                                                programs: if editor.all_programs {
+                                                    Vec::new()
+                                                } else {
+                                                    editor.programs.clone()
+                                                },
+                                                remote_ips,
+                                                scopes,
+                                                expiry: Some("permanent".to_string()),
+                                                group: editor.group.trim().to_string(),
+                                            };
+                                            pending.push(PendingAction {
+                                                command: RULES_SAVE_POLICY,
+                                                params: serde_json::to_value(request)
+                                                    .unwrap_or(Value::Null),
+                                                label: lang
+                                                    .pick("保存规则", "Save rule")
+                                                    .to_string(),
+                                            });
+                                            close_editor = true;
+                                        }
+                                        Err(err) => {
+                                            editor.tab = RuleEditorTab::Rules;
+                                            editor_error = Some(err);
+                                        }
+                                    },
+                                    Err(err) => {
+                                        editor.tab = RuleEditorTab::Rules;
+                                        editor_error = Some(err);
+                                    }
+                                }
+                            }
+                        }
+                        },
+                    );
+                });
+            if modal.should_close() || close_editor {
+                editor_open = false;
+                editor_error = None;
+                picker_open = false;
+            }
+        }
+
+        if open_picker && editor_open {
+            picker_items = collect_running_programs();
+            picker_selected = editor.programs.clone();
+            picker_search.clear();
+            picker_open = true;
+        }
+        let mut picker_confirm = false;
+        let mut picker_cancel = false;
+        if picker_open && editor_open {
+            let modal = egui::Modal::new(egui::Id::unique("wag_process_picker_modal"))
+                .backdrop_color(egui::Color32::from_black_alpha(110))
+                .frame(
+                    egui::Frame::new()
+                        .fill(design::pal(ui).panel)
+                        .stroke(egui::Stroke::new(1.0, design::pal(ui).border))
+                        .inner_margin(egui::Margin::same(16))
+                        .corner_radius(egui::CornerRadius::same(6)),
+                )
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(680.0);
+                    ui.horizontal(|ui| {
+                        ui.label(design::title(lang.pick(
+                            "选择运行中的进程",
+                            "Select running process",
+                        )));
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if close_icon(ui, lang.pick("关闭", "Close")).clicked() {
+                                    picker_cancel = true;
+                                }
+                            },
+                        );
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut picker_search)
+                                .hint_text(lang.pick(
+                                    "按进程名、PID 或路径搜索",
+                                    "Search by name, PID or path",
+                                ))
+                                .desired_width(280.0),
+                        );
+                        if design::button(ui, lang.pick("刷新", "Refresh")).clicked() {
+                            refresh_picker = true;
+                        }
+                        if design::button(ui, lang.pick("清空", "Clear")).clicked() {
+                            picker_selected.clear();
+                        }
+                        ui.label(
+                            design::muted(format!(
+                                "{} {}",
+                                lang.pick("已选", "Selected"),
+                                picker_selected.len()
+                            ))
+                            .color(design::pal(ui).text3),
+                        );
+                    });
+                    ui.add_space(8.0);
+                    let query = picker_search.trim().to_ascii_lowercase();
+                    let filtered: Vec<&ProcessPickerItem> = picker_items
+                        .iter()
+                        .filter(|item| {
+                            query.is_empty()
+                                || item.name.to_ascii_lowercase().contains(&query)
+                                || item.path.to_ascii_lowercase().contains(&query)
+                                || item.pid.to_string().contains(&query)
+                        })
+                        .collect();
+                    if filtered.is_empty() {
+                        ui.label(
+                            design::muted(lang.pick(
+                                "没有匹配的运行中进程。",
+                                "No matching running processes.",
+                            ))
+                            .color(design::pal(ui).text3),
+                        );
+                    } else {
+                        let available_width = ui.available_width();
+                        let table = egui_extras::TableBuilder::new(ui)
+                            .id_salt("process_picker_table")
+                            .striped(false)
+                            .resizable(true)
+                            .auto_shrink([false, false])
+                            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                            .max_scroll_height(320.0)
+                            .column(
+                                egui_extras::Column::initial(36.0)
+                                    .at_least(36.0)
+                                    .clip(true),
+                            )
+                            .column(
+                                egui_extras::Column::initial(160.0)
+                                    .at_least(80.0)
+                                    .clip(true),
+                            )
+                            .column(
+                                egui_extras::Column::initial(64.0)
+                                    .at_least(50.0)
+                                    .clip(true),
+                            )
+                            .column(
+                                egui_extras::Column::initial((available_width - 280.0).max(180.0))
+                                    .at_least(180.0)
+                                    .clip(true),
+                            );
+                        table
+                            .header(28.0, |mut header| {
+                                header.col(|_ui| {});
+                                header.col(|ui| {
+                                    ui.label(
+                                        design::hint(lang.pick("进程", "Process"))
+                                            .color(design::pal(ui).text2),
+                                    );
+                                });
+                                header.col(|ui| {
+                                    ui.label(
+                                        design::hint("PID").color(design::pal(ui).text2),
+                                    );
+                                });
+                                header.col(|ui| {
+                                    ui.label(
+                                        design::hint(lang.pick("路径", "Path"))
+                                            .color(design::pal(ui).text2),
+                                    );
+                                });
+                            })
+                            .body(|body| {
+                                body.rows(30.0, filtered.len(), |mut row| {
+                                    let item = filtered[row.index()];
+                                    let selected = picker_selected.iter().any(|path| {
+                                        path.eq_ignore_ascii_case(item.path.as_str())
+                                    });
+                                    row.col(|ui| {
+                                        let mut checked = selected;
+                                        if ui.checkbox(&mut checked, "").changed() {
+                                            if checked {
+                                                if !selected {
+                                                    picker_selected.push(item.path.clone());
+                                                }
+                                            } else {
+                                                picker_selected.retain(|path| {
+                                                    !path.eq_ignore_ascii_case(item.path.as_str())
+                                                });
+                                            }
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        design::truncated_label(
+                                            ui,
+                                            design::label(item.name.clone()),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        design::num_cell(ui, item.pid.to_string());
+                                    });
+                                    row.col(|ui| {
+                                        design::truncated_label(
+                                            ui,
+                                            design::mono(item.path.clone()),
+                                        );
+                                    });
+                                });
+                            });
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if design::primary_button(
+                            ui,
+                            lang.pick("确定选择", "Confirm selection"),
+                        )
+                        .clicked()
+                        {
+                            picker_confirm = true;
+                        }
+                        if design::button(ui, lang.pick("取消", "Cancel")).clicked() {
+                            picker_cancel = true;
+                        }
+                    });
+                });
+            if picker_confirm {
+                editor.programs = picker_selected.clone();
+                editor_error = None;
+                picker_open = false;
+            } else if picker_cancel || modal.should_close() {
+                picker_open = false;
+            }
+        }
+        if refresh_picker {
+            picker_items = collect_running_programs();
+        }
+
+        self.rule_editor = editor;
+        self.rule_editor_open = editor_open;
+        self.rule_editor_error = if editor_open { editor_error } else { None };
+        self.rule_search = rule_search;
+        self.process_picker_open = picker_open && editor_open;
+        self.process_picker_search = picker_search;
+        self.process_picker_items = picker_items;
+        self.process_picker_selected = if picker_open && editor_open {
+            picker_selected
+        } else {
+            Vec::new()
+        };
+        self.flush_actions(pending);
+    }
+}

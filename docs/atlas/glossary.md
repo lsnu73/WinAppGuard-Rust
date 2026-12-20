@@ -1,6 +1,6 @@
 # 术语表
 
-- 最后校验：2026-12-18
+- 最后校验：2026-12-20
 
 > 唯一作用「词 → 代码位置」；一行一实体；别名列收用户原话；锚不到代码的概念进 `README.md`「核心术语」。
 
@@ -44,7 +44,10 @@
 | 网络检测 | 「Suricata 检测」「eve.json 告警」 | `crates/svc/src/network_detect.rs:NetworkDetectionService` | 管理可选 Suricata 子进程、规则拼接、eve 增量读取与手动封禁的服务 | IDS 行为分析 |
 | 首次联网拦截询问 | 「首次请求弹窗」「first-request prompt」 | `crates/svc/src/first_request.rs:FirstRequestGuardService` | 白名单防火墙服务：默认拦截未放行程序出站并生成联网申请提示，支持开关、局域网放行与决策规则 | 联网权限；新程序隔离 |
 | 白名单防火墙 | 「防火墙开关」「默认拦截」「局域网流量」 | `crates/wfp/src/first_request.rs:FirstRequestSession` | 默认拦截全部出站，仅放行内置系统进程、持久 Allow 规则与用户开启的局域网范围的动态 WFP 会话 | 严格模式、普通 Allow/Block 规则 |
-| 目标IP规则 | 「仅允许目标」「remote_ip 规则」 | `crates/rules/src/model.rs:Rule::new_program_target` | 同时匹配程序路径与远端 IP 的规则；Allow 表示仅允许该目标，Block 表示仅阻止该目标 | 程序整规则、IP 黑名单 |
+| 策略规则 | 「对所有软件生效的规则」「多软件/IP/端口规则」「方向限制规则」 | `crates/rules/src/model.rs:Rule::new_policy` | 通用规则：多程序或全软件、目标 IP 范围、协议端口、出站/入站方向与允许/阻止动作，按条件展开为 WFP 过滤器并提示冲突 | 旧程序整规则、目标IP规则、严格模式 |
+| 目标IP范围 | 「192.168.1.1/24」「起止 IP 范围」 | `crates/contracts/src/iprange.rs:parse_ip_range_entry` | 单 IP、CIDR 或起止地址的规范化条目，拒绝回环/组播/未指定等禁止地址 | 旧单远端 IP 规则字段 |
+| 功能总控 | 「总控中心」「功能开关表」 | `crates/contracts/src/features.rs:TOGGLEABLE_FEATURES` | 健康度页中展示可开关模块状态并通过统一写命令启停功能的能力 | 模块宿主启停；设置页单功能开关 |
+| 目标IP规则 | 「仅允许目标」「remote_ip 规则」 | `crates/rules/src/model.rs:Rule::new_program_target` | 同时匹配程序路径与远端 IP 的规则；Allow 表示仅允许该目标，Block 表示仅阻止该目标 | 程序整规则、IP 黑名单、策略规则 |
 | 主题模式 | 「跟随系统」「浅色/深色主题」 | `crates/ui/src/theme.rs:ThemeMode` | 界面主题三档（Auto/Light/Dark），Auto 读取系统 AppsUseLightTheme | 仅深色切换 |
 | 设计令牌 | 「design.rs」「色板」「design tokens」 | `crates/ui/src/design.rs:Palette` | 浅/深双色板与通用界面组件的唯一定义来源，所有页面经 `design::*` 取色与排版 | 页面内写死的颜色与布局 |
 | 事件链裁决 | 「误报/已解决/允许/阻断」 | `crates/incidents/src/export.rs:verdict_incident` | 对事件链追加 verdict 节点/边并更新状态的显式裁决 | 告警已读/抑制 |
@@ -58,7 +61,7 @@
 | DNS TTL 追踪 | 「TTL tracker」「short/suspicious」 | `crates/dnsmon/src/ttl.rs:TtlTracker` | UDP/53 DNS 响应域名最小 TTL 聚合；短 <=60s，suspicious=短且 IP 变化或 TTL 差 >=60 | 缓存命中本身 |
 | 独立 DNS 监控 | 「独立可选 DNS 监控」 | `crates/svc/src/dns_monitor.rs:DnsMonitorService` | 默认关闭的独立 Npcap 会话，统计 DNS 绕过与 TTL，仅保存开关、不落原始报文 | 流量统计/审计 DNS 记录 |
 | IP 归属 | 「Team Cymru」「whois.cymru.com」 | `crates/ui/src/ip_ownership.rs:IpOwnershipService` | 默认关闭的界面后台 WHOIS 查询，仅发送公网 IP，结果缓存后用于远端 IP tooltip | 本地地址判定/未开启 |
-| 健康度 | 「health page」 | `crates/ui/src/app/pages/health.rs:health_page` | 只读汇总进程监控、DNS 绕过/TTL、检测摘要与模块健康，模块状态区分已关闭/未采集/异常/停止 | 联网权限/设置页 |
+| 健康度 | 「health page」 | `crates/ui/src/app/pages/health.rs:health_page` | 只读汇总进程监控、DNS 绕过/TTL、检测摘要与模块健康，并提供功能总控开关，模块状态区分已关闭/未采集/异常/停止 | 联网权限/设置页 |
 | 程序画像 | 「Program profile」 | `crates/processmon/src/profile.rs:ProgramProfile` | 服务端记录程序路径/首次最近时间/运行次数/子进程/端口/域名/LOLBin 规则，供联网权限页聚合；界面不再单独展示画像页 | 进程表快照；联网权限 |
 | 虚拟网卡过滤 | 「virtual adapter filter」 | `crates/lan/src/environment.rs:is_virtual_adapter` | 按名称/描述关键词排除虚拟适配器（VPN 保留），用于局域网抓包与主动扫描 | 流量统计网卡选择 |
 | 主动扫描 | 「Scan now」 | `crates/lan/src/scan.rs:scan_lan` | 按适配器掩码有界枚举（<=1024）并 ICMP 探测+读 ARP 表，服务后台单飞执行可停止 | 被动抓包设备发现 |

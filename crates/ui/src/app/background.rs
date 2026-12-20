@@ -32,6 +32,8 @@ impl WagApp {
             match msg.result {
                 Ok(view) => {
                     self.rules_revision = view.revision;
+                    self.rules = view.rules;
+                    self.rules_conflicts = view.conflicts;
                     self.rules_error = None;
                 }
                 Err(err) => self.rules_error = Some(err),
@@ -292,6 +294,9 @@ impl WagApp {
         let mut op_finished = false;
         while let Ok(msg) = self.op_rx.try_recv() {
             self.op_in_flight = false;
+            if let Some(feature) = msg.feature_toggle.as_deref() {
+                self.reset_feature_input_sync(feature);
+            }
             self.push_toast(msg.success, msg.message);
             op_finished = true;
         }
@@ -363,7 +368,9 @@ impl WagApp {
         if dns_monitor_visible && start(&mut self.scheduler, RefreshTask::DnsMonitor) {
             self.spawn_dns_monitor_query();
         }
-        if self.page == UiPage::Profiles && start(&mut self.scheduler, RefreshTask::Profiles) {
+        if (self.page == UiPage::Profiles || self.page == UiPage::Rules)
+            && start(&mut self.scheduler, RefreshTask::Profiles)
+        {
             self.spawn_profiles_query();
         }
     }
@@ -578,8 +585,60 @@ impl WagApp {
                 Err(err) => format!("{}: {err}", action.label),
             };
             let success = message.ends_with(": OK");
-            OpMsg { success, message }
+            OpMsg {
+                success,
+                message,
+                feature_toggle: None,
+            }
         });
+    }
+
+    pub(crate) fn spawn_feature_toggle(&mut self, feature: &str, enabled: bool) {
+        let lang = self.lang;
+        let label = feature_switch_action_label(feature, enabled, lang);
+        let feature_id = feature.to_string();
+        let request = FeatureSwitchRequest {
+            feature: feature_id.clone(),
+            enabled,
+        };
+        let params = serde_json::to_value(request).unwrap_or_else(|_| {
+            json!({
+                "feature": feature_id,
+                "enabled": enabled,
+            })
+        });
+        self.spawn_op(move || {
+            let message = match elevation::send_command(SET_FEATURE_ENABLED, params) {
+                Ok(resp) if resp.ok => format!("{label}: OK"),
+                Ok(resp) => {
+                    let detail = resp
+                        .message
+                        .or(resp.error_code)
+                        .unwrap_or_else(|| "未知错误".to_string());
+                    format!("{label}: {detail}")
+                }
+                Err(err) => format!("{label}: {err}"),
+            };
+            let success = message.ends_with(": OK");
+            OpMsg {
+                success,
+                message,
+                feature_toggle: Some(feature_id),
+            }
+        });
+    }
+
+    pub(crate) fn reset_feature_input_sync(&mut self, feature: &str) {
+        match feature {
+            "audit" => self.audit_input_synced = false,
+            "dns" => self.dns_input_synced = false,
+            "antiscan" => self.antiscan_input_synced = false,
+            "lan" => self.lan_input_synced = false,
+            "ids" => self.ids_input_synced = false,
+            "network" => self.network_input_synced = false,
+            "incidents" => self.incidents_settings_synced = false,
+            _ => {}
+        }
     }
 
     pub(crate) fn spawn_cleanup_test_data(&mut self) {
@@ -660,6 +719,7 @@ impl WagApp {
             OpMsg {
                 success,
                 message: format!("{label}: {}", notes.join("；")),
+                feature_toggle: None,
             }
         });
     }

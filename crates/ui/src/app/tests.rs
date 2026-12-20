@@ -172,7 +172,7 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
 
     #[test]
     fn pages_have_unique_non_empty_titles_in_both_languages() {
-        assert_eq!(UiPage::ALL.len(), 11);
+        assert_eq!(UiPage::ALL.len(), 12);
         for lang in Lang::ALL {
             let titles: Vec<&str> = UiPage::ALL.iter().map(|p| p.title(lang)).collect();
             assert!(titles.iter().all(|t| !t.is_empty()));
@@ -435,6 +435,7 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
             group: "work".to_string(),
             enabled: true,
             remote_ip: None,
+            ..Default::default()
         }];
         assert_eq!(collect_groups(&rules), vec!["work".to_string()]);
         assert!(group_matches("work", "work"));
@@ -1180,6 +1181,142 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
         assert_eq!(module_display_name("storage", Lang::En), "storage");
         assert_eq!(module_display_name("unknown-module", Lang::Zh), "未知模块");
         assert_eq!(module_display_name("unknown-module", Lang::En), "unknown-module");
+    }
+
+    #[test]
+    fn feature_toggle_labels_are_localized() {
+        assert_eq!(feature_toggle_button_label(true, Lang::Zh), "关闭");
+        assert_eq!(feature_toggle_button_label(false, Lang::Zh), "启用");
+        assert_eq!(feature_toggle_button_label(true, Lang::En), "Disable");
+        assert_eq!(feature_toggle_button_label(false, Lang::En), "Enable");
+        assert_eq!(
+            feature_switch_action_label("antiscan", true, Lang::Zh),
+            "开启反扫描"
+        );
+        assert_eq!(
+            feature_switch_action_label("ids", false, Lang::Zh),
+            "关闭IDS 入侵检测"
+        );
+        assert_eq!(
+            feature_switch_action_label("ids", true, Lang::En),
+            "Enable ids"
+        );
+    }
+
+    #[test]
+    fn rule_editor_parsers_and_labels_cover_policy_fields() {
+        let rows = vec![
+            RulePortRow {
+                protocol: "tcp".to_string(),
+                from: "443".to_string(),
+                to: String::new(),
+            },
+            RulePortRow {
+                protocol: "tcp".to_string(),
+                from: "8000".to_string(),
+                to: "8100".to_string(),
+            },
+            RulePortRow {
+                protocol: "udp".to_string(),
+                from: "53".to_string(),
+                to: String::new(),
+            },
+        ];
+        assert_eq!(
+            collect_rule_scopes(&rows).unwrap(),
+            vec![
+                "tcp-443-443".to_string(),
+                "tcp-8000-8100".to_string(),
+                "udp-53-53".to_string()
+            ]
+        );
+        assert!(!rule_port_row_valid(&RulePortRow {
+            protocol: "tcp".to_string(),
+            from: "9000".to_string(),
+            to: "8000".to_string(),
+        }));
+        assert!(!rule_port_row_valid(&RulePortRow {
+            protocol: "tcp".to_string(),
+            from: "0".to_string(),
+            to: String::new(),
+        }));
+        assert!(!rule_port_row_valid(&RulePortRow {
+            protocol: "tcp".to_string(),
+            from: String::new(),
+            to: "443".to_string(),
+        }));
+        assert_eq!(
+            collect_rule_ips(&[
+                "203.0.113.9".to_string(),
+                "2001:db8::1".to_string(),
+                "192.168.1.1/24".to_string(),
+                "203.0.113.9".to_string(),
+                String::new(),
+            ])
+            .unwrap(),
+            vec![
+                "203.0.113.9".to_string(),
+                "2001:db8::1".to_string(),
+                "192.168.1.0/24".to_string()
+            ]
+        );
+        assert!(collect_rule_ips(&["not-an-ip".to_string()]).is_err());
+        assert!(collect_rule_ips(&["127.0.0.1".to_string()]).is_err());
+        assert!(collect_rule_ips(&["192.168.1.0/33".to_string()]).is_err());
+        assert!(rule_ip_row_valid("203.0.113.9"));
+        assert!(rule_ip_row_valid("192.168.1.1/24"));
+        assert!(rule_ip_row_valid("192.168.1.10-192.168.1.20"));
+        assert!(!rule_ip_row_valid("203.0.113.999"));
+        assert!(!rule_ip_row_valid("127.0.0.1/24"));
+        assert_eq!(
+            port_rows_from_scopes(&["tcp-443-443".to_string(), "udp-53-54".to_string()]),
+            vec![
+                RulePortRow {
+                    protocol: "tcp".to_string(),
+                    from: "443".to_string(),
+                    to: String::new(),
+                },
+                RulePortRow {
+                    protocol: "udp".to_string(),
+                    from: "53".to_string(),
+                    to: "54".to_string(),
+                }
+            ]
+        );
+        assert_eq!(rule_direction_label("inbound", Lang::Zh), "仅入站");
+        assert_eq!(rule_direction_label("both", Lang::En), "Both");
+        assert_eq!(rule_expiry_label("", Lang::Zh), "永久");
+        assert_eq!(rule_expiry_label("30m", Lang::En), "30 min");
+        let rule = RuleDto {
+            name: "p".to_string(),
+            kind: "policy".to_string(),
+            action: "allow".to_string(),
+            programs: vec![r"C:\Apps\Browser.exe".to_string()],
+            remote_ips: vec!["203.0.113.9".to_string()],
+            scopes: vec!["tcp-443-443".to_string()],
+            direction: "outbound".to_string(),
+            enabled: true,
+            ..Default::default()
+        };
+        assert_eq!(rule_programs_display(&rule, Lang::Zh), "Browser.exe");
+        assert_eq!(rule_ips_display(&rule, Lang::Zh), "203.0.113.9");
+        assert_eq!(rule_ports_display(&rule, Lang::Zh), "TCP 443");
+        assert!(rule_matches_search(&rule, "browser"));
+        assert!(rule_matches_search(&rule, "tcp-443"));
+        assert!(!rule_matches_search(&rule, "nomatch"));
+        let mut editor = RuleEditorState::default();
+        load_rule_editor(&mut editor, &rule);
+        assert_eq!(editor.replace_name.as_deref(), Some("p"));
+        assert_eq!(editor.programs, rule.programs);
+        assert_eq!(editor.remote_ips, rule.remote_ips);
+        assert_eq!(
+            editor.port_rows,
+            vec![RulePortRow {
+                protocol: "tcp".to_string(),
+                from: "443".to_string(),
+                to: String::new(),
+            }]
+        );
     }
 
     fn sample_network_alert(id: &str, confidence: i32, category: &str) -> NetworkAlertDto {

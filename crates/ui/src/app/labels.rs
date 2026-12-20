@@ -59,6 +59,283 @@ pub(crate) fn module_state_text(state: ModuleState, lang: Lang) -> &'static str 
     }
 }
 
+pub(crate) fn feature_toggle_button_label(enabled: bool, lang: Lang) -> &'static str {
+    if enabled {
+        lang.pick("关闭", "Disable")
+    } else {
+        lang.pick("启用", "Enable")
+    }
+}
+
+pub(crate) fn feature_switch_action_label(feature: &str, enabled: bool, lang: Lang) -> String {
+    let name = module_display_name(feature, lang);
+    match (lang, enabled) {
+        (Lang::Zh, true) => format!("开启{name}"),
+        (Lang::Zh, false) => format!("关闭{name}"),
+        (Lang::En, true) => format!("Enable {name}"),
+        (Lang::En, false) => format!("Disable {name}"),
+    }
+}
+
+pub(crate) fn rule_kind_label(kind: &str, lang: Lang) -> &'static str {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "program" => lang.pick("程序", "Program"),
+        "ip" => "IP",
+        "policy" => lang.pick("策略", "Policy"),
+        _ => lang.pick("其他", "Other"),
+    }
+}
+
+pub(crate) fn rule_action_label(action: &str, lang: Lang) -> &'static str {
+    if action.trim().eq_ignore_ascii_case("allow") {
+        lang.pick("允许", "Allow")
+    } else {
+        lang.pick("阻止", "Block")
+    }
+}
+
+pub(crate) fn rule_direction_label(direction: &str, lang: Lang) -> &'static str {
+    match direction.trim().to_ascii_lowercase().as_str() {
+        "inbound" => lang.pick("仅入站", "Inbound only"),
+        "both" => lang.pick("双向", "Both"),
+        _ => lang.pick("仅出站", "Outbound only"),
+    }
+}
+
+pub(crate) fn rule_expiry_label(expiry: &str, lang: Lang) -> String {
+    match expiry.trim() {
+        "" | "permanent" | "never" => lang.pick("永久", "Permanent").to_string(),
+        "30m" => lang.pick("30 分钟", "30 min").to_string(),
+        "2h" => lang.pick("2 小时", "2 hours").to_string(),
+        "next-boot" => lang.pick("下次重启", "Next boot").to_string(),
+        other if other.starts_with("自动解除=重启@") => {
+            lang.pick("重启后解除", "Until reboot").to_string()
+        }
+        other if other.starts_with("自动解除=") => lang.pick("限时解除", "Timed").to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn program_display_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| path.to_string())
+}
+
+pub(crate) fn rule_programs_display(rule: &RuleDto, lang: Lang) -> String {
+    match rule.kind.trim().to_ascii_lowercase().as_str() {
+        "policy" => {
+            if rule.all_programs {
+                lang.pick("所有软件", "All programs").to_string()
+            } else if rule.programs.is_empty() {
+                "—".to_string()
+            } else {
+                rule.programs
+                    .iter()
+                    .map(|path| program_display_name(path))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        }
+        "program" => program_display_name(&rule.value),
+        "ip" => lang.pick("所有软件", "All programs").to_string(),
+        _ => rule.value.clone(),
+    }
+}
+
+pub(crate) fn rule_ips_display(rule: &RuleDto, lang: Lang) -> String {
+    match rule.kind.trim().to_ascii_lowercase().as_str() {
+        "policy" => {
+            if rule.remote_ips.is_empty() {
+                lang.pick("全部 IP", "Any IP").to_string()
+            } else {
+                rule.remote_ips.join(", ")
+            }
+        }
+        "ip" => rule.value.clone(),
+        _ => rule
+            .remote_ip
+            .clone()
+            .filter(|ip| !ip.trim().is_empty())
+            .unwrap_or_else(|| lang.pick("全部 IP", "Any IP").to_string()),
+    }
+}
+
+pub(crate) fn rule_scope_human(token: &str, lang: Lang) -> String {
+    let token = token.trim();
+    if token.is_empty() {
+        return lang.pick("全部", "Any").to_string();
+    }
+    let parts: Vec<&str> = token.split('-').collect();
+    if parts.len() >= 3 {
+        let protocol = parts[0].to_ascii_uppercase();
+        let from = parts[1];
+        let to = parts[2];
+        if from == to {
+            return format!("{protocol} {from}");
+        }
+        return format!("{protocol} {from}-{to}");
+    }
+    token.to_string()
+}
+
+pub(crate) fn rule_ports_display(rule: &RuleDto, lang: Lang) -> String {
+    if rule.kind.trim().eq_ignore_ascii_case("policy") {
+        if rule.scopes.is_empty() {
+            lang.pick("全部", "Any").to_string()
+        } else {
+            rule.scopes
+                .iter()
+                .map(|token| rule_scope_human(token, lang))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    } else {
+        rule_scope_human(&rule.scope, lang)
+    }
+}
+
+pub(crate) fn rule_ip_row_valid(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    contracts::parse_ip_range_entry(trimmed).is_ok()
+}
+
+pub(crate) fn collect_rule_ips(rows: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let trimmed = row.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed = contracts::parse_ip_range_entry(trimmed)
+            .map_err(|err| format!("第 {} 个目标 IP：{err}", index + 1))?;
+        if !out.contains(&parsed.normalized) {
+            out.push(parsed.normalized);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn rule_port_row_validation(row: &RulePortRow) -> Result<Option<String>, String> {
+    let from_text = row.from.trim();
+    let to_text = row.to.trim();
+    if from_text.is_empty() && to_text.is_empty() {
+        return Ok(None);
+    }
+    if from_text.is_empty() {
+        return Err("端口起始值不能为空。".to_string());
+    }
+    let from: u16 = from_text
+        .parse()
+        .map_err(|_| format!("端口不合法：{from_text}"))?;
+    let to: u16 = if to_text.is_empty() {
+        from
+    } else {
+        to_text
+            .parse()
+            .map_err(|_| format!("端口不合法：{to_text}"))?
+    };
+    if from == 0 || to == 0 || from > to {
+        return Err(format!("端口范围不合法：{from_text}-{to_text}"));
+    }
+    let protocol = if row.protocol.eq_ignore_ascii_case("udp") {
+        "udp"
+    } else {
+        "tcp"
+    };
+    Ok(Some(format!("{protocol}-{from}-{to}")))
+}
+
+pub(crate) fn rule_port_row_valid(row: &RulePortRow) -> bool {
+    rule_port_row_validation(row).is_ok()
+}
+
+pub(crate) fn collect_rule_scopes(rows: &[RulePortRow]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let Some(encoded) = rule_port_row_validation(row)
+            .map_err(|err| format!("第 {} 个端口项：{err}", index + 1))?
+        else {
+            continue;
+        };
+        if !out.contains(&encoded) {
+            out.push(encoded);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn port_rows_from_scopes(scopes: &[String]) -> Vec<RulePortRow> {
+    scopes
+        .iter()
+        .filter_map(|token| {
+            let parts: Vec<&str> = token.split('-').collect();
+            if parts.len() < 3 {
+                return None;
+            }
+            Some(RulePortRow {
+                protocol: parts[0].to_ascii_lowercase(),
+                from: parts[1].to_string(),
+                to: if parts[1] == parts[2] {
+                    String::new()
+                } else {
+                    parts[2].to_string()
+                },
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn load_rule_editor(editor: &mut RuleEditorState, rule: &RuleDto) {
+    editor.tab = RuleEditorTab::General;
+    editor.replace_name = Some(rule.name.clone());
+    editor.name = rule.name.clone();
+    editor.comment = rule.comment.clone();
+    editor.action = if rule.action.eq_ignore_ascii_case("block") {
+        "block".to_string()
+    } else {
+        "allow".to_string()
+    };
+    editor.direction = if rule.direction.trim().is_empty() {
+        "outbound".to_string()
+    } else {
+        rule.direction.clone()
+    };
+    editor.all_programs = rule.all_programs;
+    editor.programs = rule.programs.clone();
+    editor.remote_ips = rule.remote_ips.clone();
+    editor.port_rows = port_rows_from_scopes(&rule.scopes);
+    editor.group = rule.group.clone();
+}
+
+pub(crate) fn rule_matches_search(rule: &RuleDto, query: &str) -> bool {
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let fields = [
+        rule.name.clone(),
+        rule.kind.clone(),
+        rule.value.clone(),
+        rule.action.clone(),
+        rule.scope.clone(),
+        rule.group.clone(),
+        rule.remote_ip.clone().unwrap_or_default(),
+        rule.programs.join(" "),
+        rule.remote_ips.join(" "),
+        rule.scopes.join(" "),
+        rule.direction.clone(),
+    ];
+    fields
+        .iter()
+        .any(|field| field.to_ascii_lowercase().contains(&query))
+}
+
 pub(crate) fn severity_color(severity: &str) -> egui::Color32 {
     match severity.trim().to_ascii_lowercase().as_str() {
         "critical" | "high" => TRAFFIC_WARN_COLOR,

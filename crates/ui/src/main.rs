@@ -3,6 +3,7 @@ mod autostart;
 mod cli;
 mod design;
 mod elevation;
+mod file_dialog;
 mod i18n;
 mod icon;
 mod ip_ownership;

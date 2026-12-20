@@ -2611,6 +2611,7 @@ dependencies = [
  "eframe",
  "egui_extras",
  "incidents",
+ "processmon",
  "protected",
  "serde",
  "serde_json",

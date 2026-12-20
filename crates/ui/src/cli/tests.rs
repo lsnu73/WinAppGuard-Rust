@@ -369,6 +369,7 @@
                 state: contracts::ModuleState::Running,
                 detail: "ok".to_string(),
                 restarts: 0,
+                enabled: None,
             }],
             block_rule_count: 2,
             allow_rule_count: 1,

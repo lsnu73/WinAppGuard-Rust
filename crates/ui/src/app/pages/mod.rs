@@ -12,6 +12,7 @@ pub(super) mod ids;
 pub(super) mod network_detection;
 pub(super) mod incidents;
 pub(super) mod first_request;
+pub(super) mod rules;
 pub(super) mod settings;
 
 /// 页面内列表切换标签条；返回点击后的选中项。

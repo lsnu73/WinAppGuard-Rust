@@ -543,6 +543,7 @@ mod tests {
                 group: String::new(),
                 enabled: true,
                 remote_ip: None,
+                ..Default::default()
             },
             RuleDto {
                 name: "a".to_string(),
@@ -554,6 +555,7 @@ mod tests {
                 group: String::new(),
                 enabled: true,
                 remote_ip: None,
+                ..Default::default()
             },
             RuleDto {
                 name: "o".to_string(),
@@ -565,6 +567,7 @@ mod tests {
                 group: String::new(),
                 enabled: true,
                 remote_ip: None,
+                ..Default::default()
             },
             RuleDto {
                 name: "ip".to_string(),
@@ -576,6 +579,7 @@ mod tests {
                 group: String::new(),
                 enabled: true,
                 remote_ip: None,
+                ..Default::default()
             },
         ];
         assert_eq!(

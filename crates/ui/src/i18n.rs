@@ -7,6 +7,7 @@ pub enum Lang {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Text {
     NavConnections,
+    NavRules,
     NavTraffic,
     NavHealth,
     NavProfiles,
@@ -87,6 +88,8 @@ impl Lang {
         match (self, key) {
             (Self::Zh, Text::NavConnections) => "网络连接",
             (Self::En, Text::NavConnections) => "Connections",
+            (Self::Zh, Text::NavRules) => "规则",
+            (Self::En, Text::NavRules) => "Rules",
             (Self::Zh, Text::NavTraffic) => "流量统计",
             (Self::En, Text::NavTraffic) => "Traffic",
             (Self::Zh, Text::NavHealth) => "健康度",
@@ -207,6 +210,7 @@ mod tests {
         use Text::*;
         let all = [
             NavConnections,
+            NavRules,
             NavTraffic,
             NavProtection,
             NavLogs,
