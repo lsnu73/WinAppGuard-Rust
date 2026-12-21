@@ -1131,11 +1131,14 @@
         assert_eq!(net.settings.rule_profile, "standard");
         assert_eq!(net.settings.retention_days, 3);
         assert!(!net.status.running, "未安装 Suricata 时不应运行");
-        assert!(
-            net.status.suricata_path.is_none() || net.status.last_error.is_some(),
-            "缺少可执行文件时 suricata_path 为空；存在可执行文件但缺规则时记录 last_error"
-        );
         assert!(!net.status.rules_ready);
+        if net.status.suricata_path.is_none() || !net.status.rules_ready {
+            assert!(
+                net.status.last_error.is_none(),
+                "缺少可执行文件或规则时由诊断字段提示，不记录界面 last_error: {:?}",
+                net.status
+            );
+        }
         assert!(!net.status.rules_dir.is_empty());
         assert!(!net.status.suricata_candidates.is_empty());
 

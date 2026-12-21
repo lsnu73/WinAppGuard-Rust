@@ -125,7 +125,7 @@
 
 - **INV-021** IDS 与网络被动检测默认关闭，外部分析引擎/规则缺失或无权限时必须降级为状态与日志而不阻断控制面；检测只处理协议元数据/告警记录，不读取或保存载荷；告警仅提供手动封禁入口，不得自动创建持久拦截。
   - 违反代价：默认开启会常驻占用内存/句柄/子进程并违背低内存目标；缺组件崩溃会拖垮防火墙核心；保存载荷侵犯隐私；自动封禁会造成误断网且无用户确认。
-  - 强制点：`crates/svc/src/ids_service.rs:IdsService` 默认 `IdsSettingsDto.enabled=false` 且无启用时不评估；`crates/svc/src/network_detect.rs:NetworkDetectionService` 默认 `NetworkDetectionSettingsDto.enabled=false`，Suricata exe/规则缺失仅设置 `last_error`；`crates/svc/src/network_block.rs:NetworkBlockService` 仅在显式 `write.network-detection.block`/`write.ids.block` 时写动态 WFP 过滤器；`crates/svc/src/process.rs:ProcessService` 仅观察 TCP 元数据；`crates/netdetect/src/eve.rs:parse_eve_line` 只解析告警元数据字段。
+  - 强制点：`crates/svc/src/ids_service.rs:IdsService` 默认 `IdsSettingsDto.enabled=false` 且无启用时不评估；`crates/svc/src/network_detect.rs:NetworkDetectionService` 默认 `NetworkDetectionSettingsDto.enabled=false`，Suricata exe 或规则缺失仅保持停止与诊断字段、不写 `last_error`；`crates/svc/src/network_block.rs:NetworkBlockService` 仅在显式 `write.network-detection.block`/`write.ids.block` 时写动态 WFP 过滤器；`crates/svc/src/process.rs:ProcessService` 仅观察 TCP 元数据；`crates/netdetect/src/eve.rs:parse_eve_line` 只解析告警元数据字段。
   - 代码索引：见 [features/IDS检测/IDS检测.md](features/IDS检测/IDS检测.md)、[features/网络检测/网络检测.md](features/网络检测/网络检测.md)
   - 修订缘由：空 —— 未修订
 

@@ -25,7 +25,12 @@ fn win_http_error(action: &str) -> String {
 }
 
 #[cfg(windows)]
-fn download_https_to_file(host: &str, path: &str, dest: &Path) -> Result<u64, String> {
+fn download_https_to_file(
+    host: &str,
+    path: &str,
+    dest: &Path,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
     use windows_sys::Win32::Networking::WinHttp::*;
 
     fn wide(text: &str) -> Vec<u16> {
@@ -132,6 +137,21 @@ fn download_https_to_file(host: &str, path: &str, dest: &Path) -> Result<u64, St
     if status != 200 {
         return Err(format!("规则服务器返回 HTTP {status}"));
     }
+    let mut content_length: u32 = 0;
+    let mut content_length_size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: 输出缓冲为 u32 且长度正确；失败时按未知总大小处理。
+    let has_length = unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            (&mut content_length as *mut u32).cast(),
+            &mut content_length_size,
+            std::ptr::null_mut(),
+        )
+    };
+    let total_size = (has_length != 0 && content_length > 0).then_some(u64::from(content_length));
+    on_progress(0, total_size);
     let file = std::fs::File::create(dest)
         .map_err(|err| format!("创建下载文件失败: {err}"))?;
     let mut writer = std::io::BufWriter::new(file);
@@ -161,6 +181,7 @@ fn download_https_to_file(host: &str, path: &str, dest: &Path) -> Result<u64, St
         writer
             .write_all(&buffer[..read as usize])
             .map_err(|err| format!("写入下载文件失败: {err}"))?;
+        on_progress(total, total_size);
     }
     writer
         .flush()
@@ -169,20 +190,34 @@ fn download_https_to_file(host: &str, path: &str, dest: &Path) -> Result<u64, St
 }
 
 #[cfg(not(windows))]
-fn download_https_to_file(_host: &str, _path: &str, _dest: &Path) -> Result<u64, String> {
+fn download_https_to_file(
+    _host: &str,
+    _path: &str,
+    _dest: &Path,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
+    on_progress(0, None);
     Err("当前平台不支持 HTTPS 下载".to_string())
 }
 
-pub(crate) fn download_et_rules(dest: &Path) -> Result<u64, String> {
+pub(crate) fn download_et_rules_with_progress(
+    dest: &Path,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|err| format!("创建下载目录失败: {err}"))?;
     }
     let _ = std::fs::remove_file(dest);
-    let result = download_https_to_file(ET_RULES_HOST, ET_RULES_PATH, dest);
+    let result = download_https_to_file(ET_RULES_HOST, ET_RULES_PATH, dest, on_progress);
     if result.is_err() {
         let _ = std::fs::remove_file(dest);
     }
     result
+}
+
+#[allow(dead_code)]
+pub(crate) fn download_et_rules(dest: &Path) -> Result<u64, String> {
+    download_et_rules_with_progress(dest, &mut |_, _| {})
 }
 
 #[cfg(test)]

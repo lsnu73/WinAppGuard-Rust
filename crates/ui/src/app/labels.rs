@@ -669,6 +669,83 @@ pub(crate) fn network_capture_selected_label(
     }
 }
 
+pub(crate) fn is_missing_rules_error_message(message: &str) -> bool {
+    let text = message.trim();
+    text.contains("missing rules file")
+        || text.contains("missing full rules file")
+        || text.contains("no rule files")
+}
+
+pub(crate) fn network_missing_rules_toast(
+    lang: Lang,
+    rules_ready: bool,
+    rules_dir: &str,
+    missing_rule_files: &[String],
+) -> String {
+    let title = if rules_ready {
+        lang.pick(
+            "部分 Suricata 规则分类缺失：",
+            "Some Suricata rule categories missing: ",
+        )
+    } else {
+        lang.pick(
+            "缺少 Suricata 规则文件：",
+            "Suricata rule files missing: ",
+        )
+    };
+    let dir = rules_dir.trim();
+    let mut message = format!("{title}{dir}");
+    let missing: Vec<&str> = missing_rule_files
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .collect();
+    if !missing.is_empty() {
+        message.push_str(&format!(" ({})", missing.join(", ")));
+    }
+    message
+}
+
+pub(crate) fn download_percent(received: u64, total: u64) -> Option<u32> {
+    if total == 0 {
+        return None;
+    }
+    let percent = (u128::from(received.min(total)) * 100 / u128::from(total)) as u32;
+    Some(percent.min(100))
+}
+
+pub(crate) fn rules_download_button_label(
+    lang: Lang,
+    state: Option<RulesDownloadSnapshot>,
+) -> String {
+    let Some(state) = state else {
+        return lang
+            .pick(
+                "自动下载并安装 ET Open 规则",
+                "Download and install ET Open rules",
+            )
+            .to_string();
+    };
+    if state.installing {
+        return lang
+            .pick("正在安装 ET Open 规则…", "Installing ET Open rules…")
+            .to_string();
+    }
+    let received = format_bytes(state.received);
+    match state.total.and_then(|total| download_percent(state.received, total).map(|p| (p, total))) {
+        Some((percent, total)) if lang == Lang::Zh => format!(
+            "正在下载 ET Open 规则… {percent}%（{received} / {}）",
+            format_bytes(total)
+        ),
+        Some((percent, total)) => format!(
+            "Downloading ET Open rules… {percent}% ({received} / {})",
+            format_bytes(total)
+        ),
+        None if lang == Lang::Zh => format!("正在下载 ET Open 规则… {received}"),
+        None => format!("Downloading ET Open rules… {received}"),
+    }
+}
+
 pub(crate) fn network_category_label(category: &str, lang: Lang) -> &'static str {
     match category {
         "malware" => lang.pick("恶意软件", "Malware"),

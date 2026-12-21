@@ -48,7 +48,7 @@
 - 文档地址：https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz（固定版本路径，2026-12-21 核实返回 200、约 5.7MB）
 - 认证与密钥管理：无需认证。
 - 超时 / 重试 / 限流：UI WinHTTP 连接/发送 5 秒、读取 30 秒超时；单文件上限 64MB；失败提示且保留已安装规则，不自动重试。
-- 已知怪癖：压缩包内为 `rules/emerging-<分类>.rules` 等文件，需映射为 `rules/standard/<category>.rules`；`emerging-misc.rules` 映射 `other`；固定 `suricata-7.0.3` 路径需随 Suricata 规则版本升级更新。
+- 已知怪癖：压缩包内为 `rules/emerging-<分类>.rules` 等文件，需映射为 `rules/standard/<category>.rules`；`emerging-misc.rules` 映射 `other`；固定 `suricata-7.0.3` 路径需随 Suricata 规则版本升级更新；下载进度依赖 `Content-Length`，响应未提供时界面只显示已下载字节数。
 - 降级方案：下载或导入失败保留原规则并展示错误；状态通过 `rulesReady`/`missingRuleFiles`/`rulesDir` 暴露缺失项。
 - 对接的功能：[网络检测](features/网络检测/网络检测.md)
 

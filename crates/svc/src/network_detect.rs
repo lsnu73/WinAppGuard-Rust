@@ -273,7 +273,10 @@ impl NetworkDetectionService {
                 let message = format!("准备 Suricata 规则失败: {err}");
                 let mut runtime = self.lock_runtime();
                 runtime.preparing = false;
-                runtime.last_error = Some(message.clone());
+                // 规则缺失属于可补全的组件缺失，由诊断字段与界面提示呈现，不写入 last_error。
+                if !is_missing_rules_error(&message) {
+                    runtime.last_error = Some(message.clone());
+                }
                 return Err(message);
             }
         };
@@ -635,7 +638,7 @@ impl NetworkDetectionService {
         self.persist();
         if normalized.enabled {
             if let Err(err) = self.start_runtime() {
-                if err != MISSING_SURICATA_ERROR {
+                if err != MISSING_SURICATA_ERROR && !is_missing_rules_error(&err) {
                     let mut runtime = self.lock_runtime();
                     runtime.last_error = Some(err);
                 }
@@ -664,7 +667,7 @@ impl NetworkDetectionService {
         );
         if self.lock_state().settings.enabled {
             if let Err(err) = self.start_runtime() {
-                if err != MISSING_SURICATA_ERROR {
+                if err != MISSING_SURICATA_ERROR && !is_missing_rules_error(&err) {
                     let mut runtime = self.lock_runtime();
                     runtime.last_error = Some(err);
                 }
@@ -701,7 +704,7 @@ impl NetworkDetectionService {
         );
         if self.lock_state().settings.enabled {
             if let Err(err) = self.start_runtime() {
-                if err != MISSING_SURICATA_ERROR {
+                if err != MISSING_SURICATA_ERROR && !is_missing_rules_error(&err) {
                     let mut runtime = self.lock_runtime();
                     runtime.last_error = Some(err);
                 }
@@ -883,6 +886,13 @@ fn build_service_rules_plan(
     let ips = threatfox_dir.join("threatfox-ips.txt");
     let domains = threatfox_dir.join("threatfox-domains.b64");
     Ok(plan.with_threatfox_datasets(Some(&ips), Some(&domains)))
+}
+
+/// 规则缺失是可补全的配置状态，不应当作引擎运行错误留在界面最近错误中。
+fn is_missing_rules_error(message: &str) -> bool {
+    message.contains("missing rules file")
+        || message.contains("missing full rules file")
+        || message.contains("no rule files")
 }
 
 fn rules_availability(

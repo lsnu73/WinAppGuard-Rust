@@ -823,6 +823,88 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
     }
 
     #[test]
+    fn rules_download_button_label_shows_progress_and_install_stage() {
+        assert_eq!(
+            rules_download_button_label(Lang::Zh, None),
+            "自动下载并安装 ET Open 规则"
+        );
+        assert_eq!(
+            rules_download_button_label(Lang::En, None),
+            "Download and install ET Open rules"
+        );
+        assert_eq!(download_percent(0, 0), None);
+        assert_eq!(download_percent(0, 100), Some(0));
+        assert_eq!(download_percent(50, 100), Some(50));
+        assert_eq!(download_percent(1, 3), Some(33));
+        assert_eq!(download_percent(150, 100), Some(100));
+
+        let half = RulesDownloadSnapshot {
+            received: 512 * 1024,
+            total: Some(1024 * 1024),
+            installing: false,
+        };
+        assert_eq!(
+            rules_download_button_label(Lang::Zh, Some(half)),
+            "正在下载 ET Open 规则… 50%（512.0 KB / 1.0 MB）"
+        );
+        assert_eq!(
+            rules_download_button_label(Lang::En, Some(half)),
+            "Downloading ET Open rules… 50% (512.0 KB / 1.0 MB)"
+        );
+
+        let unknown_total = RulesDownloadSnapshot {
+            received: 1024,
+            total: None,
+            installing: false,
+        };
+        assert_eq!(
+            rules_download_button_label(Lang::Zh, Some(unknown_total)),
+            "正在下载 ET Open 规则… 1.0 KB"
+        );
+        let installing = RulesDownloadSnapshot {
+            received: 1024,
+            total: Some(1024),
+            installing: true,
+        };
+        assert_eq!(
+            rules_download_button_label(Lang::Zh, Some(installing)),
+            "正在安装 ET Open 规则…"
+        );
+    }
+
+    #[test]
+    fn network_missing_rules_toast_and_error_classification() {
+        let missing = vec!["all.rules".to_string()];
+        assert_eq!(
+            network_missing_rules_toast(Lang::Zh, false, r"C:\data\rules", &missing),
+            r"缺少 Suricata 规则文件：C:\data\rules (all.rules)"
+        );
+        assert_eq!(
+            network_missing_rules_toast(Lang::En, false, r"C:\data\rules", &missing),
+            r"Suricata rule files missing: C:\data\rules (all.rules)"
+        );
+        let partial = vec!["dns.rules".to_string(), "other.rules".to_string()];
+        assert_eq!(
+            network_missing_rules_toast(Lang::Zh, true, r"C:\data\rules", &partial),
+            r"部分 Suricata 规则分类缺失：C:\data\rules (dns.rules, other.rules)"
+        );
+        assert_eq!(
+            network_missing_rules_toast(Lang::Zh, false, r"C:\data\rules", &[]),
+            r"缺少 Suricata 规则文件：C:\data\rules"
+        );
+        assert!(is_missing_rules_error_message(
+            r"准备 Suricata 规则失败: missing rules file: missing full rules file: C:\rules\all.rules"
+        ));
+        assert!(is_missing_rules_error_message(
+            r"准备 Suricata 规则失败: no rule files: C:\rules"
+        ));
+        assert!(!is_missing_rules_error_message(
+            "准备 Suricata 规则失败: I/O error: access denied"
+        ));
+        assert!(!is_missing_rules_error_message("写入生效规则失败: denied"));
+    }
+
+    #[test]
     fn traffic_byte_formatting() {
         assert_eq!(format_bytes(0), "0 B");
         assert_eq!(format_bytes(1), "1 B");

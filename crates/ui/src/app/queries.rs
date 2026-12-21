@@ -558,10 +558,21 @@ impl WagApp {
                 "Download and install ET Open rules",
             )
             .to_string();
-        self.spawn_op(move || {
+        let progress = RulesDownloadProgress::new();
+        let worker_progress = progress.clone();
+        let spawned = self.spawn_op(move || {
             let paths = AppPaths::from_env();
             let dest = crate::download::et_rules_download_path(paths.local_data_dir());
-            let result = crate::download::download_et_rules(&dest).and_then(|_| {
+            let result = crate::download::download_et_rules_with_progress(
+                &dest,
+                &mut |received, total| {
+                    worker_progress.update_download(received, total);
+                    request_ui_repaint();
+                },
+            )
+            .and_then(|_| {
+                worker_progress.mark_installing();
+                request_ui_repaint();
                 let params = json!({"sourcePath": dest.to_string_lossy()});
                 elevation::send_command(IMPORT_NETWORK_RULES, params).and_then(|resp| {
                     if resp.ok {
@@ -587,6 +598,9 @@ impl WagApp {
                 },
             }
         });
+        if spawned {
+            self.network_rules_download = Some(progress);
+        }
     }
 
     pub(crate) fn spawn_first_request_query(&mut self) {

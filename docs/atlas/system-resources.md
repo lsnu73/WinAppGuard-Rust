@@ -1,6 +1,6 @@
 # 系统资源清单
 
-- 最后校验：2026-12-18
+- 最后校验：2026-12-22
 - 适用项目类型：C 端客户端（桌面 App + Windows 服务）
 
 > 登记本机新增 / 修改 / 占用的全部资源，用于排障、隐私、卸载与迁移；服务端部署归 getting-started。未核实项标 `?`。
@@ -29,7 +29,7 @@
 | `%ProgramData%\WinAppGuard\` | 服务数据根目录，含状态与日志子目录 | `StorageModule::start` 调 `ensure_service_dirs`，或 `FileLog::new` 创建日志目录 | 运行日志与后续状态文件需要保留 | 设置页测试数据清理删除生成文件但保留受保护模式与 `winappguard.db*`；其余可手动清理 |
 | `%ProgramData%\WinAppGuard\logs\` | 服务按天日志 `service-YYYYMMDD.log` | `FileLog::new("service", ...)` | 排障需要时保留 | 设置页测试数据清理删除日志目录；超过 14 天的日志由 `cleanup_old` 清理 |
 | `%LOCALAPPDATA%\WinAppGuard\` | 界面本地数据目录 | `WagApp::new` 调 `ensure_local_dirs` | 设置文件所在目录 | 设置页测试数据清理删除除 `settings.json` 外的条目；其余可手动清理 |
-| `%LOCALAPPDATA%\WinAppGuard\downloads\emerging.rules.tar.gz` | ET Open 规则包自动下载缓存 | 网络检测页点击「自动下载并安装 ET Open 规则」时由 `download_et_rules` 创建/覆盖 | 否 | 设置页测试数据清理或手动清理 |
+| `%LOCALAPPDATA%\WinAppGuard\downloads\emerging.rules.tar.gz` | ET Open 规则包自动下载缓存 | 网络检测页点击「自动下载并安装 ET Open 规则」时由 `download_et_rules_with_progress` 创建/覆盖 | 否 | 设置页测试数据清理或手动清理 |
 | %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言、主题模式（auto/light/dark，兼容旧 dark）、IP 归属开关/隐私提示确认标记，schema 外壳 JSON；旧新程序提醒/自动阻止字段仅保留反序列化兼容并固定写回 false | 用户在设置页修改或保存界面设置时写入 | 保留用户偏好 | 否 |
 | %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | 旧版新程序首次/最近联网记录、基线/已知与通知标记；新版本不再读写该文件 | 仅历史版本创建并遗留 | 否，可由用户手动清理或保留参考 | 设置页测试数据清理或手动清理 |
 | %LOCALAPPDATA%\WinAppGuard\ui-state.json | 预留的界面状态文件路径 | 当前代码只定义 `AppPaths::ui_state_file`，未写入 | 否（预留） | 尚未创建 |

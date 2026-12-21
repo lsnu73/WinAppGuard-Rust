@@ -101,6 +101,42 @@ use super::*;
     }
 
     #[test]
+    fn missing_rules_stays_stopped_without_status_error() {
+        let (base, _shared, _placeholder) = service_with_shared("missing-rules");
+        let paths = AppPaths::with_roots(base.join("svc"), base.join("local"));
+        let log = FileLog::new("test", paths.service_logs_dir(), 1);
+        let fake_exe = base.join("suricata.exe");
+        std::fs::write(&fake_exe, b"MZ").unwrap();
+        let service = NetworkDetectionService::new_with_exe(
+            &paths,
+            log.clone(),
+            Arc::new(NetworkBlockService::new(log)),
+            Some(fake_exe),
+        );
+        let settings = NetworkDetectionSettingsDto {
+            enabled: true,
+            rule_profile: "full".to_string(),
+            ..NetworkDetectionSettingsDto::default()
+        };
+        let view = service.configure(&settings);
+        assert!(!view.status.running);
+        assert!(!view.status.rules_ready);
+        assert!(view
+            .status
+            .missing_rule_files
+            .contains(&"all.rules".to_string()));
+        assert!(view.status.last_error.is_none(), "{:?}", view.status);
+        assert!(is_missing_rules_error(
+            "准备 Suricata 规则失败: missing rules file: missing full rules file: C:\\rules\\all.rules"
+        ));
+        assert!(is_missing_rules_error(
+            "准备 Suricata 规则失败: no rule files: C:\\rules"
+        ));
+        assert!(!is_missing_rules_error("写入生效规则失败: disk full"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn ingest_eve_line_classifies_cooldown_ack_and_clear() {
         let (base, _shared, service) = service_with_shared("ingest");
         let now = 1_795_871_107_000;

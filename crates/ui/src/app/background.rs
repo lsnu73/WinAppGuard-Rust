@@ -299,6 +299,7 @@ impl WagApp {
         let mut op_finished = false;
         while let Ok(msg) = self.op_rx.try_recv() {
             self.op_in_flight = false;
+            self.network_rules_download = None;
             if let Some(feature) = msg.feature_toggle.as_deref() {
                 self.reset_feature_input_sync(feature);
             }
@@ -525,7 +526,7 @@ impl WagApp {
         }
     }
 
-    pub(crate) fn spawn_op<F>(&mut self, work: F)
+    pub(crate) fn spawn_op<F>(&mut self, work: F) -> bool
     where
         F: FnOnce() -> OpMsg + Send + 'static,
     {
@@ -536,7 +537,7 @@ impl WagApp {
                     .pick("请等待当前操作完成", "Another operation is still running")
                     .to_string(),
             );
-            return;
+            return false;
         }
         self.op_in_flight = true;
         let tx = self.op_tx.clone();
@@ -557,6 +558,7 @@ impl WagApp {
                     .to_string(),
             );
         }
+        spawned
     }
 
     pub(crate) fn schedule_auto_save(&mut self, action: PendingAction) {

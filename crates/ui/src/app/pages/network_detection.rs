@@ -130,7 +130,7 @@ impl WagApp {
                 .last_error
                 .as_deref()
                 .map(str::trim)
-                .filter(|err| !err.is_empty())
+                .filter(|err| !err.is_empty() && !is_missing_rules_error_message(err))
             {
                 ui.colored_label(
                     design::pal(ui).bad,
@@ -151,14 +151,34 @@ impl WagApp {
         let mut pick_rules = false;
         let mut auto_download_rules = false;
         let mut restart_network = false;
+        let download_state = self
+            .network_rules_download
+            .as_ref()
+            .map(RulesDownloadProgress::snapshot);
+        let rules_downloading = download_state.is_some();
+        let download_button_label = rules_download_button_label(lang, download_state);
         if let Some(view) = view.as_ref() {
             let status = &view.status;
             let engine_stopped = status.enabled && !status.running && !status.preparing;
             let suricata_missing = status.enabled && status.suricata_path.is_none();
             let rules_missing = status.enabled
                 && (!status.rules_ready || !status.missing_rule_files.is_empty());
+            if rules_missing {
+                let message = network_missing_rules_toast(
+                    lang,
+                    status.rules_ready,
+                    &status.rules_dir,
+                    &status.missing_rule_files,
+                );
+                if self.network_rules_missing_toast.as_deref() != Some(message.as_str()) {
+                    self.push_toast(false, message.clone());
+                    self.network_rules_missing_toast = Some(message);
+                }
+            } else {
+                self.network_rules_missing_toast = None;
+            }
             if engine_stopped || suricata_missing || rules_missing {
-                let op_busy = self.op_in_flight;
+                let op_busy = self.op_in_flight || rules_downloading;
                 design::panel(ui, |ui| {
                     let palette = design::pal(ui);
                     design::panel_head(
@@ -252,14 +272,8 @@ impl WagApp {
                             ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
                                 ui.add_enabled_ui(!op_busy, |ui| {
-                                    if design::primary_button(
-                                        ui,
-                                        lang.pick(
-                                            "自动下载并安装 ET Open 规则",
-                                            "Download and install ET Open rules",
-                                        ),
-                                    )
-                                    .clicked()
+                                    if design::primary_button(ui, download_button_label.clone())
+                                        .clicked()
                                     {
                                         auto_download_rules = true;
                                     }

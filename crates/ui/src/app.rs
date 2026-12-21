@@ -53,6 +53,8 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod background;
@@ -492,6 +494,48 @@ pub(crate) struct OpMsg {
     feature_toggle: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct RulesDownloadSnapshot {
+    pub received: u64,
+    pub total: Option<u64>,
+    pub installing: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RulesDownloadProgress {
+    received: Arc<AtomicU64>,
+    total: Arc<AtomicU64>,
+    installing: Arc<AtomicBool>,
+}
+
+impl RulesDownloadProgress {
+    pub(crate) fn new() -> Self {
+        Self {
+            received: Arc::new(AtomicU64::new(0)),
+            total: Arc::new(AtomicU64::new(0)),
+            installing: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub(crate) fn update_download(&self, received: u64, total: Option<u64>) {
+        self.received.store(received, Ordering::Relaxed);
+        self.total.store(total.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    pub(crate) fn mark_installing(&self) {
+        self.installing.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn snapshot(&self) -> RulesDownloadSnapshot {
+        let total = self.total.load(Ordering::Relaxed);
+        RulesDownloadSnapshot {
+            received: self.received.load(Ordering::Relaxed),
+            total: (total > 0).then_some(total),
+            installing: self.installing.load(Ordering::Relaxed),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Toast {
     success: bool,
@@ -763,6 +807,8 @@ pub struct WagApp {
     network_block_target_input: String,
     network_block_minutes_input: u32,
     network_selected_alert: Option<String>,
+    network_rules_missing_toast: Option<String>,
+    network_rules_download: Option<RulesDownloadProgress>,
     incidents_view: Option<IncidentsView>,
     incidents_error: Option<String>,
     incidents_settings_synced: bool,
@@ -1049,6 +1095,8 @@ impl WagApp {
             network_block_target_input: String::new(),
             network_block_minutes_input: 10,
             network_selected_alert: None,
+            network_rules_missing_toast: None,
+            network_rules_download: None,
             incidents_view: None,
             incidents_error: None,
             incidents_settings_synced: false,
