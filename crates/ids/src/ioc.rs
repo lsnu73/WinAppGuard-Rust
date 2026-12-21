@@ -1,7 +1,10 @@
 //! ThreatFox 本地 IOC 库（只读 CSV 快照，离线匹配 IP / 域名 / 哈希）。
 
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
 use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// 一条 IOC 命中结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,16 +16,15 @@ pub struct IocMatch {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct IocEntry {
-    ioc: String,
-    threat_type: String,
+    threat_type: Arc<str>,
     confidence: i32,
 }
 
 impl IocEntry {
-    fn to_match(&self) -> IocMatch {
+    fn to_match(&self, ioc: &str) -> IocMatch {
         IocMatch {
-            ioc: self.ioc.clone(),
-            threat_type: self.threat_type.clone(),
+            ioc: ioc.to_string(),
+            threat_type: self.threat_type.to_string(),
             confidence: self.confidence,
         }
     }
@@ -192,6 +194,9 @@ pub struct ThreatFoxIocStore {
     min_confidence: i32,
     source_unix_ms: Option<i64>,
     bad_lines: usize,
+    /// 文件加载只记录路径，重过滤时重新流式读取，避免把几十 MB 原文常驻内存。
+    source_path: Option<PathBuf>,
+    /// 仅内存文本加载（测试/合成快照）保留原文以支持 reload。
     last_text: Option<String>,
 }
 
@@ -210,52 +215,64 @@ impl ThreatFoxIocStore {
             min_confidence: 75,
             source_unix_ms: None,
             bad_lines: 0,
+            source_path: None,
             last_text: None,
         }
     }
 
-    /// 从文件加载 CSV 快照；读取或解析失败时保留旧库与旧阈值。
-    pub fn load_csv(
-        &mut self,
-        path: &std::path::Path,
-        min_confidence: i32,
-    ) -> Result<usize, IocError> {
-        let text = std::fs::read_to_string(path)?;
-        self.install_text(text, min_confidence)
+    fn install_parsed(&mut self, parsed: ParsedStore, min_confidence: i32) -> usize {
+        let count = parsed.total();
+        self.ip = parsed.ip;
+        self.domain = parsed.domain;
+        self.hash = parsed.hash;
+        self.source_unix_ms = parsed.source_unix_ms;
+        self.bad_lines = parsed.bad_lines;
+        self.min_confidence = min_confidence;
+        count
+    }
+
+    /// 从文件加载 CSV 快照；流式读取不保留原文，失败时保留旧库与旧阈值。
+    pub fn load_csv(&mut self, path: &Path, min_confidence: i32) -> Result<usize, IocError> {
+        let parsed = parse_csv_file(path, min_confidence)?;
+        let count = self.install_parsed(parsed, min_confidence);
+        self.source_path = Some(path.to_path_buf());
+        self.last_text = None;
+        Ok(count)
     }
 
     /// 从内存 CSV 文本加载（测试/合成快照）；失败时保留旧库。
     pub fn load_csv_str(&mut self, csv: &str, min_confidence: i32) -> Result<usize, IocError> {
-        self.install_text(csv.to_string(), min_confidence)
-    }
-
-    fn install_text(&mut self, text: String, min_confidence: i32) -> Result<usize, IocError> {
-        let parsed = parse_csv_text(&text, min_confidence)?;
-        let count = parsed.total();
-        self.ip = parsed.ip;
-        self.domain = parsed.domain;
-        self.hash = parsed.hash;
-        self.source_unix_ms = parsed.source_unix_ms;
-        self.bad_lines = parsed.bad_lines;
-        self.min_confidence = min_confidence;
-        self.last_text = Some(text);
+        let parsed = parse_csv_text(csv, min_confidence)?;
+        let count = self.install_parsed(parsed, min_confidence);
+        self.source_path = None;
+        self.last_text = Some(csv.to_string());
         Ok(count)
     }
 
-    /// 按上次加载的文本与新阈值重新过滤；失败时保留旧库与旧阈值。
+    /// 按上次加载的来源与新阈值重新过滤；失败时保留旧库与旧阈值。
     pub fn reload(&mut self, min_confidence: i32) -> Result<usize, IocError> {
-        let Some(text) = self.last_text.clone() else {
+        let parsed = if let Some(path) = self.source_path.clone() {
+            parse_csv_file(&path, min_confidence)?
+        } else if let Some(text) = self.last_text.clone() {
+            parse_csv_text(&text, min_confidence)?
+        } else {
             return Err(IocError::NotLoaded);
         };
-        let parsed = parse_csv_text(&text, min_confidence)?;
-        let count = parsed.total();
-        self.ip = parsed.ip;
-        self.domain = parsed.domain;
-        self.hash = parsed.hash;
-        self.source_unix_ms = parsed.source_unix_ms;
-        self.bad_lines = parsed.bad_lines;
-        self.min_confidence = min_confidence;
-        Ok(count)
+        Ok(self.install_parsed(parsed, min_confidence))
+    }
+
+    /// 释放已加载的 IOC 库与来源缓存（功能关闭时调用）。
+    pub fn clear(&mut self) {
+        self.ip.clear();
+        self.ip.shrink_to_fit();
+        self.domain.clear();
+        self.domain.shrink_to_fit();
+        self.hash.clear();
+        self.hash.shrink_to_fit();
+        self.source_unix_ms = None;
+        self.bad_lines = 0;
+        self.source_path = None;
+        self.last_text = None;
     }
 
     /// 最近一次成功加载中累计的坏行数。
@@ -283,14 +300,15 @@ impl ThreatFoxIocStore {
     /// 精确匹配 IPv4（也接受 `ip:port` 形式的查询，但只取 IP 部分）。
     pub fn match_ip(&self, ip: &str) -> Option<IocMatch> {
         let addr = parse_query_ip(ip)?;
-        self.ip.get(&addr).map(IocEntry::to_match)
+        let entry = self.ip.get(&addr)?;
+        Some(entry.to_match(&addr.to_string()))
     }
 
     /// 匹配域名：精确匹配或子域匹配（`host == ioc` 或 `host.ends_with(".ioc")`）。
     pub fn match_domain(&self, domain: &str) -> Option<IocMatch> {
         let host = normalize_query_domain(domain)?;
         if let Some(entry) = self.domain.get(&host) {
-            return Some(entry.to_match());
+            return Some(entry.to_match(&host));
         }
         let mut search = host.as_str();
         while let Some(pos) = search.find('.') {
@@ -299,7 +317,7 @@ impl ThreatFoxIocStore {
                 break;
             }
             if let Some(entry) = self.domain.get(suffix) {
-                return Some(entry.to_match());
+                return Some(entry.to_match(suffix));
             }
             search = suffix;
         }
@@ -307,42 +325,94 @@ impl ThreatFoxIocStore {
     }
 }
 
-fn parse_csv_text(csv: &str, min_confidence: i32) -> Result<ParsedStore, IocError> {
-    let csv = csv.strip_prefix('\u{feff}').unwrap_or(csv);
-    let mut store = ParsedStore {
-        ip: HashMap::new(),
-        domain: HashMap::new(),
-        hash: HashMap::new(),
-        source_unix_ms: None,
-        bad_lines: 0,
-    };
-    let mut columns: Option<Columns> = None;
+fn parse_csv_file(path: &Path, min_confidence: i32) -> Result<ParsedStore, IocError> {
+    let file = std::fs::File::open(path)?;
+    let mut parser = CsvParser::new(min_confidence);
+    for line in BufReader::new(file).lines() {
+        parser.process_line(&line?);
+    }
+    parser.finish()
+}
 
-    for raw_line in csv.lines() {
+fn parse_csv_text(csv: &str, min_confidence: i32) -> Result<ParsedStore, IocError> {
+    let mut parser = CsvParser::new(min_confidence);
+    for line in csv.lines() {
+        parser.process_line(line);
+    }
+    parser.finish()
+}
+
+struct CsvParser {
+    store: ParsedStore,
+    columns: Option<Columns>,
+    min_confidence: i32,
+    threat_types: HashMap<String, Arc<str>>,
+}
+
+impl CsvParser {
+    fn new(min_confidence: i32) -> Self {
+        Self {
+            store: ParsedStore {
+                ip: HashMap::new(),
+                domain: HashMap::new(),
+                hash: HashMap::new(),
+                source_unix_ms: None,
+                bad_lines: 0,
+            },
+            columns: None,
+            min_confidence,
+            threat_types: HashMap::new(),
+        }
+    }
+
+    fn intern_threat_type(&mut self, raw: &str) -> Arc<str> {
+        if let Some(existing) = self.threat_types.get(raw) {
+            return existing.clone();
+        }
+        let interned: Arc<str> = Arc::from(raw);
+        self.threat_types.insert(raw.to_string(), interned.clone());
+        interned
+    }
+
+    fn finish(mut self) -> Result<ParsedStore, IocError> {
+        if self.store.total() == 0 {
+            return Err(IocError::NoEntries);
+        }
+        self.store.ip.shrink_to_fit();
+        self.store.domain.shrink_to_fit();
+        self.store.hash.shrink_to_fit();
+        Ok(self.store)
+    }
+
+    fn process_line(&mut self, raw_line: &str) {
+        let raw_line = raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line);
         if raw_line.trim().is_empty() {
-            continue;
+            return;
         }
         if raw_line.trim_start().starts_with('#') {
-            if store.source_unix_ms.is_none() {
-                store.source_unix_ms = try_parse_source_time(raw_line);
+            if self.store.source_unix_ms.is_none() {
+                self.store.source_unix_ms = try_parse_source_time(raw_line);
             }
-            continue;
+            return;
         }
 
         let fields = parse_csv_line(raw_line);
 
-        if columns.is_none() {
+        if self.columns.is_none() {
             if let Some(detected) = detect_header(&fields) {
-                columns = Some(detected);
-                continue;
+                self.columns = Some(detected);
+                return;
             }
         }
 
-        let cols = columns.clone().unwrap_or_else(Columns::fixed);
+        let cols = self
+            .columns
+            .clone()
+            .unwrap_or_else(Columns::fixed);
 
         if !cols.dynamic && fields.len() < 10 {
-            store.bad_lines += 1;
-            continue;
+            self.store.bad_lines += 1;
+            return;
         }
         if cols.dynamic {
             let required = [cols.value, cols.ioc_type, cols.confidence]
@@ -350,8 +420,8 @@ fn parse_csv_text(csv: &str, min_confidence: i32) -> Result<ParsedStore, IocErro
                 .max()
                 .unwrap_or(0);
             if fields.len() <= required {
-                store.bad_lines += 1;
-                continue;
+                self.store.bad_lines += 1;
+                return;
             }
         }
         let get = |idx: Option<usize>| -> &str {
@@ -362,36 +432,34 @@ fn parse_csv_text(csv: &str, min_confidence: i32) -> Result<ParsedStore, IocErro
 
         let ioc_type = get(Some(cols.ioc_type)).trim().to_ascii_lowercase();
         if ioc_type.is_empty() || ioc_type == "ioc_type" {
-            store.bad_lines += 1;
-            continue;
+            self.store.bad_lines += 1;
+            return;
         }
 
         let value = get(Some(cols.value)).trim();
         if value.is_empty() {
-            store.bad_lines += 1;
-            continue;
+            self.store.bad_lines += 1;
+            return;
         }
 
         let confidence = match get(Some(cols.confidence)).trim().parse::<i32>() {
             Ok(value) => value,
             Err(_) => {
-                store.bad_lines += 1;
-                continue;
+                self.store.bad_lines += 1;
+                return;
             }
         };
-        if confidence < min_confidence {
-            continue;
+        if confidence < self.min_confidence {
+            return;
         }
 
         let raw_threat = get(cols.threat).trim().to_ascii_lowercase();
-        let threat_type = if raw_threat.is_empty() {
-            "unknown".to_string()
+        let threat_type = self.intern_threat_type(if raw_threat.is_empty() {
+            "unknown"
         } else {
-            raw_threat
-        };
-
-        let entry_for = |ioc: String| IocEntry {
-            ioc,
+            raw_threat.as_str()
+        });
+        let entry_for = || IocEntry {
             threat_type: threat_type.clone(),
             confidence,
         };
@@ -400,52 +468,46 @@ fn parse_csv_text(csv: &str, min_confidence: i32) -> Result<ParsedStore, IocErro
             "ip:port" | "ip" => match parse_ioc_ip_host(value) {
                 Some(addr) => {
                     if is_public_ipv4(addr) {
-                        upsert(&mut store.ip, addr, entry_for(addr.to_string()));
+                        upsert(&mut self.store.ip, addr, entry_for());
                     }
                 }
-                None => store.bad_lines += 1,
+                None => self.store.bad_lines += 1,
             },
             "domain" => match normalize_domain(value) {
                 Some(domain) => {
                     if !is_allowlisted(&domain) {
-                        upsert(&mut store.domain, domain.clone(), entry_for(domain));
+                        upsert(&mut self.store.domain, domain, entry_for());
                     }
                 }
-                None => store.bad_lines += 1,
+                None => self.store.bad_lines += 1,
             },
             "url" => match extract_url_host(value) {
                 Some(host) => {
                     if let Ok(addr) = host.parse::<Ipv4Addr>() {
                         if is_public_ipv4(addr) {
-                            upsert(&mut store.ip, addr, entry_for(addr.to_string()));
+                            upsert(&mut self.store.ip, addr, entry_for());
                         }
                     } else if let Some(domain) = normalize_domain(&host) {
                         if !is_allowlisted(&domain) {
-                            upsert(&mut store.domain, domain.clone(), entry_for(domain));
+                            upsert(&mut self.store.domain, domain, entry_for());
                         }
                     } else {
-                        store.bad_lines += 1;
+                        self.store.bad_lines += 1;
                     }
                 }
-                None => store.bad_lines += 1,
+                None => self.store.bad_lines += 1,
             },
             "md5_hash" | "sha1_hash" | "sha256_hash" => {
                 let digest = value.trim().to_ascii_lowercase();
                 if is_hex_digest(&digest) {
-                    upsert(&mut store.hash, digest.clone(), entry_for(digest));
+                    upsert(&mut self.store.hash, digest, entry_for());
                 } else {
-                    store.bad_lines += 1;
+                    self.store.bad_lines += 1;
                 }
             }
-            _ => store.bad_lines += 1,
+            _ => self.store.bad_lines += 1,
         }
     }
-
-    if store.total() == 0 {
-        return Err(IocError::NoEntries);
-    }
-
-    Ok(store)
 }
 
 fn parse_csv_line(line: &str) -> Vec<String> {
@@ -855,6 +917,56 @@ mod tests {
         let missing = dir.join("missing.csv");
         assert!(store.load_csv(&missing, 75).is_err());
         assert_eq!(store.len(), 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_loaded_store_reloads_from_path_and_clear_releases_source() {
+        let dir = std::env::temp_dir().join(format!(
+            "wag-ids-ioc-stream-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ioc.csv");
+        std::fs::write(&path, sample_csv()).unwrap();
+
+        let mut store = ThreatFoxIocStore::new();
+        assert_eq!(store.load_csv(&path, 75).unwrap(), 4);
+        assert!(store.source_path.is_some());
+        assert!(store.last_text.is_none());
+        assert_eq!(
+            store.match_ip("203.0.113.10").unwrap().threat_type,
+            "botnet_cc"
+        );
+
+        // 文件更新后 reload 应重新流式读取路径而不是依赖常驻原文。
+        std::fs::write(
+            &path,
+            [
+                SAMPLE_HEADER.to_string(),
+                row("1", "203.0.113.10:8443", "ip:port", "100"),
+                row("2", "198.51.100.7:80", "ip:port", "50"),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        assert_eq!(store.reload(50).unwrap(), 2);
+        assert_eq!(store.min_confidence(), 50);
+        assert!(store.match_ip("198.51.100.7").is_some());
+        assert_eq!(store.reload(100).unwrap(), 1);
+        assert!(store.match_ip("198.51.100.7").is_none());
+
+        store.clear();
+        assert!(store.is_empty());
+        assert!(store.source_path.is_none());
+        assert!(store.last_text.is_none());
+        assert!(matches!(store.reload(75), Err(IocError::NotLoaded)));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

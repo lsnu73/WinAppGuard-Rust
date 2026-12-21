@@ -40,7 +40,7 @@
 | 事件链 | 「Incident」「Story」 | `crates/incidents/src/engine.rs:IncidentEngine` | 由进程/流/DNS/告警/阻断聚合出的多步 Story、节点、边与裁决 | 单条 IDS/Suricata 告警 |
 | 遥测总线 | 「TelemetryBus」「事件总线」 | `crates/incidents/src/bus.rs:TelemetryBus` | 面向事件链引擎的有界 priority/bulk 双队列，满时丢弃并计数 | mpsc 通道 |
 | IDS | 「Flow IDS」「行为检测」 | `crates/ids/src/analyzer.rs:IdsAnalyzer` | 基于 flow/DNS 滑动窗口的 beaconing/scan/lateral/dns/IOC 告警分析器 | Suricata 网络检测 |
-| ThreatFox IOC | 「IOC 库」「ThreatFox」「full.csv」「IOC 数据」 | `crates/ids/src/ioc.rs:ThreatFoxIocStore` | 本地 CSV 解析与 IP/域名 IOC 匹配、置信度过滤与旧库保留；缺失时由界面显示期望路径并经 `write.ids.import-ioc` 导入 full.csv | 在线威胁情报查询 |
+| ThreatFox IOC | 「IOC 库」「ThreatFox」「full.csv」「IOC 数据」 | `crates/ids/src/ioc.rs:ThreatFoxIocStore` | 本地 CSV 解析与 IP/域名 IOC 匹配、置信度过滤与旧库保留；文件加载流式解析不保留原文且关闭 IDS 时由 `clear` 释放；缺失时由界面显示期望路径并经 `write.ids.import-ioc` 导入 full.csv | 在线威胁情报查询 |
 | ET Open 规则包 | 「ET Open 规则」「规则包」「规则文件」 | `crates/netdetect/src/rules.rs:install_rules_source` | 从 `.tar.gz`/`.tgz` 或单个 `.rules` 导入并映射为 `rules/standard/<category>.rules` 的 Suricata 规则集合 | Suricata 可执行程序；ThreatFox dataset |
 | 捕获网卡 | 「抓包网卡」「捕获网卡显示名」「网卡 ID」 | `crates/svc/src/network_detect.rs:device_display_name` | 网络检测统计与下拉展示的 Npcap 设备描述名称，Suricata 配置仍使用设备 ID | `\Device\NPF_...` 设备 ID |
 | 网络检测 | 「Suricata 检测」「eve.json 告警」 | `crates/svc/src/network_detect.rs:NetworkDetectionService` | 管理可选 Suricata 子进程、规则拼接、eve 增量读取与手动封禁的服务 | IDS 行为分析 |

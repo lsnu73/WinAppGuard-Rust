@@ -149,7 +149,7 @@
 
 - **INV-025** ThreatFox IOC 加载失败必须保留旧库、旧阈值与旧坏行统计；域名/URL 主机名匹配必须过滤硬白名单；坏行计数不得把注释/空行/表头/低置信度过滤/白名单跳过算作坏行；网络检测在 `threatfox-ips.txt` 与 `threatfox-domains.b64` 都存在时追加 3 条 dataset 规则，缺失时只输出注释不影响基础规则。
   - 违反代价：重载损坏清空旧库会让 IDS 静默失效；未过滤白名单会造成系统更新/证书/CDN 误报；dataset 规则在不完整数据下加载会报错或漏报。
-  - 强制点：`crates/ids/src/ioc.rs:ThreatFoxIocStore::install_text` 成功后整体替换、失败不修改旧字段并维护 `bad_lines`；`is_allowlisted` 应用于域名与 URL host；`crates/netdetect/src/rules.rs:RulesPlan::with_threatfox_datasets` 仅在两个文件都存在时追加 `sid:9300001..9300003`；`crates/svc/src/ids_service.rs:IdsService::query` 输出 bad_lines/last_attempt/dataset 状态。
+  - 强制点：`crates/ids/src/ioc.rs:ThreatFoxIocStore::install_parsed` 成功后整体替换、失败不修改旧字段并维护 `bad_lines`；`load_csv` 流式解析不保留 CSV 原文仅记录来源路径，`clear` 释放索引；`is_allowlisted` 应用于域名与 URL host；`crates/netdetect/src/rules.rs:RulesPlan::with_threatfox_datasets` 仅在两个文件都存在时追加 `sid:9300001..9300003`；`crates/svc/src/ids_service.rs:IdsService::query` 输出 bad_lines/last_attempt/dataset 状态。
   - 代码索引：见 [features/IDS检测/IDS检测.md](features/IDS检测/IDS检测.md)、[features/网络检测/网络检测.md](features/网络检测/网络检测.md)
   - 修订缘由：空 —— 未修订
 

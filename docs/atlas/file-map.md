@@ -149,7 +149,7 @@
 | `crates/ids/src/lib.rs` | [IDS](features/IDS检测/IDS检测.md) | — | IDS crate 导出 |
 | `crates/ids/src/analyzer.rs` | [IDS](features/IDS检测/IDS检测.md) | — | FlowCollector、观测入口、过滤与工具函数；四类行为规则在 `crates/ids/src/analyzer/rules.rs` |
 | `crates/ids/src/analyzer/rules.rs` | [IDS](features/IDS检测/IDS检测.md) | — | beaconing/scanning/lateral/DNS/IOC 规则评估与 `IocCandidate` |
-| `crates/ids/src/ioc.rs` | [IDS](features/IDS检测/IDS检测.md) | — | ThreatFox CSV IOC 库与 IP/域名匹配 |
+| `crates/ids/src/ioc.rs` | [IDS](features/IDS检测/IDS检测.md) | — | ThreatFox CSV IOC 库与 IP/域名匹配；`load_csv` 流式解析不保留原文，紧凑 `IocEntry` 共享威胁类型，`clear` 释放索引 |
 | `crates/netdetect/src/lib.rs` | [网络检测](features/网络检测/网络检测.md) | — | 网络检测 crate 导出 |
 | `crates/netdetect/src/eve.rs` | [网络检测](features/网络检测/网络检测.md) | — | eve.json 告警解析/增量读取与规则分类 |
 | `crates/netdetect/src/rules.rs` | [网络检测](features/网络检测/网络检测.md) | — | 规则分类拼接、原子写盘与 Suricata yaml 渲染；`install_rules_source`/`rule_category_for_source_name` 从 ET Open `.tar.gz` 或 `.rules` 导入分类规则 |
@@ -174,7 +174,7 @@
 | `crates/svc/src/process.rs` | [事件链](features/事件链/事件链.md) | [IDS](features/IDS检测/IDS检测.md)、[健康度与程序画像](features/健康度与程序画像/健康度与程序画像.md)、[联网权限](features/联网权限/联网权限.md)、[测试数据清理](features/测试数据清理/测试数据清理.md)、服务运行时 | 进程/流轮询、画像保存与清空、PID 路径查询、健康度统计、画像与联网权限聚合；测试在 `crates/svc/src/process/tests.rs` |
 | `crates/svc/src/network_block.rs` | [网络检测](features/网络检测/网络检测.md) | [IDS](features/IDS检测/IDS检测.md)、服务运行时 | 共享临时封禁服务与动态 WFP 会话 |
 | `crates/svc/src/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/首次联网拦截询问.md) | [测试数据清理](features/测试数据清理/测试数据清理.md)、服务运行时 | 首次请求守卫、订阅/会话、pending/history、清空与决策；测试在 `crates/svc/src/first_request/tests.rs` |
-| `crates/svc/src/ids_service.rs` | [IDS](features/IDS检测/IDS检测.md) | 服务运行时、测试数据清理 | IDS 服务、状态持久化、告警/抑制/封禁；IOC 缺失按未加载不记错误并暴露路径/文件存在字段；`import_ioc` 校验后替换并重载；`configure` 在启用且维护线程未运行时自动重启采集；测试在 `crates/svc/src/ids_service/tests.rs` |
+| `crates/svc/src/ids_service.rs` | [IDS](features/IDS检测/IDS检测.md) | 服务运行时、测试数据清理 | IDS 服务、状态持久化、告警/抑制/封禁；IOC 缺失按未加载不记错误并暴露路径/文件存在字段；`import_ioc` 校验后替换并重载；`configure` 在启用且维护线程未运行时自动重启采集，关闭时清空 IOC 索引；测试在 `crates/svc/src/ids_service/tests.rs` |
 | `crates/svc/src/network_detect.rs` | [网络检测](features/网络检测/网络检测.md) | 服务运行时 | 网络检测服务、Suricata 宿主、设备枚举与状态持久化；缺 Suricata 或规则不写 last_error 并暴露候选路径/规则缺失诊断（`is_missing_rules_error`）；`import_rules`/`set_suricata_exe`；`device_display_name` 显示网卡描述名；测试在 `crates/svc/src/network_detect/tests.rs` |
 | `crates/svc/src/incident_service.rs` | [事件链](features/事件链/事件链.md) | [测试数据清理](features/测试数据清理/测试数据清理.md)、服务运行时 | 事件链消费、启用开关丢弃队列门控、SQLite v2 持久化、裁决与清空 |
 | `crates/svc/src/protected_mode.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | 服务运行时 | ProtectedRuntime 验签与一次性 nonce 存储 |

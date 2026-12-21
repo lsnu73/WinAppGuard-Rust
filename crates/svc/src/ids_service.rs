@@ -545,6 +545,14 @@ impl IdsService {
             let mut analyzer = self.analyzer.lock().unwrap_or_else(|e| e.into_inner());
             analyzer.configure(&normalized);
         }
+        if !normalized.enabled {
+            // 关闭 IDS 时释放数十 MB 的 IOC 库；重新启用会按需重新加载。
+            self.ioc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            self.set_ioc_error(None);
+        }
         self.persist();
         let mut started_by_configure = false;
         if normalized.enabled && !self.started.load(Ordering::SeqCst) {
