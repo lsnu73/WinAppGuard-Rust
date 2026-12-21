@@ -388,6 +388,23 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
 
     #[test]
     fn nav_menu_lists_all_pages_in_order() {
+        let expected_zh = [
+            "网络连接",
+            "联网权限",
+            "规则",
+            "流量统计",
+            "记录",
+            "防护",
+            "DNS",
+            "IDS",
+            "网络检测",
+            "事件链",
+            "健康度",
+            "设置",
+        ];
+        let zh_items = nav_menu_items(Lang::Zh);
+        let zh_titles: Vec<&str> = zh_items.iter().map(|(title, _)| *title).collect();
+        assert_eq!(zh_titles, expected_zh);
         for lang in Lang::ALL {
             let items = nav_menu_items(lang);
             assert_eq!(items.len(), UiPage::ALL.len());
@@ -396,6 +413,33 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
                 assert_eq!(*title, page.title(lang));
             }
         }
+    }
+
+    #[test]
+    fn first_request_error_lines_and_window_size_handle_errors() {
+        assert!(first_request_error_lines(None, None).is_empty());
+        assert!(first_request_error_lines(Some("  "), Some("")).is_empty());
+        let lines = first_request_error_lines(Some("查询失败"), Some("决策失败"));
+        assert_eq!(lines, vec!["决策失败", "查询失败"]);
+
+        let base = first_request_dialog_inner_size(false);
+        let with_error = first_request_dialog_inner_size(true);
+        assert_eq!(base, first_request_dialog_metrics().inner_size);
+        assert_eq!(with_error[0], base[0]);
+        assert!(with_error[1] > base[1]);
+    }
+
+    #[test]
+    fn first_request_remote_clickable_only_for_public_enabled_ip() {
+        assert!(first_request_remote_clickable(true, "8.8.8.8"));
+        assert!(first_request_remote_clickable(true, "::ffff:8.8.8.8"));
+        assert!(first_request_remote_clickable(true, "[2001:4860:4860::8888]"));
+        assert!(!first_request_remote_clickable(true, "192.168.1.10"));
+        assert!(!first_request_remote_clickable(true, "127.0.0.1"));
+        assert!(!first_request_remote_clickable(true, "fe80::1"));
+        assert!(!first_request_remote_clickable(false, "8.8.8.8"));
+        assert!(!first_request_remote_clickable(true, "not-an-ip"));
+        assert!(!first_request_remote_clickable(true, ""));
     }
 
     #[test]
@@ -1288,8 +1332,6 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
         );
         assert_eq!(rule_direction_label("inbound", Lang::Zh), "仅入站");
         assert_eq!(rule_direction_label("both", Lang::En), "Both");
-        assert_eq!(rule_expiry_label("", Lang::Zh), "永久");
-        assert_eq!(rule_expiry_label("30m", Lang::En), "30 min");
         let rule = RuleDto {
             name: "p".to_string(),
             kind: "policy".to_string(),

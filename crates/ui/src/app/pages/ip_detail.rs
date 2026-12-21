@@ -10,12 +10,12 @@ impl WagApp {
         if !self.ip_ownership_enabled {
             self.ip_detail = None;
             self.ip_map_view = None;
+            self.ip_detail_from_first_request = false;
             return;
         }
         let ownership = self.ip_ownership.lookup_or_enqueue(&ip);
         let geo = self.ip_geo.lookup_or_enqueue(&ip);
         let lang = self.lang;
-        let zh = lang == Lang::Zh;
         let dark = ui.visuals().dark_mode;
         let palette = design::palette(dark);
         let ctx = ui.ctx().clone();
@@ -32,73 +32,139 @@ impl WagApp {
                     .corner_radius(egui::CornerRadius::same(6)),
             )
             .show(&ctx, |ui| {
-                ui.set_width(760.0);
-                ui.horizontal(|ui| {
-                    ui.label(design::title(if zh {
-                        "IP 地理位置"
-                    } else {
-                        "IP geolocation"
-                    }));
-                    ui.label(design::mono(ip.clone()).color(design::pal(ui).accent));
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            if modal_close_icon(ui, lang.pick("关闭", "Close")).clicked() {
-                                close = true;
-                            }
-                        },
-                    );
-                });
-                ui.add_space(10.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("wag_ip_detail_scroll")
-                    .max_height(560.0)
-                    .show(ui, |ui| {
-                        render_basic_info(
-                            ui,
-                            lang,
-                            zh,
-                            &ip,
-                            ownership.as_ref(),
-                            geo.as_ref(),
-                        );
-                        ui.add_space(12.0);
-                        render_location_map(
-                            ui,
-                            lang,
-                            zh,
-                            &ip,
-                            geo.as_ref(),
-                            &mut map_view,
-                        );
-                    });
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        design::muted(if zh {
-                            "数据来源：ipwho.is（地理位置/运营商） · whois.cymru.com（ASN/网段） · 地图由本地 Natural Earth 数据绘制"
-                        } else {
-                            "Sources: ipwho.is (location/ISP) · whois.cymru.com (ASN/prefix) · map rendered locally from Natural Earth data"
-                        })
-                        .color(design::pal(ui).text3),
-                    );
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            if design::button(ui, lang.pick("关闭", "Close")).clicked() {
-                                close = true;
-                            }
-                        },
-                    );
-                });
+                render_ip_detail_content(
+                    ui,
+                    lang,
+                    &ip,
+                    ownership.as_ref(),
+                    geo.as_ref(),
+                    &mut map_view,
+                    &mut close,
+                );
             });
         if modal.should_close() || close {
             self.ip_detail = None;
             self.ip_map_view = None;
+            self.ip_detail_from_first_request = false;
         } else {
             self.ip_map_view = map_view;
         }
     }
+
+    pub(crate) fn ip_detail_window(&mut self, ctx: &egui::Context) {
+        let Some(ip) = self.ip_detail.clone() else {
+            self.ip_detail_from_first_request = false;
+            return;
+        };
+        if !self.ip_ownership_enabled {
+            self.ip_detail = None;
+            self.ip_map_view = None;
+            self.ip_detail_from_first_request = false;
+            return;
+        }
+        let ownership = self.ip_ownership.lookup_or_enqueue(&ip);
+        let geo = self.ip_geo.lookup_or_enqueue(&ip);
+        let lang = self.lang;
+        let viewport_id = egui::ViewportId::from_hash_of("wag_ip_detail_window");
+        let title = lang.pick("WinAppGuard - IP 地理位置", "WinAppGuard - IP Geolocation");
+        let builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size([800.0, 680.0])
+            .with_resizable(false)
+            .with_always_on_top()
+            .with_visible(true)
+            .with_active(true);
+        let mut close = false;
+        let mut map_view = self.ip_map_view.take();
+        ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+            if ui.input(|i| i.viewport().close_requested()) {
+                close = true;
+            }
+            let palette = design::palette(ui.visuals().dark_mode);
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(palette.panel)
+                        .inner_margin(egui::Margin::same(16)),
+                )
+                .show(ui, |ui| {
+                    render_ip_detail_content(
+                        ui,
+                        lang,
+                        &ip,
+                        ownership.as_ref(),
+                        geo.as_ref(),
+                        &mut map_view,
+                        &mut close,
+                    );
+                });
+        });
+        if close {
+            self.ip_detail = None;
+            self.ip_map_view = None;
+            self.ip_detail_from_first_request = false;
+        } else {
+            self.ip_map_view = map_view;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_ip_detail_content(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    ip: &str,
+    ownership: Option<&crate::ip_ownership::OwnershipInfo>,
+    geo: Option<&GeoInfo>,
+    map_view: &mut Option<(String, map::MapViewport)>,
+    close: &mut bool,
+) {
+    let zh = lang == Lang::Zh;
+    ui.set_width(760.0);
+    ui.horizontal(|ui| {
+        ui.label(design::title(if zh {
+            "IP 地理位置"
+        } else {
+            "IP geolocation"
+        }));
+        ui.label(design::mono(ip.to_string()).color(design::pal(ui).accent));
+        ui.with_layout(
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                if modal_close_icon(ui, lang.pick("关闭", "Close")).clicked() {
+                    *close = true;
+                }
+            },
+        );
+    });
+    ui.add_space(10.0);
+    egui::ScrollArea::vertical()
+        .id_salt("wag_ip_detail_scroll")
+        .max_height(560.0)
+        .show(ui, |ui| {
+            render_basic_info(ui, lang, zh, ip, ownership, geo);
+            ui.add_space(12.0);
+            render_location_map(ui, lang, zh, ip, geo, map_view);
+        });
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            design::muted(if zh {
+                "数据来源：ipwho.is（地理位置/运营商） · whois.cymru.com（ASN/网段） · 地图由本地 Natural Earth 数据绘制"
+            } else {
+                "Sources: ipwho.is (location/ISP) · whois.cymru.com (ASN/prefix) · map rendered locally from Natural Earth data"
+            })
+            .color(design::pal(ui).text3),
+        );
+        ui.with_layout(
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                if design::button(ui, lang.pick("关闭", "Close")).clicked() {
+                    *close = true;
+                }
+            },
+        );
+    });
 }
 
 fn modal_close_icon(ui: &mut egui::Ui, tooltip: &str) -> egui::Response {

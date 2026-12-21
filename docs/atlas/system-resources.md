@@ -29,6 +29,7 @@
 | `%ProgramData%\WinAppGuard\` | 服务数据根目录，含状态与日志子目录 | `StorageModule::start` 调 `ensure_service_dirs`，或 `FileLog::new` 创建日志目录 | 运行日志与后续状态文件需要保留 | 设置页测试数据清理删除生成文件但保留受保护模式与 `winappguard.db*`；其余可手动清理 |
 | `%ProgramData%\WinAppGuard\logs\` | 服务按天日志 `service-YYYYMMDD.log` | `FileLog::new("service", ...)` | 排障需要时保留 | 设置页测试数据清理删除日志目录；超过 14 天的日志由 `cleanup_old` 清理 |
 | `%LOCALAPPDATA%\WinAppGuard\` | 界面本地数据目录 | `WagApp::new` 调 `ensure_local_dirs` | 设置文件所在目录 | 设置页测试数据清理删除除 `settings.json` 外的条目；其余可手动清理 |
+| `%LOCALAPPDATA%\WinAppGuard\downloads\emerging.rules.tar.gz` | ET Open 规则包自动下载缓存 | 网络检测页点击「自动下载并安装 ET Open 规则」时由 `download_et_rules` 创建/覆盖 | 否 | 设置页测试数据清理或手动清理 |
 | %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言、主题模式（auto/light/dark，兼容旧 dark）、IP 归属开关/隐私提示确认标记，schema 外壳 JSON；旧新程序提醒/自动阻止字段仅保留反序列化兼容并固定写回 false | 用户在设置页修改或保存界面设置时写入 | 保留用户偏好 | 否 |
 | %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | 旧版新程序首次/最近联网记录、基线/已知与通知标记；新版本不再读写该文件 | 仅历史版本创建并遗留 | 否，可由用户手动清理或保留参考 | 设置页测试数据清理或手动清理 |
 | %LOCALAPPDATA%\WinAppGuard\ui-state.json | 预留的界面状态文件路径 | 当前代码只定义 `AppPaths::ui_state_file`，未写入 | 否（预留） | 尚未创建 |
@@ -44,7 +45,8 @@
 | %ProgramData%\WinAppGuard\dns-monitor\state.json | 独立 DNS 监控启用开关（默认 false），schema 1 JSON 外壳；绕过/TTL 计数只在内存 | DnsMonitorService 首次启动或配置保存时创建 | 是，重启恢复开关 | 设置页测试数据清理或手动清理 |
 | %ProgramData%\WinAppGuard\program-profiles.json | 程序画像（路径/首次最近时间/运行次数/子进程/端口/域名/LOLBin 规则，最多 512 条），schema 1；联网权限页用于补充拦截记录画像 | ProcessService 周期保存或停止时保存 | 是 | 设置页测试数据清理或手动清理 |
 | %ProgramData%\WinAppGuard\ids\state.json | IDS 设置、告警（上限 1000）与抑制列表，schema 1 | IDS 服务配置/告警变化或维护保存时创建 | 是 | 设置页测试数据清理或手动清理 |
-| %ProgramData%\WinAppGuard\network-detection\ | 网络检测 state.json、suricata.yaml、rules/ 与 eve.json | NetworkDetectionService 启用/配置/运行或用户放置规则时创建 | 是（配置/告警/规则） | 设置页测试数据清理或手动清理 |
+| %ProgramData%\WinAppGuard\network-detection\ | 网络检测 `state.json`（含可选 `suricataPath`）、suricata/suricata.yaml、suricata/rules/standard/<category>.rules 与 suricata/eve.json | NetworkDetectionService 启用/配置/运行、规则导入或用户放置规则时创建 | 是（配置/告警/规则） | 设置页测试数据清理或手动清理 |
+| %ProgramData%\WinAppGuard\threatfox\full.csv | 用户通过界面导入或手动放置的 ThreatFox IOC 数据 | IDS 页 CSV 导入 `write.ids.import-ioc` 或用户手动放置 | 是（IOC 数据） | 设置页测试数据清理或手动清理 |
 | %ProgramData%\WinAppGuard\incident-settings.json | 事件链三条 Story 开关，schema 1 | IncidentService 首次配置或初始化保存 | 是 | 设置页测试数据清理或手动清理 |
 | %ProgramData%\WinAppGuard\first-request-prompts.json | 首次联网询问 enabled/allow_lan/pending/history/seq（兼容旧 baseline_paths 字段但不再作为放行依据），schema 1 | FirstRequestGuardService 配置/提示/决策/停止时保存 | 是 | 设置页测试数据清理或手动清理 |
 | %ProgramData%\WinAppGuard\protected-mode\config.json 与 client-key.dpapi | 受保护模式公开配置（所有者 SID/公钥/entropy/指纹）与 DPAPI 用户级加密私钥 | `svc --install-service --protected-mode` 或 init/rotate/reset | 密钥为运行必需，但卸载始终删除（含 --keep-data） | 测试数据清理保留；卸载/恢复命令删除；诊断包永不收集 |
@@ -98,7 +100,7 @@
 |---|---|---|---|
 | 无 TCP/UDP 监听端口 | 控制面使用本地命名管道 `\\.\pipe\WinAppGuard.Control.v5`，创建时带 `PIPE_REJECT_REMOTE_CLIENTS` 拒绝远程客户端 | 本地命名管道命名空间 | 默认常量固定；测试与运行时 `start_with_pipe` 可传入自定义管道名 |
 
-> 主动外连（默认关闭）：设置页显式开启 IP 地理位置与归属后，界面进程只连接固定 `whois.cymru.com:43`（TCP）与 `ipwho.is:443`（HTTPS）并仅发送公网 IP；服务端不发起这些连接；离线矢量地图只读内嵌数据，不请求瓦片或静态图。
+> 主动外连（默认关闭）：设置页显式开启 IP 地理位置与归属后，界面进程只连接固定 `whois.cymru.com:43`（TCP）与 `ipwho.is:443`（HTTPS）并仅发送公网 IP；网络检测页规则自动下载使用固定 `rules.emergingthreats.net:443`（HTTPS）获取 ET Open 规则包；服务端不发起主动 DNS 归属或规则下载；离线矢量地图只读内嵌数据，不请求瓦片或静态图。
 
 ## 凭据与密钥
 
@@ -121,7 +123,7 @@
 - WFP 持久对象不是文件资源，卸载服务不会自动删除，需通过 `WfpEngine::delete_all_our_filters` / `delete_sublayer` 或后续安装器清理；新程序守卫、反扫描与局域网临时封禁使用动态会话，服务停止自动清除，不在系统残留。服务异常或状态文件丢失导致持久拦截残留时，可先停 `WinAppGuardSvc`，用管理员 PowerShell 运行 `tools/repair-stuck-blocks.ps1 -ListOnly` 核对，再加 `-RemoveSublayer` 按 `AppGuard|<版本>|` 描述前缀删除残留过滤器与子层，重启服务后重建。
 - 反扫描、局域网检测与独立 DNS 监控默认关闭，仅开启后占用 Npcap 抓包会话；它们与服务日志共用 `%ProgramData%\WinAppGuard\logs\`，反扫描/局域网事件与封禁保存在各自 state.json 中，DNS 监控仅保存开关、计数驻留内存，不写入 SQLite。
 - IDS 与网络检测默认关闭；IDS 状态存 ids/state.json，网络检测存 network-detection/state.json、规则与 eve.json，事件链存 SQLite v2 + incident-settings.json；首次请求提示存 first-request-prompts.json（enabled/allow_lan/pending/history/seq）；白名单防火墙内置放行与默认拦截随动态会话生效，用户 Allow/Block 规则随 rules-state.json 生效。
-- `svc --uninstall-service` 默认清理 WFP 全部本程序过滤器/子层与 ProgramData/LocalAppData 数据；`--keep-data` 保留业务数据但仍删除 `protected-mode` 密钥与配置。服务 DACL/文件 ACL 在受保护模式下收紧为 SYSTEM+所有者。
+- 流量高 PPS 采样只改变内存统计/界面 `sampled` 标注，不新增文件；ThreatFox dataset 文件位于 `%ProgramData%\WinAppGuard\threatfox\` 下的 `threatfox-ips.txt`、`threatfox-domains.b64` 与 `datasets.json`（若由外部生成）；IDS 导入的 `full.csv` 与服务端从所选 CSV 校验后原子替换目标文件。- `svc --uninstall-service` 默认清理 WFP 全部本程序过滤器/子层与 ProgramData/LocalAppData 数据；`--keep-data` 保留业务数据但仍删除 `protected-mode` 密钥与配置。服务 DACL/文件 ACL 在受保护模式下收紧为 SYSTEM+所有者。
 - 状态文件并发保护：`JsonStateFile` 使用进程内按路径互斥锁与 `.tmp-<pid>-<序号>` 唯一临时文件；临时残留仅在进程异常时可能出现；受保护模式目录/文件 ACL 仍为 SYSTEM+所有者，服务 DACL 为 SYSTEM/所有者完全控制、Administrators 仅查询/启动/读控制（0x20014）。
 - 审计迁移 meta：`winappguard.db` 的 `meta` 表保存 `audit_jsonl_migrated`、`audit_bad_rows`、`audit_migrated_unix_ms`、`audit_backup_pending`；不产生额外文件。
 - 流量高 PPS 采样只改变内存统计/界面 `sampled` 标注，不新增文件；ThreatFox dataset 文件位于 `%ProgramData%\WinAppGuard\threatfox\` 下的 `threatfox-ips.txt`、`threatfox-domains.b64` 与 `datasets.json`（若由外部生成）。

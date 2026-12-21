@@ -19,7 +19,8 @@ use contracts::commands::{
     CLEAR_CONFIG_INTEGRITY, CLEAR_DNS, CLEAR_DNS_SECURITY, CLEAR_IPV6_SECURITY, CLEAR_LAN,
     CLEAR_NAME_RESOLUTION, CLEAR_TRAFFIC, CONFIGURE_ANTISCAN, CONFIGURE_DNS_MONITOR,
     CONFIGURE_FIRST_REQUEST_PROMPTS, CONFIGURE_IDS, CONFIGURE_INCIDENTS, CONFIGURE_LAN,
-    CONFIGURE_NETWORK_DETECTION, CONFIGURE_TRAFFIC, DECIDE_FIRST_REQUEST_PROMPT, INCIDENT_VERDICT,
+    CONFIGURE_NETWORK_DETECTION, CONFIGURE_TRAFFIC, DECIDE_FIRST_REQUEST_PROMPT,
+    IMPORT_IDS_IOC, IMPORT_NETWORK_RULES, INCIDENT_VERDICT,
     QUERY_ANTISCAN, QUERY_AUDIT, QUERY_CONFIG_INTEGRITY, QUERY_DNS, QUERY_DNS_MONITOR,
     QUERY_DNS_SECURITY, QUERY_FIRST_REQUEST_PROMPTS, QUERY_IDS_ALERTS, QUERY_INCIDENT,
     QUERY_INCIDENTS, QUERY_IPV6_SECURITY, QUERY_LAN, QUERY_NAME_RESOLUTION,
@@ -142,16 +143,16 @@ pub(crate) enum UiPage {
 impl UiPage {
     const ALL: [UiPage; 12] = [
         UiPage::Connections,
+        UiPage::Profiles,
         UiPage::Rules,
         UiPage::Traffic,
-        UiPage::Health,
-        UiPage::Profiles,
-        UiPage::Protection,
         UiPage::Logs,
+        UiPage::Protection,
         UiPage::Dns,
         UiPage::Ids,
         UiPage::NetworkDetection,
         UiPage::Incidents,
+        UiPage::Health,
         UiPage::Settings,
     ];
 
@@ -783,6 +784,7 @@ pub struct WagApp {
     incident_banner: Option<IncidentDto>,
     first_request_view: Option<FirstRequestPromptView>,
     first_request_error: Option<String>,
+    first_request_action_error: Option<String>,
     first_request_dismissed: HashSet<String>,
     first_request_busy: bool,
     first_request_window_prompt_id: Option<String>,
@@ -800,6 +802,7 @@ pub struct WagApp {
     ip_ownership: IpOwnershipService,
     ip_geo: IpGeoService,
     ip_detail: Option<String>,
+    ip_detail_from_first_request: bool,
     ip_map_view: Option<(String, crate::ip_geo::map::MapViewport)>,
     ip_ownership_enabled: bool,
     ip_ownership_notice_shown: bool,
@@ -1067,6 +1070,7 @@ impl WagApp {
             incident_banner: None,
             first_request_view: None,
             first_request_error: None,
+            first_request_action_error: None,
             first_request_dismissed: HashSet::new(),
             first_request_busy: false,
             first_request_window_prompt_id: None,
@@ -1084,6 +1088,7 @@ impl WagApp {
             ip_ownership: IpOwnershipService::new(),
             ip_geo: IpGeoService::new(),
             ip_detail: None,
+            ip_detail_from_first_request: false,
             ip_map_view: None,
             ip_ownership_enabled,
             ip_ownership_notice_shown,
@@ -1259,7 +1264,11 @@ impl eframe::App for WagApp {
         }
         self.toast_overlay(ui);
         self.first_request_window(ui.ctx());
-        self.ip_detail_modal(ui);
+        if self.ip_detail_from_first_request {
+            self.ip_detail_window(ui.ctx());
+        } else {
+            self.ip_detail_modal(ui);
+        }
     }
 }
 

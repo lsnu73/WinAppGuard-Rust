@@ -139,6 +139,122 @@ impl WagApp {
             ui.add_space(8.0);
         }
 
+        if let Some(view) = view.as_ref() {
+            let status = &view.status;
+            if !status.ioc_loaded && status.ioc_enabled {
+                let mut open_threatfox = false;
+                let mut pick_ioc = false;
+                design::panel(ui, |ui| {
+                    design::panel_head(
+                        ui,
+                        lang.pick("IOC 数据缺失", "IOC data missing"),
+                        |_| {},
+                    );
+                    design::panel_body(ui, |ui| {
+                        let reason = if status.ioc_file_exists {
+                            lang.pick(
+                                "IOC 文件存在但未解析出可用条目，请检查文件格式或调整最低置信度后重试。",
+                                "The IOC file exists but no usable entries were parsed; check the file format or adjust the minimum confidence.",
+                            )
+                            .to_string()
+                        } else {
+                            format!(
+                                "{}：{}",
+                                lang.pick(
+                                    "未找到 ThreatFox IOC 数据文件",
+                                    "ThreatFox IOC data file not found"
+                                ),
+                                status.ioc_expected_path
+                            )
+                        };
+                        ui.add(
+                            egui::Label::new(design::label(reason).color(design::pal(ui).warn))
+                                .wrap(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                design::muted(lang.pick(
+                                    "程序不会自动下载 IOC 文件；请打开下载页面导出 full.csv，或选择已下载的 CSV 文件导入。",
+                                    "The app does not auto-download IOC data. Open the download page to export full.csv, or select a downloaded CSV file to import.",
+                                ))
+                                .color(design::pal(ui).text3),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if design::button(
+                                ui,
+                                lang.pick(
+                                    "打开 ThreatFox 下载页面",
+                                    "Open ThreatFox download page",
+                                ),
+                            )
+                            .clicked()
+                            {
+                                open_threatfox = true;
+                            }
+                            if design::primary_button(
+                                ui,
+                                lang.pick(
+                                    "选择已下载的 CSV 文件",
+                                    "Select downloaded CSV file",
+                                ),
+                            )
+                            .clicked()
+                            {
+                                pick_ioc = true;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            design::muted(format!(
+                                "{}: {}",
+                                lang.pick("目标路径", "Target path"),
+                                status.ioc_expected_path
+                            ))
+                            .color(design::pal(ui).text3),
+                        );
+                    });
+                });
+                ui.add_space(12.0);
+                if open_threatfox {
+                    if let Err(err) =
+                        crate::shell_ops::open_url("https://threatfox.abuse.ch/export/#csv")
+                    {
+                        self.push_toast(false, err);
+                    }
+                }
+                if pick_ioc {
+                    if let Some(path) = crate::file_dialog::pick_file(
+                        lang.pick(
+                            "选择 ThreatFox IOC CSV 文件",
+                            "Select ThreatFox IOC CSV file",
+                        ),
+                        lang.pick("CSV 文件", "CSV files"),
+                        "*.csv",
+                    ) {
+                        pending.push(PendingAction {
+                            command: IMPORT_IDS_IOC,
+                            params: json!({"sourcePath": path}),
+                            label: lang
+                                .pick("导入 ThreatFox IOC", "Import ThreatFox IOC")
+                                .to_string(),
+                        });
+                    }
+                }
+            } else if !status.ioc_loaded && !status.ioc_enabled {
+                ui.label(
+                    design::muted(lang.pick(
+                        "IOC 检测规则当前未勾选，因此不会加载 IOC 数据。",
+                        "The IOC detection rule is unchecked, so IOC data is not loaded.",
+                    ))
+                    .color(design::pal(ui).text3),
+                );
+                ui.add_space(8.0);
+            }
+        }
+
         let ioc_count = view.as_ref().map(|v| v.status.ioc_count).unwrap_or(0);
         let before_ids = (
             self.ids_enabled_input,
@@ -660,6 +776,7 @@ impl WagApp {
         }
         if let Some(ip) = open_ip_detail {
             self.ip_detail = Some(ip);
+            self.ip_detail_from_first_request = false;
         }
         if next_tab != selected_tab {
             self.ids_list_tab = next_tab;

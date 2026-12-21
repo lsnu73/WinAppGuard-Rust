@@ -102,20 +102,6 @@ pub(crate) fn rule_direction_label(direction: &str, lang: Lang) -> &'static str 
     }
 }
 
-pub(crate) fn rule_expiry_label(expiry: &str, lang: Lang) -> String {
-    match expiry.trim() {
-        "" | "permanent" | "never" => lang.pick("永久", "Permanent").to_string(),
-        "30m" => lang.pick("30 分钟", "30 min").to_string(),
-        "2h" => lang.pick("2 小时", "2 hours").to_string(),
-        "next-boot" => lang.pick("下次重启", "Next boot").to_string(),
-        other if other.starts_with("自动解除=重启@") => {
-            lang.pick("重启后解除", "Until reboot").to_string()
-        }
-        other if other.starts_with("自动解除=") => lang.pick("限时解除", "Timed").to_string(),
-        other => other.to_string(),
-    }
-}
-
 fn program_display_name(path: &str) -> String {
     Path::new(path)
         .file_name()

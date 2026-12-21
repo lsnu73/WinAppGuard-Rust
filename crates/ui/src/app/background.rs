@@ -254,11 +254,16 @@ impl WagApp {
                     self.apply_first_request_view(view);
                     if let Some(id) = &msg.decided_prompt_id {
                         self.first_request_dismissed.remove(id);
+                        self.first_request_action_error = None;
                     }
                     self.push_toast(true, format!("{}: OK", msg.label));
                 }
                 Err(err) => {
-                    self.push_toast(false, format!("{}: {err}", msg.label));
+                    if msg.decided_prompt_id.is_some() {
+                        self.first_request_action_error = Some(format!("{}: {err}", msg.label));
+                    } else {
+                        self.push_toast(false, format!("{}: {err}", msg.label));
+                    }
                     if self
                         .scheduler
                         .force_start(RefreshTask::FirstRequestPrompt, self.now_ms())

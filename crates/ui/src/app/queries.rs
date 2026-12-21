@@ -550,6 +550,45 @@ impl WagApp {
         }
     }
 
+    pub(crate) fn spawn_network_rules_download(&mut self) {
+        let lang = self.lang;
+        let label = lang
+            .pick(
+                "自动下载并安装 ET Open 规则",
+                "Download and install ET Open rules",
+            )
+            .to_string();
+        self.spawn_op(move || {
+            let paths = AppPaths::from_env();
+            let dest = crate::download::et_rules_download_path(paths.local_data_dir());
+            let result = crate::download::download_et_rules(&dest).and_then(|_| {
+                let params = json!({"sourcePath": dest.to_string_lossy()});
+                elevation::send_command(IMPORT_NETWORK_RULES, params).and_then(|resp| {
+                    if resp.ok {
+                        Ok(())
+                    } else {
+                        Err(resp
+                            .message
+                            .or(resp.error_code)
+                            .unwrap_or_else(|| "未知错误".to_string()))
+                    }
+                })
+            });
+            match result {
+                Ok(()) => OpMsg {
+                    success: true,
+                    message: format!("{label}: OK"),
+                    feature_toggle: None,
+                },
+                Err(err) => OpMsg {
+                    success: false,
+                    message: format!("{label}: {err}"),
+                    feature_toggle: None,
+                },
+            }
+        });
+    }
+
     pub(crate) fn spawn_first_request_query(&mut self) {
         let tx = self.first_request_tx.clone();
         let spawned = std::thread::Builder::new()
@@ -579,6 +618,7 @@ impl WagApp {
             return;
         }
         self.first_request_busy = true;
+        let from_prompt = decided_prompt_id.is_some();
         let tx = self.first_request_op_tx.clone();
         let thread_label = label.clone();
         let spawned = std::thread::Builder::new()
@@ -605,7 +645,12 @@ impl WagApp {
             .is_ok();
         if !spawned {
             self.first_request_busy = false;
-            self.push_toast(false, format!("{label}: 无法创建操作线程"));
+            let message = format!("{label}: 无法创建操作线程");
+            if from_prompt {
+                self.first_request_action_error = Some(message);
+            } else {
+                self.push_toast(false, message);
+            }
         }
     }
 
@@ -614,6 +659,7 @@ impl WagApp {
         prompt: &FirstRequestPromptDto,
         action: &'static str,
     ) {
+        self.first_request_action_error = None;
         let (action_label_zh, action_label_en) = first_request_action_label(action);
         let name = if prompt.process_name.trim().is_empty() {
             prompt.process_path.as_str()

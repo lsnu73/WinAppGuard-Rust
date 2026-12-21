@@ -31,3 +31,33 @@
 - 已知怪癖：响应为 `AS | IP | BGP Prefix | CC | Registry | Allocated | AS Name` 7 列；`NA` 表示未覆盖；`CC` 是注册国家，不能代表实际接入地；需发送 `begin/verbose/IP.../end`。
 - 降级方案：连接失败或超时返回 `Failed(detail)`，`NA` 行返回 `NotCovered`，不阻塞 UI。
 - 对接的功能：[IP归属查询](features/IP归属查询/IP归属查询.md)
+
+### ThreatFox 导出
+
+- 用途：手动获取 ThreatFox IOC `full.csv` 作为 IDS 本地情报源；程序不自动下载。
+- 文档地址：https://threatfox.abuse.ch/export/#csv
+- 认证与密钥管理：2026-10-21 起 abuse.ch 文件导出需要免费 Auth-Key，在 https://auth.abuse.ch/ 获取；程序不保存密钥，仅由用户在浏览器导出后经文件选择器导入。
+- 超时 / 重试 / 限流：不适用，浏览器手动下载；导入时服务校验 CSV 与最低置信度，失败保留旧库。
+- 已知怪癖：旧导出 URL `https://threatfox.abuse.ch/export/csv/full/` 已返回 410；CSV 需含 ThreatFox 表头且满足当前最低置信度，否则解析失败或无可用条目。
+- 降级方案：缺失时状态返回 `iocExpectedPath`/`iocFileExists=false` 与 `iocLoaded=false`，IDS 页展示期望路径、下载链接与 CSV 选择入口。
+- 对接的功能：[IDS检测](features/IDS检测/IDS检测.md)
+
+### ET Open Suricata 规则包
+
+- 用途：为网络检测提供 ET Open 分类规则，界面可自动下载解压或手动选择规则包导入。
+- 文档地址：https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz（固定版本路径，2026-12-21 核实返回 200、约 5.7MB）
+- 认证与密钥管理：无需认证。
+- 超时 / 重试 / 限流：UI WinHTTP 连接/发送 5 秒、读取 30 秒超时；单文件上限 64MB；失败提示且保留已安装规则，不自动重试。
+- 已知怪癖：压缩包内为 `rules/emerging-<分类>.rules` 等文件，需映射为 `rules/standard/<category>.rules`；`emerging-misc.rules` 映射 `other`；固定 `suricata-7.0.3` 路径需随 Suricata 规则版本升级更新。
+- 降级方案：下载或导入失败保留原规则并展示错误；状态通过 `rulesReady`/`missingRuleFiles`/`rulesDir` 暴露缺失项。
+- 对接的功能：[网络检测](features/网络检测/网络检测.md)
+
+### Suricata
+
+- 用途：网络被动检测外部引擎，由服务以独立子进程运行并读取 `eve.json`，不嵌入当前软件。
+- 文档地址：https://www.openinfosecfoundation.org/download/windows/
+- 认证与密钥管理：无；用户自行下载安装，界面只提供下载页面与「重新检测并启动」，不提供 Suricata 文件选择器。
+- 超时 / 重试 / 限流：不自动下载，不自动重试；准备与子进程读写受服务生命周期管理，eve 轮询间隔 1 秒。
+- 已知怪癖：可执行文件按已保存 `suricataPath`、`WAG_SURICATA_EXE`、`%ProgramData%\WinAppGuard\network-detection\suricata\suricata.exe`、`C:\Program Files\Suricata\suricata.exe` 顺序查找；缺失时保持停止且不写 `last_error`，由 `suricataPath`/`suricataCandidates` 诊断。
+- 降级方案：缺少引擎或规则时保持未启动，界面展示原因、路径、下载链接与重试按钮。
+- 对接的功能：[网络检测](features/网络检测/网络检测.md)

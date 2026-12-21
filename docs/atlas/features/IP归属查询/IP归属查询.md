@@ -16,7 +16,7 @@
 - Cymru 归属查询：`crates/ui/src/ip_ownership.rs:is_queryable` 过滤非公网地址并折叠 IPv4-mapped IPv6；`build_request` 生成 `begin/verbose/IP.../end`；`parse_response` 按 7 列解析并处理 NA、表头与注释；`IpOwnershipService` 维护 2000 条容量、24 小时 TTL、失败 120 秒重试缓存与后台 worker，每批最多 50 个 IP，连接 3 秒、读取 10 秒超时。
 - 地理位置查询：`crates/ui/src/ip_geo.rs:build_geo_url` 生成 `https://ipwho.is/{ip}`；`https_get` 通过 windows-sys WinHTTP 发起 HTTPS GET，连接与解析 3 秒、发送 5 秒、接收 10 秒超时；`parse_geo_response` 校验 `success` 与经纬度范围并解析国家、城市、运营商、ASN、经纬度；`IpGeoService` 使用同样的 2000 条有界缓存与 24 小时 TTL、失败 120 秒重试，后台单线程顺序请求单个公网 IP。
 - 提示展示：`crates/ui/src/app/format.rs:remote_ip_cell` 仅在悬停时触发 `ownership_tooltip`，后者经 `is_queryable` 分别查询 `IpOwnershipService` 与 `IpGeoService`，再由 `crates/ui/src/ip_geo.rs:combined_ip_tooltip` 合并文本；地理位置为 Known 时优先显示 ipwho.is 位置且不再显示 Cymru 的注册国家，Cymru 继续补充 AS 名称、BGP 网段、注册局与分配日期。
-- 详情弹窗：点击远端 IP 后页面写入 `ip_detail`，`crates/ui/src/app/pages/ip_detail.rs:ip_detail_modal` 读取缓存或入队，`detail_rows` 生成 IP 地址、地理位置、ASN、运营商、经纬度、广播 IP 六项；`map::paint_map` 绘制国家、省界、城市与定位标记；滚轮缩放、拖拽平移、双击复位通过 `zoom_viewport` 与 `pan_viewport` 更新 `ip_map_view`，关闭弹窗清空视图状态。
+- 详情弹窗：点击远端 IP 后页面写入 `ip_detail`，`crates/ui/src/app/pages/ip_detail.rs:ip_detail_modal` 在主页以 Modal 打开，首次联网拦截弹窗点击公网远端 IP 时设置 `ip_detail_from_first_request=true` 并改由 `ip_detail_window` 在独立视口 `wag_ip_detail_window` 打开；两者共用 `render_ip_detail_content`，读取缓存或入队后由 `detail_rows` 生成 IP 地址、地理位置、ASN、运营商、经纬度、广播 IP 六项；`map::paint_map` 绘制国家、省界、城市与定位标记；滚轮缩放、拖拽平移、双击复位通过 `zoom_viewport` 与 `pan_viewport` 更新 `ip_map_view`，关闭弹窗清空视图状态。
 - 关键分支：本地地址直接返回 `LocalOnly` 且不入队；命中缓存直接返回；未命中入队并返回 None，界面显示「查询中…」；ipwho.is 失败返回 `Failed(detail)` 并缓存 120 秒；geolocation 失败时 tooltip 仍展示 Cymru 归属，地图显示失败占位。
 - 关键数据转换点：`crates/ui/src/ip_ownership.rs:canonical_key` 规范化 IP；`crates/ui/src/ip_geo.rs:parse_geo_response` 解析响应；`detail_rows` 与 `combined_ip_tooltip` 合并两类来源；`format_coordinates` 按经度、纬度顺序保留 6 位小数；`broadcast_address` 由 IPv4 BGP 前缀推导广播地址；`crates/ui/src/ip_geo/detail.rs:parse_detail_map` 解析内嵌详细地图数据。
 
@@ -30,9 +30,9 @@
 | `crates/ui/src/ip_geo/detail.rs` | 省界与城市二进制数据解析 | `parse_detail_map`、`detail_map`、`DetailRing`、`DetailCity` | `include_bytes!` 内嵌 `crates/ui/assets/map_detail.bin`，惰性解析 |
 | `crates/ui/src/ip_geo/map_data.rs` | 国家级离线地图数据 | `COUNTRIES`、`COUNTRY_NAMES`、`MapCountry` | 由 Natural Earth 1:50m 国界数据简化生成 |
 | `crates/ui/assets/map_detail.bin` | 省界与城市二进制数据 | — | 由 Natural Earth 1:10m 一级行政区边界简化与主要城市点位生成，约 910KB |
-| `crates/ui/src/app/pages/ip_detail.rs` | 详情弹窗、信息卡片与地图交互 | `ip_detail_modal`、`render_basic_info`、`render_location_map`、`info_cell`、`marker_label` | 依赖 `detail_rows`、`map::paint_map` 与 `WagApp.ip_map_view` |
+| `crates/ui/src/app/pages/ip_detail.rs` | 详情弹窗、信息卡片与地图交互 | `ip_detail_modal`、`ip_detail_window`、`render_ip_detail_content`、`render_basic_info`、`render_location_map`、`info_cell`、`marker_label` | 依赖 `detail_rows`、`map::paint_map` 与 `WagApp.ip_map_view`；首次联网弹窗使用独立视口 |
 | `crates/ui/src/app/format.rs` | 远端 IP 提示与点击入口 | `ownership_tooltip`、`remote_ip_cell` | 悬停按需查询，点击写入 `open_detail` |
-| `crates/ui/src/app.rs` | 应用状态、设置字段与弹窗挂接 | `WagApp`、`UiSettings`、`ip_geo`、`ip_detail`、`ip_map_view`、`ip_detail_modal` | 默认关闭；确认后保存 |
+| `crates/ui/src/app.rs` | 应用状态、设置字段与弹窗挂接 | `WagApp`、`UiSettings`、`ip_geo`、`ip_detail`、`ip_detail_from_first_request`、`ip_map_view`、`ip_detail_modal`、`ip_detail_window` | 默认关闭；确认后保存；首次联网弹窗打开详情走独立视口 |
 | `crates/ui/src/app/pages/settings.rs` | 设置页开关与隐私确认 | `settings_page` | 展示两个固定主机与本地离线地图说明 |
 | `crates/ui/src/app/pages/connections.rs` | 连接页远端 IP 入口 | `connections_page`、`remote_ip_cell` | 打开详情弹窗 |
 | `crates/ui/src/app/pages/ids.rs` | IDS 告警远端 IP 入口 | `ids_page`、`remote_ip_cell` | 打开详情弹窗 |

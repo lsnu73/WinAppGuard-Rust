@@ -41,7 +41,11 @@ impl WagApp {
                     format!("{name} ({})", lang.pick("已回退网卡", "fallback"))
                 }
                 Some(name) => name.to_string(),
-                None => "-".to_string(),
+                None => network_capture_selected_label(
+                    &view.settings.capture_device_id,
+                    &view.devices,
+                    lang,
+                ),
             };
             design::stats_strip(
                 ui,
@@ -140,6 +144,239 @@ impl WagApp {
                 "Loading network detection status…",
             ));
             ui.add_space(8.0);
+        }
+
+        let mut open_suricata_page = false;
+        let mut open_rules_page = false;
+        let mut pick_rules = false;
+        let mut auto_download_rules = false;
+        let mut restart_network = false;
+        if let Some(view) = view.as_ref() {
+            let status = &view.status;
+            let engine_stopped = status.enabled && !status.running && !status.preparing;
+            let suricata_missing = status.enabled && status.suricata_path.is_none();
+            let rules_missing = status.enabled
+                && (!status.rules_ready || !status.missing_rule_files.is_empty());
+            if engine_stopped || suricata_missing || rules_missing {
+                let op_busy = self.op_in_flight;
+                design::panel(ui, |ui| {
+                    let palette = design::pal(ui);
+                    design::panel_head(
+                        ui,
+                        lang.pick(
+                            "引擎停止原因与解决办法",
+                            "Engine stopped: reasons and fixes",
+                        ),
+                        |_| {},
+                    );
+                    design::panel_body(ui, |ui| {
+                        if suricata_missing {
+                            ui.add(
+                                egui::Label::new(
+                                    design::label(lang.pick(
+                                        "未找到 Suricata 可执行文件 suricata.exe，引擎无法启动。",
+                                        "Suricata executable suricata.exe was not found, so the engine cannot start.",
+                                    ))
+                                    .color(palette.warn),
+                                )
+                                .wrap(),
+                            );
+                            ui.label(
+                                design::muted(lang.pick(
+                                    "程序已查找以下路径：",
+                                    "Searched paths:",
+                                ))
+                                .color(palette.text3),
+                            );
+                            for candidate in &status.suricata_candidates {
+                                ui.label(design::mono(candidate.clone()).color(palette.text2));
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    design::muted(lang.pick(
+                                        "请打开下载页面下载并安装 Suricata，安装完成后点击下方“重新检测并启动”。",
+                                        "Open the download page to download and install Suricata, then click Re-check and start below.",
+                                    ))
+                                    .color(palette.text3),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if design::button(
+                                    ui,
+                                    lang.pick(
+                                        "打开 Suricata 下载页面",
+                                        "Open Suricata download page",
+                                    ),
+                                )
+                                .clicked()
+                                {
+                                    open_suricata_page = true;
+                                }
+                            });
+                            ui.add_space(8.0);
+                        }
+                        if rules_missing {
+                            let title = if status.rules_ready {
+                                lang.pick(
+                                    "部分规则分类缺失：",
+                                    "Some rule categories are missing:",
+                                )
+                            } else {
+                                lang.pick("缺少 Suricata 规则文件：", "Suricata rule files are missing:")
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    design::label(format!("{title}{}", status.rules_dir))
+                                        .color(palette.warn),
+                                )
+                                .wrap(),
+                            );
+                            if !status.missing_rule_files.is_empty() {
+                                ui.label(
+                                    design::mono(status.missing_rule_files.join(", "))
+                                        .color(palette.text2),
+                                );
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    design::muted(lang.pick(
+                                        "可自动下载 ET Open 规则包并解压安装，也可打开下载链接手动下载后选择 .tar.gz 或 .rules 文件导入。",
+                                        "You can auto-download and extract the ET Open rules archive, or open the download link and select a downloaded .tar.gz or .rules file to import.",
+                                    ))
+                                    .color(palette.text3),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add_enabled_ui(!op_busy, |ui| {
+                                    if design::primary_button(
+                                        ui,
+                                        lang.pick(
+                                            "自动下载并安装 ET Open 规则",
+                                            "Download and install ET Open rules",
+                                        ),
+                                    )
+                                    .clicked()
+                                    {
+                                        auto_download_rules = true;
+                                    }
+                                });
+                                if design::button(
+                                    ui,
+                                    lang.pick("打开规则下载页面", "Open rules download page"),
+                                )
+                                .clicked()
+                                {
+                                    open_rules_page = true;
+                                }
+                                if design::button(
+                                    ui,
+                                    lang.pick(
+                                        "选择规则包或 .rules 文件",
+                                        "Select rules archive or .rules file",
+                                    ),
+                                )
+                                .clicked()
+                                {
+                                    pick_rules = true;
+                                }
+                            });
+                            ui.add_space(8.0);
+                        }
+                        if engine_stopped && !suricata_missing && !rules_missing {
+                            ui.add(
+                                egui::Label::new(
+                                    design::label(lang.pick(
+                                        "所需组件已就绪，但引擎尚未运行；点击下方按钮重新检测并启动。",
+                                        "Required components are present but the engine is not running; re-check and start below.",
+                                    ))
+                                    .color(palette.warn),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        if engine_stopped {
+                            if design::button(
+                                ui,
+                                lang.pick("重新检测并启动", "Re-check and start"),
+                            )
+                            .clicked()
+                            {
+                                restart_network = true;
+                            }
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+            }
+        }
+        if open_suricata_page {
+            if let Err(err) = crate::shell_ops::open_url(
+                "https://www.openinfosecfoundation.org/download/windows/",
+            ) {
+                self.push_toast(false, err);
+            }
+        }
+        if open_rules_page {
+            if let Err(err) = crate::shell_ops::open_url(crate::download::ET_RULES_URL) {
+                self.push_toast(false, err);
+            }
+        }
+        if auto_download_rules {
+            self.spawn_network_rules_download();
+        }
+        if pick_rules {
+            if let Some(path) = crate::file_dialog::pick_file(
+                lang.pick(
+                    "选择 ET Open 规则包或规则文件",
+                    "Select ET Open rules archive or rules file",
+                ),
+                lang.pick("规则包或规则文件", "Rules archive or .rules file"),
+                "*.tar.gz;*.tgz;*.rules",
+            ) {
+                pending.push(PendingAction {
+                    command: IMPORT_NETWORK_RULES,
+                    params: json!({"sourcePath": path}),
+                    label: lang
+                        .pick("导入 Suricata 规则", "Import Suricata rules")
+                        .to_string(),
+                });
+            }
+        }
+        if restart_network {
+            let settings = view
+                .as_ref()
+                .map(|view| view.settings.clone())
+                .unwrap_or_else(|| {
+                    let categories: Vec<String> = NETWORK_RULE_CATEGORIES
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| self.network_categories_input[*index])
+                        .map(|(_, category)| (*category).to_string())
+                        .collect();
+                    NetworkDetectionSettingsDto {
+                        enabled: self.network_enabled_input,
+                        rule_profile: self.network_profile_input.clone(),
+                        notify: self.network_notify_input,
+                        retention_days: self.network_retention_input,
+                        enabled_rule_categories: categories,
+                        capture_device_id: self.network_device_input.trim().to_string(),
+                    }
+                });
+            let request = NetworkRequest {
+                network_detection_settings: Some(settings),
+                ..Default::default()
+            };
+            pending.push(PendingAction {
+                command: CONFIGURE_NETWORK_DETECTION,
+                params: serde_json::to_value(request).unwrap_or(Value::Null),
+                label: lang
+                    .pick("重新检测并启动网络检测", "Re-check and start network detection")
+                    .to_string(),
+            });
         }
 
         let capture_devices = view
@@ -843,6 +1080,7 @@ impl WagApp {
         }
         if let Some(ip) = open_ip_detail {
             self.ip_detail = Some(ip);
+            self.ip_detail_from_first_request = false;
         }
         if next_tab != selected_tab {
             self.network_list_tab = next_tab;

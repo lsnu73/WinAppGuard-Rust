@@ -13,11 +13,13 @@ impl WagApp {
     pub(crate) fn first_request_window(&mut self, ctx: &egui::Context) {
         let Some(prompt) = self.first_request_pending_prompt() else {
             self.first_request_window_prompt_id = None;
+            self.first_request_action_error = None;
             return;
         };
         let viewport_id = egui::ViewportId::from_hash_of("wag_first_request_prompt");
         if self.first_request_window_prompt_id.as_deref() != Some(prompt.id.as_str()) {
             self.first_request_window_prompt_id = Some(prompt.id.clone());
+            self.first_request_action_error = None;
             ctx.send_viewport_cmd_to(viewport_id, egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd_to(viewport_id, egui::ViewportCommand::Focus);
         }
@@ -28,9 +30,19 @@ impl WagApp {
             "WinAppGuard - Network Permission Request",
         );
         let metrics = first_request_dialog_metrics();
+        let errors = first_request_error_lines(
+            self.first_request_error.as_deref(),
+            self.first_request_action_error.as_deref(),
+        );
+        let inner_size = first_request_dialog_inner_size(!errors.is_empty());
+        let ip_ownership_enabled = self.ip_ownership_enabled;
+        let ip_ownership = &self.ip_ownership;
+        let ip_geo = &self.ip_geo;
+        let remote_clickable =
+            first_request_remote_clickable(ip_ownership_enabled, &prompt.remote_address);
         let builder = egui::ViewportBuilder::default()
             .with_title(title)
-            .with_inner_size(metrics.inner_size)
+            .with_inner_size(inner_size)
             .with_resizable(false)
             .with_always_on_top()
             .with_visible(true)
@@ -38,6 +50,7 @@ impl WagApp {
         let mut action: Option<&'static str> = None;
         let mut dismiss = false;
         let mut open_custom_rule = false;
+        let mut open_ip_detail: Option<String> = None;
         ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
             if ui.input(|i| i.viewport().close_requested()) {
                 dismiss = true;
@@ -45,6 +58,26 @@ impl WagApp {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.heading(lang.pick("联网权限申请", "Network permission request"));
                 ui.add_space(metrics.section_gap);
+                if !errors.is_empty() {
+                    let palette = crate::design::pal(ui);
+                    egui::Frame::new()
+                        .fill(palette.bad_bg)
+                        .stroke(egui::Stroke::new(1.0, palette.bad_border))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            for error in &errors {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(error).color(palette.bad),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                    ui.add_space(metrics.section_gap);
+                }
 
                 egui::Frame::group(ui.style())
                     .inner_margin(egui::Margin::same(metrics.card_margin as i8))
@@ -61,14 +94,27 @@ impl WagApp {
                                     [metrics.label_width, 20.0],
                                     egui::Label::new(egui::RichText::new(row.label).weak()),
                                 );
-                                let mut value = egui::RichText::new(&row.value);
-                                if row.monospace {
-                                    value = value.monospace();
+                                if index == 3 && remote_clickable {
+                                    remote_ip_cell(
+                                        ui,
+                                        lang,
+                                        &row.value,
+                                        &prompt.remote_address,
+                                        true,
+                                        ip_ownership,
+                                        ip_geo,
+                                        &mut open_ip_detail,
+                                    );
+                                } else {
+                                    let mut value = egui::RichText::new(&row.value);
+                                    if row.monospace {
+                                        value = value.monospace();
+                                    }
+                                    if row.strong {
+                                        value = value.strong().size(16.0);
+                                    }
+                                    ui.add(egui::Label::new(value).wrap());
                                 }
-                                if row.strong {
-                                    value = value.strong().size(16.0);
-                                }
-                                ui.add(egui::Label::new(value).wrap());
                             });
                         }
                     });
@@ -121,6 +167,11 @@ impl WagApp {
         });
         if let Some(action) = action {
             self.spawn_first_request_decision(&prompt, action);
+        }
+        if let Some(ip) = open_ip_detail {
+            self.ip_detail = Some(ip);
+            self.ip_detail_from_first_request = true;
+            ctx.request_repaint();
         }
         if open_custom_rule {
             self.first_request_dismissed.insert(prompt.id.clone());
@@ -193,6 +244,39 @@ pub(crate) fn first_request_dialog_metrics() -> FirstRequestDialogMetrics {
         label_width: 80.0,
         button_gap: 8.0,
     }
+}
+
+pub(crate) fn first_request_dialog_inner_size(has_error: bool) -> [f32; 2] {
+    let metrics = first_request_dialog_metrics();
+    [
+        metrics.inner_size[0],
+        metrics.inner_size[1] + if has_error { 80.0 } else { 0.0 },
+    ]
+}
+
+pub(crate) fn first_request_error_lines(
+    query_error: Option<&str>,
+    action_error: Option<&str>,
+) -> Vec<String> {
+    [action_error, query_error]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+pub(crate) fn first_request_remote_clickable(enabled: bool, raw_address: &str) -> bool {
+    if !enabled {
+        return false;
+    }
+    let Some(key) = crate::ip_ownership::canonical_key(raw_address) else {
+        return false;
+    };
+    key.parse::<std::net::IpAddr>()
+        .ok()
+        .is_some_and(crate::ip_ownership::is_queryable)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

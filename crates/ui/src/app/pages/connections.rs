@@ -482,6 +482,7 @@ impl WagApp {
         });
         if let Some(ip) = open_ip_detail {
             self.ip_detail = Some(ip);
+            self.ip_detail_from_first_request = false;
         }
         if let Some((column, ascending)) = pending_summary_sort {
             self.summary_sort_column = Some(column);
