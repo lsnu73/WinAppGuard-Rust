@@ -285,7 +285,8 @@ impl TrafficService {
         }
 
         let npcap = NpcapSnapshot::from_info(&npcap_info());
-        let devices = list_devices_info();
+        // 网卡枚举会加载 wpcap/Packet DLL，延迟到实际启动抓包或界面查询流量时再执行。
+        let devices = Vec::new();
         Self {
             inner: Arc::new(TrafficInner {
                 history,

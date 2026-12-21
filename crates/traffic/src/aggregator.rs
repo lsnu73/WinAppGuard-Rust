@@ -851,6 +851,26 @@ mod tests {
     }
 
     #[test]
+    fn rates_from_full_size_packets_report_megabytes_per_second() {
+        let mut agg = TrafficAggregator::new();
+        for sec in 0..3 {
+            for index in 0..1000 {
+                agg.observe(
+                    "dev0",
+                    TransportKind::Tcp,
+                    1500,
+                    TrafficDirection::Inbound,
+                    None,
+                    BASE_MS + sec * 1000 + index,
+                );
+            }
+        }
+        let rates = agg.rates(BASE_MS + 2500);
+        assert_eq!(rates.rate_in_bps, 1_500_000);
+        assert_eq!(rates.rate_out_bps, 0);
+    }
+
+    #[test]
     fn load_restores_and_clear_resets_everything() {
         let mut agg = TrafficAggregator::new();
         let dto = TrafficProgramDto {

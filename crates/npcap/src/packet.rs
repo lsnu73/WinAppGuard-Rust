@@ -91,7 +91,7 @@ fn parse_ipv4(data: &[u8]) -> Option<ParsedPacket> {
         return None;
     }
     let total_len = usize::from(be_u16(data, 2)?);
-    if total_len < ihl || total_len > data.len() {
+    if total_len < ihl {
         return None;
     }
     // 非首分片（fragment offset != 0）不包含传输层头部。
@@ -102,7 +102,9 @@ fn parse_ipv4(data: &[u8]) -> Option<ParsedPacket> {
     let protocol = data[9];
     let src = IpAddr::V4(Ipv4Addr::new(data[12], data[13], data[14], data[15]));
     let dst = IpAddr::V4(Ipv4Addr::new(data[16], data[17], data[18], data[19]));
-    parse_transport(protocol, &data[ihl..total_len], src, dst)
+    // 抓包 snaplen 可能截断负载，只要求头部完整，不要求整包都在缓冲区中。
+    let l4_end = total_len.min(data.len());
+    parse_transport(protocol, &data[ihl..l4_end], src, dst)
 }
 
 fn parse_ipv6(data: &[u8]) -> Option<ParsedPacket> {
@@ -118,10 +120,7 @@ fn parse_ipv6(data: &[u8]) -> Option<ParsedPacket> {
         // 无负载（或不支持 jumbogram）。
         return None;
     }
-    let end = IPV6_HEADER_LEN.checked_add(payload_len)?;
-    if end > data.len() {
-        return None;
-    }
+    let end = IPV6_HEADER_LEN.checked_add(payload_len)?.min(data.len());
     let src = parse_ipv6_addr(&data[8..24])?;
     let dst = parse_ipv6_addr(&data[24..40])?;
 
@@ -207,7 +206,8 @@ fn parse_transport(
                 return None;
             }
             let udp_len = usize::from(be_u16(l4, 4)?);
-            if udp_len < UDP_HEADER_LEN || udp_len > l4.len() {
+            // snaplen 截断时声明的 UDP 长度可能大于捕获到的字节数，头部完整即可解析。
+            if udp_len < UDP_HEADER_LEN {
                 return None;
             }
             Some(ParsedPacket {
@@ -539,11 +539,17 @@ mod tests {
         bad[2..4].copy_from_slice(&16u16.to_be_bytes());
         assert!(parse_packet(&eth(ETHERTYPE_IPV4, &bad), DLT_EN10MB).is_none());
 
-        // total_len 大于实际数据（截断）
-        let mut bad = ipv4(6, SRC_V4.octets(), DST_V4.octets(), &tcp(1, 2, b""));
-        let huge = (bad.len() as u16) + 100;
-        bad[2..4].copy_from_slice(&huge.to_be_bytes());
-        assert!(parse_packet(&eth(ETHERTYPE_IPV4, &bad), DLT_EN10MB).is_none());
+        // total_len 大于实际数据（snaplen 截断负载）仍应解析出头部
+        let snapped_payload = tcp(1234, 80, &[0u8; 1400]);
+        let full_frame = eth(
+            ETHERTYPE_IPV4,
+            &ipv4(6, SRC_V4.octets(), DST_V4.octets(), &snapped_payload),
+        );
+        let snapped = parse_packet(&full_frame[..192], DLT_EN10MB)
+            .expect("截断负载的 IPv4/TCP 应仍可解析");
+        assert_eq!(snapped.protocol, TransportProtocol::Tcp);
+        assert_eq!(snapped.src_port, 1234);
+        assert_eq!(snapped.dst_port, 80);
 
         // TCP data offset < 5
         let mut bad_tcp = tcp(1, 2, b"");
@@ -563,14 +569,14 @@ mod tests {
         );
         assert!(parse_packet(&frame, DLT_EN10MB).is_none());
 
-        // UDP 长度字段大于实际数据
-        let mut bad_udp = udp(1, 2, b"abc");
-        bad_udp[4..6].copy_from_slice(&500u16.to_be_bytes());
+        // UDP 声明的长度大于捕获到的数据（snaplen 截断），头部完整即可解析
+        let mut snapped_udp = udp(1, 2, b"abc");
+        snapped_udp[4..6].copy_from_slice(&500u16.to_be_bytes());
         let frame = eth(
             ETHERTYPE_IPV4,
-            &ipv4(17, SRC_V4.octets(), DST_V4.octets(), &bad_udp),
+            &ipv4(17, SRC_V4.octets(), DST_V4.octets(), &snapped_udp),
         );
-        assert!(parse_packet(&frame, DLT_EN10MB).is_none());
+        assert!(parse_packet(&frame, DLT_EN10MB).is_some());
 
         // UDP 长度字段小于 8
         let mut bad_udp = udp(1, 2, b"");
@@ -601,10 +607,14 @@ mod tests {
         // IPv6 头截断
         assert!(parse_packet(&eth(ETHERTYPE_IPV6, &[0x60; 39]), DLT_EN10MB).is_none());
 
-        // IPv6 payload_len 超出实际数据
-        let mut bad = ipv6(IPPROTO_UDP, SRC_V6, DST_V6, &udp_seg);
-        bad[4..6].copy_from_slice(&500u16.to_be_bytes());
-        assert!(parse_packet(&eth(ETHERTYPE_IPV6, &bad), DLT_EN10MB).is_none());
+        // IPv6 payload_len 超出实际数据（snaplen 截断）头部完整时仍解析
+        let mut snapped = ipv6(IPPROTO_UDP, SRC_V6, DST_V6, &udp_seg);
+        snapped[4..6].copy_from_slice(&500u16.to_be_bytes());
+        let frame = eth(ETHERTYPE_IPV6, &snapped);
+        let parsed = parse_packet(&frame, DLT_EN10MB).expect("截断的 IPv6 负载应仍可解析");
+        assert_eq!(parsed.protocol, TransportProtocol::Udp);
+        assert_eq!(parsed.src_port, 1);
+        assert_eq!(parsed.dst_port, 2);
 
         // IPv6 payload_len = 0
         let mut bad = ipv6(IPPROTO_UDP, SRC_V6, DST_V6, &udp_seg);
@@ -636,6 +646,47 @@ mod tests {
         let inner = ipv4(17, SRC_V4.octets(), DST_V4.octets(), &udp_seg);
         let triple = eth_vlans(&[0x8100, 0x8100, 0x8100], ETHERTYPE_IPV4, &inner);
         assert!(parse_packet(&triple, DLT_EN10MB).is_none());
+    }
+
+    #[test]
+    fn snaplen_truncated_large_packets_keep_parsing_headers() {
+        let tcp_frame = eth(
+            ETHERTYPE_IPV4,
+            &ipv4(
+                6,
+                SRC_V4.octets(),
+                DST_V4.octets(),
+                &tcp(443, 51234, &[0u8; 1460]),
+            ),
+        );
+        let snapped = parse_packet(&tcp_frame[..192], DLT_EN10MB)
+            .expect("1500 字节 TCP 在 snaplen 192 下仍应解析");
+        assert_eq!(snapped.protocol, TransportProtocol::Tcp);
+        assert_eq!(snapped.src_port, 443);
+        assert_eq!(snapped.dst_port, 51234);
+
+        let udp_frame = eth(
+            ETHERTYPE_IPV4,
+            &ipv4(17, SRC_V4.octets(), DST_V4.octets(), &udp(53, 5353, &[0u8; 1400])),
+        );
+        let snapped = parse_packet(&udp_frame[..192], DLT_EN10MB)
+            .expect("大 UDP 报文在 snaplen 192 下仍应解析");
+        assert_eq!(snapped.protocol, TransportProtocol::Udp);
+        assert_eq!(snapped.src_port, 53);
+
+        let v6_frame = eth(
+            ETHERTYPE_IPV6,
+            &ipv6(
+                IPPROTO_TCP,
+                SRC_V6,
+                DST_V6,
+                &tcp(8443, 51000, &[0u8; 1400]),
+            ),
+        );
+        let snapped = parse_packet(&v6_frame[..192], DLT_EN10MB)
+            .expect("截断的 IPv6 TCP 应仍可解析");
+        assert_eq!(snapped.protocol, TransportProtocol::Tcp);
+        assert_eq!(snapped.dst_port, 51000);
     }
 
     #[test]

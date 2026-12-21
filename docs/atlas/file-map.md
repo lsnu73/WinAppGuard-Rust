@@ -117,11 +117,11 @@
 | `crates/npcap/src/info.rs` | [流量统计](features/流量统计/流量统计.md) | — | Npcap 定位与版本可用性探测 |
 | `crates/npcap/src/library.rs` | [流量统计](features/流量统计/流量统计.md) | — | 动态加载库与设备枚举过滤 |
 | `crates/npcap/src/session.rs` | [流量统计](features/流量统计/流量统计.md) | 反扫描、局域网安全 | 可复用独占抓包会话 |
-| `crates/npcap/src/packet.rs` | [流量统计](features/流量统计/流量统计.md) | — | TCP/UDP 报文头解析 |
+| `crates/npcap/src/packet.rs` | [流量统计](features/流量统计/流量统计.md) | — | TCP/UDP 报文头解析；容忍 snaplen 截断负载，只要求传输层头完整 |
 | `crates/traffic/src/lib.rs` | [流量统计](features/流量统计/流量统计.md) | — | 流量 crate 导出 |
 | `crates/traffic/src/owner.rs` | [流量统计](features/流量统计/流量统计.md) | — | 本地端口归属表与方向判定 |
 | `crates/traffic/src/aggregator.rs` | [流量统计](features/流量统计/流量统计.md) | — | 程序/网卡聚合、速率与 10 分钟曲线 |
-| `crates/svc/src/traffic.rs` | [流量统计](features/流量统计/流量统计.md) | 服务运行时 | 流量服务、多网卡线程与持久化；测试在 `crates/svc/src/traffic/tests.rs` |
+| `crates/svc/src/traffic.rs` | [流量统计](features/流量统计/流量统计.md) | 服务运行时 | 流量服务、多网卡线程与持久化；构造时不枚举 Npcap 设备（延迟到启动或查询）；测试在 `crates/svc/src/traffic/tests.rs` |
 | `crates/contracts/src/security.rs` | [控制面协议](features/控制面协议/控制面协议.md) | [新程序联网提醒](features/新程序联网提醒/新程序联网提醒.md)、[反扫描](features/反扫描/反扫描.md)、[局域网安全](features/局域网安全/局域网安全.md) | P4/P5/P6 IPC DTO：`ValueRequest`、`GuardResult`、`AntiScanView`、`LanView`、`SecurityView` 等 |
 | `crates/antiscan/src/lib.rs` | [反扫描](features/反扫描/反扫描.md) | — | 反扫描 crate 导出 |
 | `crates/antiscan/src/analyzer.rs` | [反扫描](features/反扫描/反扫描.md) | — | 滑动窗口阈值、敏感度与告警冷却；测试在 `crates/antiscan/src/analyzer/tests.rs` |
