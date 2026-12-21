@@ -8,7 +8,8 @@ pub use block::validate_network_block;
 pub use eve::{parse_eve_line, read_eve_new, rule_category_for, EveAlertRecord, EveReadResult};
 pub use rules::{
     append_dataset_rules, build_rules_plan, build_threatfox_dataset_rules, count_rules,
-    normalize_enabled_categories, render_suricata_yaml, write_active_rules, RulesPlan,
+    install_rules_source, normalize_enabled_categories, render_suricata_yaml,
+    rule_category_for_source_name, write_active_rules, RulesPlan,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -25,4 +26,6 @@ pub enum NetDetectError {
     MissingRules(String),
     #[error("parse error: {0}")]
     Parse(String),
+    #[error("archive error: {0}")]
+    Archive(String),
 }

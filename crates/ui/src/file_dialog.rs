@@ -7,13 +7,12 @@ fn wide_null(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// 调用系统资源管理器文件选择窗口选择可执行文件。
-pub(crate) fn pick_executable_file() -> Option<String> {
+/// 调用系统文件选择窗口；`patterns` 为分号分隔的扩展名过滤模式。
+pub(crate) fn pick_file(title: &str, filter_label: &str, patterns: &str) -> Option<String> {
     let mut file_buffer = vec![0u16; 32768];
-    let filter: Vec<u16> = "可执行文件 (*.exe)\0*.exe\0\0"
-        .encode_utf16()
-        .collect();
-    let title = wide_null("选择程序");
+    let filter_text = format!("{filter_label} ({patterns})\0{patterns}\0\0");
+    let filter: Vec<u16> = filter_text.encode_utf16().collect();
+    let title = wide_null(title);
     let mut dialog: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
     dialog.lpstrFilter = filter.as_ptr();
@@ -38,13 +37,18 @@ pub(crate) fn pick_executable_file() -> Option<String> {
     }
     let path = String::from_utf16_lossy(&file_buffer[..len]);
     let trimmed = path.trim();
-    if !trimmed.is_empty()
-        && std::path::Path::new(trimmed)
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// 调用系统资源管理器文件选择窗口选择可执行文件。
+pub(crate) fn pick_executable_file() -> Option<String> {
+    pick_file("选择程序", "可执行文件", "*.exe").filter(|path| {
+        std::path::Path::new(path)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-    {
-        Some(trimmed.to_string())
-    } else {
-        None
-    }
+    })
 }

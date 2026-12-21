@@ -552,3 +552,41 @@ use super::*;
 
         let _ = std::fs::remove_dir_all(base);
     }
+
+    #[test]
+    fn missing_ioc_reports_path_and_import_validates_and_reloads() {
+        let (base, paths, log, block) = setup("ioc-import");
+        let service = IdsService::new(&paths, log, block);
+        let settings = IdsSettingsDto {
+            enabled: true,
+            ioc_min_confidence: 75,
+            ..IdsSettingsDto::default()
+        };
+        service.configure(&settings);
+        let view = service.query();
+        assert!(!view.status.ioc_loaded);
+        assert!(!view.status.ioc_file_exists);
+        assert!(view.status.ioc_expected_path.ends_with("threatfox\\full.csv")
+            || view.status.ioc_expected_path.ends_with("threatfox/full.csv"));
+
+        let csv = "# ThreatFox\nfirst_seen_utc,ioc_id,ioc_value,ioc_type,threat_type,malware,confidence_level\n2026-11-28 13:05:07 UTC,1,203.0.113.77,ip:port,botnet,cc,90\n";
+        let source = base.join("downloaded.csv");
+        std::fs::write(&source, csv).unwrap();
+        let view = service.import_ioc(&source.to_string_lossy()).unwrap();
+        assert!(view.status.ioc_loaded, "{:?}", view.status);
+        assert!(view.status.ioc_file_exists);
+        assert!(view.status.ioc_count >= 1);
+        assert!(paths.service_data_dir().join("threatfox").join("full.csv").is_file());
+
+        let bad = base.join("bad.csv");
+        std::fs::write(&bad, "not,a,valid,threatfox,csv").unwrap();
+        assert!(service.import_ioc(&bad.to_string_lossy()).is_err());
+        // 校验失败不得覆盖已加载文件。
+        let after = service.query();
+        assert!(after.status.ioc_loaded);
+        assert!(after.status.ioc_count >= 1);
+        assert!(service.import_ioc("").is_err());
+        assert!(service.import_ioc(&base.join("missing.csv").to_string_lossy()).is_err());
+
+        let _ = std::fs::remove_dir_all(base);
+    }

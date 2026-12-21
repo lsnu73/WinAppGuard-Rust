@@ -78,6 +78,7 @@ pub const ACK_IDS_ALERT: &str = "write.ids.ack";
 pub const SUPPRESS_IDS_ALERT: &str = "write.ids.suppress";
 pub const CLEAR_IDS: &str = "write.ids.clear";
 pub const BLOCK_IDS_ALERT: &str = "write.ids.block";
+pub const IMPORT_IDS_IOC: &str = "write.ids.import-ioc";
 pub const ALERT_IDS_ACK: &str = "alert.ids.ack";
 pub const ALERT_IDS_ACK_ALL: &str = "alert.ids.ack-all";
 pub const ALERT_IDS_SUPPRESS: &str = "alert.ids.suppress";
@@ -89,6 +90,8 @@ pub const CLEAR_NETWORK_ALERTS: &str = "write.network-detection.clear";
 pub const BLOCK_NETWORK_ALERT: &str = "write.network-detection.block";
 pub const RELEASE_NETWORK_BLOCK: &str = "write.network-detection.release";
 pub const RELEASE_ALL_NETWORK_BLOCKS: &str = "write.network-detection.release-all";
+pub const IMPORT_NETWORK_RULES: &str = "write.network-detection.import-rules";
+pub const SET_NETWORK_SURICATA: &str = "write.network-detection.set-suricata";
 pub const ALERT_NETWORK_ACK: &str = "alert.network.ack";
 pub const ALERT_NETWORK_ACK_ALL: &str = "alert.network.ack-all";
 pub const ALERT_NETWORK_CLEAR: &str = "alert.network.clear";
@@ -211,6 +214,7 @@ pub const DECLARED_COMMANDS: &[CommandDecl] = &[
     CommandDecl::new(SUPPRESS_IDS_ALERT, "ids", AccessLevel::Write),
     CommandDecl::new(CLEAR_IDS, "ids", AccessLevel::Write),
     CommandDecl::new(BLOCK_IDS_ALERT, "ids", AccessLevel::Write),
+    CommandDecl::new(IMPORT_IDS_IOC, "ids", AccessLevel::Write),
     CommandDecl::new(ALERT_IDS_ACK, "ids", AccessLevel::Alert),
     CommandDecl::new(ALERT_IDS_ACK_ALL, "ids", AccessLevel::Alert),
     CommandDecl::new(ALERT_IDS_SUPPRESS, "ids", AccessLevel::Alert),
@@ -222,6 +226,8 @@ pub const DECLARED_COMMANDS: &[CommandDecl] = &[
     CommandDecl::new(BLOCK_NETWORK_ALERT, "network", AccessLevel::Write),
     CommandDecl::new(RELEASE_NETWORK_BLOCK, "network", AccessLevel::Write),
     CommandDecl::new(RELEASE_ALL_NETWORK_BLOCKS, "network", AccessLevel::Write),
+    CommandDecl::new(IMPORT_NETWORK_RULES, "network", AccessLevel::Write),
+    CommandDecl::new(SET_NETWORK_SURICATA, "network", AccessLevel::Write),
     CommandDecl::new(ALERT_NETWORK_ACK, "network", AccessLevel::Alert),
     CommandDecl::new(ALERT_NETWORK_ACK_ALL, "network", AccessLevel::Alert),
     CommandDecl::new(ALERT_NETWORK_CLEAR, "network", AccessLevel::Alert),

@@ -202,6 +202,10 @@ pub struct IdsStatusDto {
     #[serde(default)]
     pub ioc_last_error: Option<String>,
     #[serde(default)]
+    pub ioc_expected_path: String,
+    #[serde(default)]
+    pub ioc_file_exists: bool,
+    #[serde(default)]
     pub ioc_bad_lines: usize,
     #[serde(default)]
     pub ioc_last_attempt_unix_ms: Option<i64>,
@@ -245,6 +249,8 @@ pub struct IdsCommandRequest {
     pub ids_remove_suppression_ids: Option<Vec<String>>,
     #[serde(default)]
     pub ids_suppress_hours: Option<u32>,
+    #[serde(default)]
+    pub source_path: Option<String>,
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 use super::*;
+use contracts::commands::{IMPORT_IDS_IOC, IMPORT_NETWORK_RULES, SET_NETWORK_SURICATA};
 
 impl CommandRouter {
 pub(super) fn register_ids_handlers(&mut self) -> Result<(), String> {
@@ -66,6 +67,27 @@ pub(super) fn register_ids_handlers(&mut self) -> Result<(), String> {
                 Arc::new(move |_req| to_value(clear.clear())),
             )?;
         }
+
+        let import_ioc = self.shared.ids.clone();
+        self.register(
+            IMPORT_IDS_IOC,
+            "ids",
+            Arc::new(move |req| {
+                let params: IdsCommandRequest = parse_params(req)?;
+                let source = params
+                    .source_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        HandlerError::new(ErrorCode::InvalidRequest, "缺少 sourcePath 参数。")
+                    })?;
+                import_ioc
+                    .import_ioc(source)
+                    .map_err(map_text_error)
+                    .and_then(to_value)
+            }),
+        )?;
 
         let block = self.shared.ids.clone();
         self.register(
@@ -151,6 +173,48 @@ pub(super) fn register_ids_handlers(&mut self) -> Result<(), String> {
             ALERT_NETWORK_ACK_ALL,
             "network",
             Arc::new(move |_req| to_value(ack_all.ack_all())),
+        )?;
+
+        let import_rules = self.shared.network.clone();
+        self.register(
+            IMPORT_NETWORK_RULES,
+            "network",
+            Arc::new(move |req| {
+                let params: NetworkRequest = parse_params(req)?;
+                let source = params
+                    .source_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        HandlerError::new(ErrorCode::InvalidRequest, "缺少 sourcePath 参数。")
+                    })?;
+                import_rules
+                    .import_rules(source)
+                    .map_err(map_text_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let set_suricata = self.shared.network.clone();
+        self.register(
+            SET_NETWORK_SURICATA,
+            "network",
+            Arc::new(move |req| {
+                let params: NetworkRequest = parse_params(req)?;
+                let source = params
+                    .source_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        HandlerError::new(ErrorCode::InvalidRequest, "缺少 sourcePath 参数。")
+                    })?;
+                set_suricata
+                    .set_suricata_exe(source)
+                    .map_err(map_text_error)
+                    .and_then(to_value)
+            }),
         )?;
 
         let block = self.shared.network.clone();

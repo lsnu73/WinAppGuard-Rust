@@ -1131,12 +1131,21 @@
         assert_eq!(net.settings.rule_profile, "standard");
         assert_eq!(net.settings.retention_days, 3);
         assert!(!net.status.running, "未安装 Suricata 时不应运行");
-        assert!(net.status.last_error.is_some());
+        assert!(
+            net.status.suricata_path.is_none() || net.status.last_error.is_some(),
+            "缺少可执行文件时 suricata_path 为空；存在可执行文件但缺规则时记录 last_error"
+        );
+        assert!(!net.status.rules_ready);
+        assert!(!net.status.rules_dir.is_empty());
+        assert!(!net.status.suricata_candidates.is_empty());
 
-        let line = r#"{"event_type":"alert","src_ip":"192.0.2.10","src_port":50000,"dest_ip":"203.0.113.66","dest_port":443,"proto":"TCP","timestamp":"2026-12-17T00:00:00Z","flow_id":7,"alert":{"signature_id":9001,"signature":"ET MALWARE Test C2","category":"Malware","severity":1}}"#;
+        let line = r#"{"event_type":"alert","src_ip":"192.0.2.10","src_port":50000,"dest_ip":"203.0.113.66","dest_port":443,"proto":"TCP","timestamp":"2026-12-17T00:00:00Z","flow_id":7,"alert":{"signature_id":9001,"signature":"ET MALWARE Test C2","category":"Malware","severity":1}}"#.replace(
+            "2026-12-17T00:00:00Z",
+            &chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        );
         let alert = shared
             .network
-            .ingest_eve_line_for_test(line, corelib::clock::now_unix_ms())
+            .ingest_eve_line_for_test(&line, corelib::clock::now_unix_ms())
             .unwrap()
             .expect("alert");
         let block = router.dispatch_with_permissions(

@@ -340,3 +340,51 @@ use super::*;
         assert!(written.contains("sid:9300003"));
         let _ = std::fs::remove_dir_all(base);
     }
+
+    #[test]
+    fn diagnostics_report_missing_suricata_rules_and_import_remedies() {
+        let (base, _shared, service) = service_with_shared("diagnose");
+        let settings = NetworkDetectionSettingsDto {
+            enabled: true,
+            ..NetworkDetectionSettingsDto::default()
+        };
+        let view = service.configure(&settings);
+        assert!(view.status.suricata_path.is_none());
+        assert!(!view.status.suricata_candidates.is_empty());
+        assert!(!view.status.rules_ready);
+        assert!(view.status.missing_rule_files.contains(&"malware.rules".to_string()));
+        assert!(view.status.rules_dir.ends_with("rules"));
+
+        let source = base.join("emerging-malware.rules");
+        std::fs::write(&source, "alert tcp any any -> any any (msg:\"m\"; sid:1;)\n").unwrap();
+        let imported = service.import_rules(&source.to_string_lossy()).unwrap();
+        assert!(imported.status.rules_ready, "{:?}", imported.status);
+        assert!(!imported
+            .status
+            .missing_rule_files
+            .contains(&"malware.rules".to_string()));
+        assert!(imported.status.last_error.is_none());
+        assert!(service.import_rules("").is_err());
+        assert!(service.import_rules(&base.join("missing.tar.gz").to_string_lossy()).is_err());
+
+        let paths = AppPaths::with_roots(base.join("svc"), base.join("local"));
+        let log = FileLog::new("test", paths.service_logs_dir(), 1);
+        let manual = NetworkDetectionService::new_with_exe(
+            &paths,
+            log.clone(),
+            Arc::new(NetworkBlockService::new(log)),
+            None,
+        );
+        let fake_exe_dir = base.join("suricata-custom");
+        std::fs::create_dir_all(&fake_exe_dir).unwrap();
+        let fake_exe = fake_exe_dir.join("suricata.exe");
+        std::fs::write(&fake_exe, b"MZ").unwrap();
+        let view = manual.set_suricata_exe(&fake_exe.to_string_lossy()).unwrap();
+        assert_eq!(
+            view.status.suricata_path.as_deref(),
+            Some(fake_exe.to_string_lossy().as_ref())
+        );
+        assert!(manual.set_suricata_exe(&source.to_string_lossy()).is_err());
+
+        let _ = std::fs::remove_dir_all(base);
+    }

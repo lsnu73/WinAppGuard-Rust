@@ -1,11 +1,197 @@
-//! 规则分类、规则拼接、原子写盘与最小 Suricata 配置渲染。
+//! 规则分类、规则拼接、原子写盘、规则包导入与最小 Suricata 配置渲染。
 
+use std::fs::File;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use contracts::NETWORK_RULE_CATEGORIES;
 
 use crate::NetDetectError;
+
+const MAX_RULE_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_TOTAL_RULES_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 将 ET Open 规则文件名或 `<category>.rules` 映射到本项目规则分类。
+pub fn rule_category_for_source_name(file_name: &str) -> Option<&'static str> {
+    let lower = file_name.trim().to_ascii_lowercase();
+    for category in NETWORK_RULE_CATEGORIES {
+        if lower == format!("{category}.rules") || lower == format!("emerging-{category}.rules") {
+            return Some(category);
+        }
+    }
+    match lower.as_str() {
+        "emerging-misc.rules" => Some("other"),
+        _ => None,
+    }
+}
+
+fn tar_string(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).trim().to_string()
+}
+
+fn tar_size(bytes: &[u8]) -> Result<u64, NetDetectError> {
+    let text = tar_string(bytes);
+    if text.is_empty() {
+        return Ok(0);
+    }
+    u64::from_str_radix(text.trim(), 8)
+        .map_err(|_| NetDetectError::Archive(format!("非法 tar 文件大小字段: {text}")))
+}
+
+fn read_up_to<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<usize, NetDetectError> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..])? {
+            0 => break,
+            n => filled += n,
+        }
+    }
+    Ok(filled)
+}
+
+fn skip_exact<R: Read>(reader: &mut R, mut bytes: u64) -> Result<(), NetDetectError> {
+    let mut scratch = [0u8; 8192];
+    while bytes > 0 {
+        let want = bytes.min(scratch.len() as u64) as usize;
+        let read = read_up_to(reader, &mut scratch[..want])?;
+        if read == 0 {
+            return Err(NetDetectError::Archive("tar 数据被截断".to_string()));
+        }
+        bytes -= read as u64;
+    }
+    Ok(())
+}
+
+fn extract_rules_tar_gz<R: Read>(
+    mut reader: R,
+    staging: &Path,
+) -> Result<Vec<String>, NetDetectError> {
+    let mut categories: Vec<String> = Vec::new();
+    let mut total_bytes = 0u64;
+    loop {
+        let mut header = [0u8; 512];
+        let read = read_up_to(&mut reader, &mut header)?;
+        if read == 0 {
+            break;
+        }
+        if read < header.len() {
+            return Err(NetDetectError::Archive("tar 头不完整".to_string()));
+        }
+        if header.iter().all(|&byte| byte == 0) {
+            break;
+        }
+        let name_field = tar_string(&header[..100]);
+        let prefix = tar_string(&header[345..500]);
+        let name = if prefix.is_empty() {
+            name_field
+        } else {
+            format!("{prefix}/{name_field}")
+        };
+        let size = tar_size(&header[124..136])?;
+        let padded = size.div_ceil(512).saturating_mul(512);
+        let typeflag = header[156];
+        let is_file = typeflag == 0 || typeflag == b'0';
+        let base = name.rsplit(['/', '\\']).next().unwrap_or(name.as_str());
+        if let (true, Some(category)) = (is_file, rule_category_for_source_name(base)) {
+            if size > MAX_RULE_FILE_BYTES {
+                return Err(NetDetectError::Archive(format!(
+                    "规则文件 {base} 过大"
+                )));
+            }
+            total_bytes = total_bytes.saturating_add(size);
+            if total_bytes > MAX_TOTAL_RULES_BYTES {
+                return Err(NetDetectError::Archive("规则包解压后过大".to_string()));
+            }
+            let mut data = vec![0u8; size as usize];
+            if size > 0 {
+                let got = read_up_to(&mut reader, &mut data)?;
+                if got < data.len() {
+                    return Err(NetDetectError::Archive("tar 规则内容被截断".to_string()));
+                }
+            }
+            skip_exact(&mut reader, padded - size)?;
+            std::fs::create_dir_all(staging)?;
+            std::fs::write(staging.join(format!("{category}.rules")), &data)?;
+            if !categories.iter().any(|existing| existing == category) {
+                categories.push(category.to_string());
+            }
+        } else {
+            skip_exact(&mut reader, padded)?;
+        }
+    }
+    if categories.is_empty() {
+        return Err(NetDetectError::InvalidInput(
+            "规则包中没有可识别的分类规则文件".to_string(),
+        ));
+    }
+    Ok(categories)
+}
+
+/// 从 `.tar.gz`/`.tgz` ET Open 规则包或单个 `.rules` 文件导入到
+/// `rules_dir/standard/<category>.rules`，成功后返回已安装分类。
+pub fn install_rules_source(source: &Path, rules_dir: &Path) -> Result<Vec<String>, NetDetectError> {
+    if !source.is_file() {
+        return Err(NetDetectError::InvalidInput(format!(
+            "找不到规则文件: {}",
+            source.display()
+        )));
+    }
+    let file_name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| NetDetectError::InvalidInput("规则文件名无效".to_string()))?;
+    let lower = file_name.to_ascii_lowercase();
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let staging = rules_dir.join(format!(
+        ".import-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&staging)?;
+    let extracted = (|| -> Result<Vec<String>, NetDetectError> {
+        if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+            let file = File::open(source)?;
+            let decoder = flate2::read::GzDecoder::new(BufReader::new(file));
+            extract_rules_tar_gz(decoder, &staging)
+        } else if lower.ends_with(".rules") {
+            let category = rule_category_for_source_name(file_name).ok_or_else(|| {
+                NetDetectError::InvalidInput(format!(
+                    "无法识别的规则文件名 {file_name}，应为 emerging-<分类>.rules 或 <分类>.rules"
+                ))
+            })?;
+            std::fs::copy(source, staging.join(format!("{category}.rules")))?;
+            Ok(vec![category.to_string()])
+        } else {
+            Err(NetDetectError::InvalidInput(
+                "请选择 ET Open 的 .tar.gz 规则包或 .rules 规则文件".to_string(),
+            ))
+        }
+    })();
+    match extracted {
+        Ok(categories) => {
+            let standard = rules_dir.join("standard");
+            std::fs::create_dir_all(&standard)?;
+            let result = (|| -> Result<(), NetDetectError> {
+                for category in &categories {
+                    let from = staging.join(format!("{category}.rules"));
+                    let to = standard.join(format!("{category}.rules"));
+                    let _ = std::fs::remove_file(&to);
+                    std::fs::rename(&from, &to)?;
+                }
+                Ok(())
+            })();
+            let _ = std::fs::remove_dir_all(&staging);
+            result?;
+            Ok(categories)
+        }
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            Err(err)
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RulesPlan {
@@ -435,6 +621,72 @@ mod tests {
         assert!(with_rules.content.contains("sid:9300002"));
         assert!(with_rules.content.contains("sid:9300003"));
         assert_eq!(count_rules(&with_rules.content), 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn push_tar_entry(tar: &mut Vec<u8>, name: &str, data: &[u8]) {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+        header[156] = b'0';
+        tar.extend_from_slice(&header);
+        tar.extend_from_slice(data);
+        let padding = (512 - data.len() % 512) % 512;
+        tar.extend(std::iter::repeat(0u8).take(padding));
+    }
+
+    #[test]
+    fn rule_category_mapping_covers_et_open_names() {
+        assert_eq!(rule_category_for_source_name("emerging-malware.rules"), Some("malware"));
+        assert_eq!(rule_category_for_source_name("emerging-exploit.rules"), Some("exploit"));
+        assert_eq!(rule_category_for_source_name("emerging-web_client.rules"), Some("web_client"));
+        assert_eq!(rule_category_for_source_name("malware.rules"), Some("malware"));
+        assert_eq!(rule_category_for_source_name("emerging-misc.rules"), Some("other"));
+        assert_eq!(rule_category_for_source_name("emerging-unknown.rules"), None);
+        assert_eq!(rule_category_for_source_name("../escape.rules"), None);
+    }
+
+    #[test]
+    fn installs_single_rules_file_and_et_tar_gz_categories() {
+        let dir = temp_dir("import");
+        let rules_dir = dir.join("rules");
+        let single = dir.join("emerging-malware.rules");
+        std::fs::write(&single, "alert tcp any any -> any any (msg:\"m\"; sid:1;)\n").unwrap();
+        let installed = install_rules_source(&single, &rules_dir).unwrap();
+        assert_eq!(installed, vec!["malware"]);
+        let saved = rules_dir.join("standard").join("malware.rules");
+        assert!(saved.is_file());
+
+        let mut tar = Vec::new();
+        push_tar_entry(
+            &mut tar,
+            "rules/emerging-exploit.rules",
+            b"alert tcp any any -> any any (msg:\"e\"; sid:2;)\n",
+        );
+        push_tar_entry(&mut tar, "rules/LICENSE", b"ignored");
+        let unk = dir.join("emerging-unknown.rules");
+        std::fs::write(&unk, "ignored").unwrap();
+        let archive = dir.join("emerging.rules.tar.gz");
+        {
+            let file = File::create(&archive).unwrap();
+            let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            std::io::Write::write_all(&mut encoder, &tar).unwrap();
+            encoder.finish().unwrap();
+        }
+        let installed = install_rules_source(&archive, &rules_dir).unwrap();
+        assert_eq!(installed, vec!["exploit"]);
+        assert!(rules_dir.join("standard").join("exploit.rules").is_file());
+        assert!(!rules_dir.join("standard").join("LICENSE").exists());
+
+        let empty = dir.join("empty.tar.gz");
+        {
+            let file = File::create(&empty).unwrap();
+            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            encoder.finish().unwrap();
+        }
+        assert!(install_rules_source(&empty, &rules_dir).is_err());
+        assert!(install_rules_source(&dir.join("missing.tar.gz"), &rules_dir).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

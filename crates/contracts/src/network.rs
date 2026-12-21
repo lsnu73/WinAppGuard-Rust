@@ -174,6 +174,16 @@ pub struct NetworkDetectionStatusDto {
     #[serde(default)]
     pub last_error: Option<String>,
     #[serde(default)]
+    pub suricata_path: Option<String>,
+    #[serde(default)]
+    pub suricata_candidates: Vec<String>,
+    #[serde(default)]
+    pub rules_dir: String,
+    #[serde(default)]
+    pub missing_rule_files: Vec<String>,
+    #[serde(default)]
+    pub rules_ready: bool,
+    #[serde(default)]
     pub events_seen: u64,
     #[serde(default)]
     pub events_lost: u64,
@@ -255,6 +265,8 @@ pub struct NetworkRequest {
     pub network_block_id: Option<String>,
     #[serde(default)]
     pub network_block_release_all: bool,
+    #[serde(default)]
+    pub source_path: Option<String>,
 }
 
 #[cfg(test)]

@@ -42,6 +42,8 @@ struct NetworkState {
     events_lost: u64,
     #[serde(default)]
     seq: u64,
+    #[serde(default)]
+    suricata_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -184,9 +186,22 @@ impl NetworkDetectionService {
             .join("suricata")
     }
 
+    fn rules_dir(&self) -> PathBuf {
+        self.suricata_dir().join("rules")
+    }
+
     fn resolve_exe(&self) -> Option<PathBuf> {
         if let Some(path) = &self.exe_override {
             return path.is_file().then(|| path.clone());
+        }
+        let stored = self
+            .lock_state()
+            .suricata_path
+            .clone()
+            .map(PathBuf::from)
+            .filter(|path| path.is_file());
+        if stored.is_some() {
+            return stored;
         }
         let candidates = suricata_exe_candidates();
         candidates.into_iter().find(|path| path.is_file())
@@ -270,7 +285,8 @@ impl NetworkDetectionService {
             return Err(message);
         }
 
-        let (device, fallback, note) = select_capture_device(&settings.capture_device_id);
+        let (device, device_label, fallback, note) =
+            select_capture_device(&settings.capture_device_id);
         let yaml = render_suricata_yaml(&device, &active_rules, &eve_path, &log_path);
         if let Err(err) = std::fs::write(&yaml_path, yaml) {
             let message = format!("写入 suricata.yaml 失败: {err}");
@@ -357,7 +373,7 @@ impl NetworkDetectionService {
             runtime.rules_version = Some(plan.profile.clone());
             runtime.last_error = None;
             runtime.eve_path = Some(eve_path.display().to_string());
-            runtime.capture_device_name = Some(device.clone());
+            runtime.capture_device_name = Some(device_label);
             runtime.capture_device_fallback = fallback;
             runtime.capture_device_note = note;
         }
@@ -548,6 +564,29 @@ impl NetworkDetectionService {
         let last_alert = runtime
             .last_alert_unix_ms
             .or_else(|| alerts.iter().map(|a| a.time_unix_ms).max());
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        let mut resolved_exe: Option<PathBuf> = None;
+        if let Some(path) = &self.exe_override {
+            candidates.push(path.clone());
+        } else {
+            if let Some(path) = state
+                .suricata_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+            {
+                candidates.push(PathBuf::from(path));
+            }
+            candidates.extend(suricata_exe_candidates());
+        }
+        for path in &candidates {
+            if path.is_file() {
+                resolved_exe = Some(path.clone());
+                break;
+            }
+        }
+        let rules_dir = self.rules_dir();
+        let (rules_ready, missing_rule_files) = rules_availability(&rules_dir, &state.settings);
         NetworkDetectionView {
             status: NetworkDetectionStatusDto {
                 enabled: state.settings.enabled,
@@ -559,6 +598,14 @@ impl NetworkDetectionService {
                 rule_count: runtime.rule_count,
                 rule_profile: state.settings.rule_profile.clone(),
                 last_error: runtime.last_error.clone(),
+                suricata_path: resolved_exe.as_ref().map(|path| path.display().to_string()),
+                suricata_candidates: candidates
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect(),
+                rules_dir: rules_dir.display().to_string(),
+                missing_rule_files,
+                rules_ready,
                 events_seen: state.events_seen,
                 events_lost: state.events_lost,
                 alerts_new,
@@ -597,6 +644,70 @@ impl NetworkDetectionService {
             self.stop_runtime();
         }
         self.query()
+    }
+
+    /// 导入 ET Open 规则包或单个分类规则文件，随后按需重启引擎。
+    pub fn import_rules(&self, source_path: &str) -> Result<NetworkDetectionView, String> {
+        let trimmed = source_path.trim();
+        if trimmed.is_empty() {
+            return Err("缺少规则文件路径。".to_string());
+        }
+        let source = PathBuf::from(trimmed);
+        if !source.is_file() {
+            return Err(format!("找不到所选规则文件: {}", source.display()));
+        }
+        let categories = netdetect::install_rules_source(&source, &self.rules_dir())
+            .map_err(|err| format!("导入规则失败: {err}"))?;
+        self.log.info(
+            "WAG-NETDET-006",
+            format!("已导入 Suricata 规则分类: {}", categories.join(",")),
+        );
+        if self.lock_state().settings.enabled {
+            if let Err(err) = self.start_runtime() {
+                if err != MISSING_SURICATA_ERROR {
+                    let mut runtime = self.lock_runtime();
+                    runtime.last_error = Some(err);
+                }
+            }
+        }
+        Ok(self.query())
+    }
+
+    /// 保存用户手动选择的 Suricata 可执行文件路径并按需重启引擎。
+    pub fn set_suricata_exe(&self, source_path: &str) -> Result<NetworkDetectionView, String> {
+        let trimmed = source_path.trim();
+        if trimmed.is_empty() {
+            return Err("缺少 Suricata 可执行文件路径。".to_string());
+        }
+        let path = PathBuf::from(trimmed);
+        if !path.is_file() {
+            return Err(format!("找不到 Suricata 可执行文件: {}", path.display()));
+        }
+        let valid_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("suricata.exe"));
+        if !valid_name {
+            return Err("请选择名为 suricata.exe 的文件。".to_string());
+        }
+        {
+            let mut state = self.lock_state();
+            state.suricata_path = Some(path.display().to_string());
+        }
+        self.persist();
+        self.log.info(
+            "WAG-NETDET-007",
+            format!("已设置 Suricata 路径: {}", path.display()),
+        );
+        if self.lock_state().settings.enabled {
+            if let Err(err) = self.start_runtime() {
+                if err != MISSING_SURICATA_ERROR {
+                    let mut runtime = self.lock_runtime();
+                    runtime.last_error = Some(err);
+                }
+            }
+        }
+        Ok(self.query())
     }
 
     pub fn ack(&self, alert_id: &str) -> Result<NetworkDetectionView, String> {
@@ -774,6 +885,41 @@ fn build_service_rules_plan(
     Ok(plan.with_threatfox_datasets(Some(&ips), Some(&domains)))
 }
 
+fn rules_availability(
+    rules_dir: &Path,
+    settings: &NetworkDetectionSettingsDto,
+) -> (bool, Vec<String>) {
+    let profile = settings.rule_profile.trim().to_ascii_lowercase();
+    if profile == "full" {
+        let ready = rules_dir.join("all.rules").is_file();
+        return (
+            ready,
+            if ready {
+                Vec::new()
+            } else {
+                vec!["all.rules".to_string()]
+            },
+        );
+    }
+    let categories = normalize_enabled_categories(&settings.enabled_rule_categories);
+    if categories.is_empty() {
+        return (false, Vec::new());
+    }
+    let mut found = 0usize;
+    let mut missing = Vec::new();
+    for category in categories {
+        let file_name = format!("{category}.rules");
+        if rules_dir.join("standard").join(&file_name).is_file()
+            || rules_dir.join(&file_name).is_file()
+        {
+            found += 1;
+        } else {
+            missing.push(file_name);
+        }
+    }
+    (found > 0, missing)
+}
+
 fn suricata_exe_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(value) = std::env::var("WAG_SURICATA_EXE") {
@@ -821,7 +967,16 @@ fn list_capture_devices() -> Vec<NetworkCaptureDeviceDto> {
         .collect()
 }
 
-fn select_capture_device(requested: &str) -> (String, bool, Option<String>) {
+fn device_display_name(device: &npcap::NpcapDevice) -> String {
+    let description = device.description.trim();
+    if description.is_empty() {
+        device.name.clone()
+    } else {
+        description.to_string()
+    }
+}
+
+fn select_capture_device(requested: &str) -> (String, String, bool, Option<String>) {
     let requested = requested.trim();
     let mut devices = Vec::new();
     if npcap_info().available {
@@ -831,12 +986,17 @@ fn select_capture_device(requested: &str) -> (String, bool, Option<String>) {
             }
         }
     }
+    let matches_requested = |device: &npcap::NpcapDevice| {
+        device.name.eq_ignore_ascii_case(requested) || device.description.eq_ignore_ascii_case(requested)
+    };
     if !requested.is_empty() {
-        if let Some(found) = devices
-            .iter()
-            .find(|device| device.name.eq_ignore_ascii_case(requested))
-        {
-            return (found.name.clone(), false, None);
+        if let Some(found) = devices.iter().find(|device| matches_requested(device)) {
+            return (
+                found.name.clone(),
+                device_display_name(found),
+                false,
+                None,
+            );
         }
     }
     let auto = devices
@@ -845,16 +1005,16 @@ fn select_capture_device(requested: &str) -> (String, bool, Option<String>) {
         .or_else(|| devices.first());
     match auto {
         Some(device) => {
-            let fallback = !requested.is_empty() && !device.name.eq_ignore_ascii_case(requested);
+            let display = device_display_name(device);
+            let fallback = !requested.is_empty() && !matches_requested(device);
             let note = if fallback {
                 Some(format!(
-                    "请求的抓包设备 {requested} 不可用，已回退到 {}",
-                    device.name
+                    "请求的抓包设备 {requested} 不可用，已回退到 {display}"
                 ))
             } else {
                 None
             };
-            (device.name.clone(), fallback, note)
+            (device.name.clone(), display, fallback, note)
         }
         None => {
             let fallback = !requested.is_empty();
@@ -865,7 +1025,7 @@ fn select_capture_device(requested: &str) -> (String, bool, Option<String>) {
             } else {
                 Some("未找到 Npcap 活动设备，使用 auto".to_string())
             };
-            ("auto".to_string(), fallback, note)
+            ("auto".to_string(), "auto".to_string(), fallback, note)
         }
     }
 }

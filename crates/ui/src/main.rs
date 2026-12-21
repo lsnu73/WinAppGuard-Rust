@@ -2,6 +2,7 @@ mod app;
 mod autostart;
 mod cli;
 mod design;
+mod download;
 mod elevation;
 mod file_dialog;
 mod i18n;
@@ -10,6 +11,7 @@ mod ip_geo;
 mod ip_ownership;
 mod p1;
 mod refresh;
+mod shell_ops;
 mod theme;
 mod tray;
 

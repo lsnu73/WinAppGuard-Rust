@@ -453,6 +453,8 @@ impl IdsService {
                 ioc_source_unix_ms: ioc_source,
                 ioc_matches,
                 ioc_last_error: ioc_error,
+                ioc_expected_path: self.ioc_path.display().to_string(),
+                ioc_file_exists: self.ioc_path.is_file(),
                 ioc_bad_lines,
                 ioc_last_attempt_unix_ms: ioc_last_attempt,
                 ioc_dataset_generated_unix_ms: manifest.generated_unix_ms,
@@ -464,6 +466,67 @@ impl IdsService {
             alerts: state.alerts.clone(),
             suppressions,
         }
+    }
+
+    /// 校验并导入用户选择的 ThreatFox CSV 到固定路径，成功后立即重新加载。
+    pub fn import_ioc(&self, source_path: &str) -> Result<IdsView, String> {
+        let trimmed = source_path.trim();
+        if trimmed.is_empty() {
+            return Err("缺少 IOC 文件路径。".to_string());
+        }
+        let source = std::path::PathBuf::from(trimmed);
+        if !source.is_file() {
+            return Err(format!("找不到所选 IOC 文件: {}", source.display()));
+        }
+        let is_csv = source
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"));
+        if !is_csv {
+            return Err("请选择 .csv 格式的 ThreatFox IOC 文件。".to_string());
+        }
+        let min_confidence = self.lock_state().settings.ioc_min_confidence;
+        let mut probe = ThreatFoxIocStore::new();
+        let count = probe
+            .load_csv(&source, min_confidence)
+            .map_err(|err| format!("IOC 文件解析失败: {err}"))?;
+        if count == 0 {
+            return Err("IOC 文件没有可用条目。".to_string());
+        }
+        if let Some(parent) = self.ioc_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("创建 IOC 目录失败: {err}"))?;
+        }
+        let temp_path = self.ioc_path.with_file_name(format!(
+            "full.csv.tmp-{}-{}",
+            std::process::id(),
+            clock::now_unix_ms()
+        ));
+        std::fs::copy(&source, &temp_path).map_err(|err| {
+            let _ = std::fs::remove_file(&temp_path);
+            format!("复制 IOC 文件失败: {err}")
+        })?;
+        if let Err(err) = std::fs::remove_file(&self.ioc_path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                let _ = std::fs::remove_file(&temp_path);
+                return Err(format!("替换旧 IOC 文件失败: {err}"));
+            }
+        }
+        if let Err(err) = std::fs::rename(&temp_path, &self.ioc_path) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(format!("写入 IOC 文件失败: {err}"));
+        }
+        self.load_ioc(min_confidence);
+        let view = self.query();
+        if !view.status.ioc_loaded {
+            let detail = view
+                .status
+                .ioc_last_error
+                .clone()
+                .unwrap_or_else(|| "IOC 文件加载后没有可用条目。".to_string());
+            return Err(detail);
+        }
+        Ok(view)
     }
 
     pub fn configure(&self, settings: &IdsSettingsDto) -> IdsView {
