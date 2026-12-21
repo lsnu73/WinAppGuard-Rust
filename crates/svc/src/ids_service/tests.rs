@@ -69,6 +69,26 @@ use super::*;
     }
 
     #[test]
+    fn configure_restarts_collection_after_service_was_stopped() {
+        let (base, paths, log, block) = setup("restart-after-stop");
+        let service = Arc::new(IdsService::new(&paths, log, block));
+        service.bind_self(&service);
+        service.start().unwrap();
+        service.stop();
+        assert!(!service.query().status.collecting);
+
+        let settings = IdsSettingsDto {
+            enabled: true,
+            ..IdsSettingsDto::default()
+        };
+        let view = service.configure(&settings);
+        assert!(view.status.enabled);
+        assert!(view.status.collecting, "{:?}", view.status);
+        service.stop();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn ack_ack_all_suppress_remove_expiry_and_clear() {
         let (base, paths, log, block) = setup("ack");
         let service = IdsService::new(&paths, log, block);

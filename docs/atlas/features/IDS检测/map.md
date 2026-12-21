@@ -10,5 +10,5 @@
 - 隐性牵连：修改阈值/冷却/系统进程排除会影响告警噪声与自动封禁策略；修改 `IdsFinding`/DTO 字段映射会同时影响 ids_service.rs 与 UI/CLI；IOC CSV 解析兼容性影响 ThreatFox 数据加载。
 - 相关约束：[INV-021](../../invariants.md)
 - 代码索引：见 [IDS检测.md](IDS检测.md)
-- 易错点：空 —— 暂无专属坑点
+- 易错点：见 [pitfalls/测试数据清理后IDS采集未恢复.md](pitfalls/测试数据清理后IDS采集未恢复.md)
 - 决策依据：见 [decisions/检测模块默认关闭与轮询降级.md](../../decisions/检测模块默认关闭与轮询降级.md)

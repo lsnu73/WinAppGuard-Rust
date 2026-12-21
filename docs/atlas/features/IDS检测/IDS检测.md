@@ -16,7 +16,7 @@
 - 分析与告警：`crates/ids/src/analyzer.rs:IdsAnalyzer::observe_flow`/`observe_dns` 更新有界 FlowCollector 与窗口；`IdsService` 维护线程每 2s 调 `IdsAnalyzer::evaluate(now, &suppressions, ioc)` 获取 `IdsFinding`，转为 `contracts::IdsAlertDto`（id 递增、时间、远端/本地字段、endpoint_kind）追加到状态并裁剪到 1000 条/保留期后保存 ids/state.json。
 - 规则：`beaconing`（10 分钟 ≥6 次、4s–5min 间隔、抖动/字节阈值、排除系统进程与常见噪声端口）、`scan`（出站 TCP 60s 同主机 ≥15 端口或同非 80/443 端口 ≥15 主机，30 端点升 high）、`lateral`（10 分钟 ≥3 台内网主机的 445/3389/5985/135/139）、`dns`（同 PID+父域 ≥20 子域/≥10 长域名/失败率 ≥70%，识别常见双后缀）、`ioc`（ThreatFox CSV IP/域名匹配）；统一 30 分钟冷却，支持 conservative 阈值与抑制规则。
 - IOC：`crates/ids/src/ioc.rs:ThreatFoxIocStore::load_csv` 读取 `threatfox/full.csv`（存在时），按最低置信度过滤、URL 提取域名、私有 IP 跳过；文件缺失按未加载处理且不记录 `ioc_last_error`，`IdsStatusDto` 通过 `ioc_expected_path`/`ioc_file_exists` 暴露原因；`IdsService::import_ioc` 先以临时 `ThreatFoxIocStore` 校验来源 CSV 与最低置信度，再把文件原子替换到 `threatfox/full.csv` 并 `load_ioc`，失败保留旧库与旧文件。
-- 写路径与封禁：`IdsService::configure` 规范化设置并重载 IOC/分析器；`ack` 单条或全部确认；`suppress` 新增或移除抑制；`clear` 清空告警（保留抑制）；`block_alert` 调 `crates/svc/src/network_block.rs:NetworkBlockService::add` 建动态 WFP 出站封禁并更新告警状态 `blocked`。
+- 写路径与封禁：`IdsService::configure` 规范化设置并重载 IOC/分析器；当设置启用而维护线程未启动时自动调用 `IdsService::start()` 恢复采集；`ack` 单条或全部确认；`suppress` 新增或移除抑制；`clear` 清空告警（保留抑制）；`block_alert` 调 `crates/svc/src/network_block.rs:NetworkBlockService::add` 建动态 WFP 出站封禁并更新告警状态 `blocked`。
 - IPC/界面：`crates/svc/src/router.rs` 注册 `query.ids.alerts`（Read）、`write.ids.*`（Write）、`alert.ids.ack/ack-all/suppress/clear`（Alert）；`crates/ui/src/app/pages/ids.rs:ids_page` 按 `RefreshTask::Ids` 轮询，设置/确认/抑制/清空/封禁经提权通道（受保护模式所有者可直接免 UAC）；设置项拆分为“敏感度”“保留”并带 tooltip，检测项与 IOC 置信度带 tooltip；“临时封禁分钟”位于搜索工具栏一行；告警与抑制规则使用面板标题左侧页签切换并在表格内纵向滚动，页面不包外层滚动；告警表与抑制规则表无“操作”列，右键菜单分别经 `crates/ui/src/app/menus.rs:ids_alert_context_menu` 标记已读/临时封禁、经 `ids_suppression_context_menu` 删除抑制规则；IOC 文件缺失时状态条显示「未加载」，同时 `ids_page` 渲染「IOC 数据缺失」面板：区分文件缺失与文件存在但无可用条目，显示 `ioc_expected_path`，提供「打开 ThreatFox 下载页面」按钮，链接为 `https://threatfox.abuse.ch/export/#csv`，以及「选择已下载的 CSV 文件」文件选择器；选择后经 `write.ids.import-ioc` 提交 `sourcePath`。
 
 ## 3. 涉及文件
@@ -31,6 +31,7 @@
 | `crates/svc/src/network_block.rs` | 告警临时封禁 | `NetworkBlockService::add` | 动态 WFP 会话，非持久 |
 | `crates/svc/src/records.rs` | DNS 观察订阅 | `DnsService::add_query_observer` | 转发 DnsEtwMonitor 事件 |
 | `crates/svc/src/router.rs` | IDS 命令路由 | `register_ids_handlers` | alert.* 使用 Alert 权限；import-ioc 为 Write |
+| `crates/svc/src/router/handlers_detect.rs` | IDS 清理与路由 | `register_cleanup_handlers`、`register_ids_handlers` | 清理前记录 IDS 运行态，清理后恢复启动 |
 | `crates/ui/src/app/pages/ids.rs` | IDS 页面 | `ids_page`、告警/抑制界面 | `RefreshTask::Ids` 2000ms；页签、表内滚动与右键操作；IOC 缺失原因面板、下载链接与 CSV 导入 |
 | `crates/ui/src/file_dialog.rs` | 通用文件选择器 | `pick_file`、`pick_executable_file` | 为 IOC CSV 与规则包提供过滤模式 |
 | `crates/ui/src/shell_ops.rs` | 系统外壳调用 | `open_url` | 打开 ThreatFox 导出链接与规则下载链接 |
@@ -39,7 +40,7 @@
 
 ## 4. 数据流 / 关键流程
 
-1. 服务启动 `IdsModule` → `IdsService::start`：加载 ids/state.json；默认 `enabled=false` 不评估；启用时尝试加载 ThreatFox IOC 并启动维护线程。
+1. 服务启动 `IdsModule` → `IdsService::start`：加载 ids/state.json；默认 `enabled=false` 不评估；启用时尝试加载 ThreatFox IOC 并启动维护线程；`IdsService::configure` 在启用且维护线程未运行时自动重新启动线程。
 2. ProcessService 轮询连接表与 DnsService 订阅把观察写入分析器；维护线程周期评估，命中规则且未被抑制/冷却的 finding 转告警入库。
 3. 用户确认/抑制/清空/封禁通过路由调用服务方法：修改状态并原子保存；封禁写入动态 WFP 并随服务停止自动清除。
 4. 界面每 2 秒查询 `query.ids.alerts` 展示状态/设置/告警/抑制；配置变化写回后立即反映在后续评估。
@@ -84,4 +85,5 @@
 ## 10. 已知坑点
 
 - [外部组件缺失只显示未加载或停止](../../pitfalls/外部组件缺失只显示未加载或停止.md) —— 缺失外部数据必须同时给出原因、路径与补全入口，不能只显示状态结果。
+- [测试数据清理后IDS采集未恢复](pitfalls/测试数据清理后IDS采集未恢复.md) —— 清理流程会停止 IDS 维护线程，启用配置与清理后必须恢复启动，否则采集状态停留在未采集。
 - 空 —— 本功能无其它专属坑点；WFP 非管理员降级见 [WFP非管理员时引擎打开成功但枚举被拒绝](../../pitfalls/WFP非管理员时引擎打开成功但枚举被拒绝.md)。

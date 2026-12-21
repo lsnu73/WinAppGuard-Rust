@@ -39,7 +39,7 @@
 | `crates/svc/src/router.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 控制面协议、联网权限、新程序联网提醒、反扫描、局域网安全、测试数据清理、规则管理与严格模式、健康度与程序画像 | 命令路由器、注册对账、权限分发与 `WAG-OP-001`/`WAG-OP-002` 用户操作日志；各类命令注册在 `crates/svc/src/router/handlers_rules.rs`、`handlers_lan.rs`、`handlers_detect.rs`、`handlers_features.rs` |
 | `crates/svc/src/router/handlers_rules.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 规则管理与严格模式、审计与DNS记录、新程序联网提醒、反扫描、独立DNS监控 | `register_rule_handlers`（含策略规则保存/启停）、`register_record_handlers`、`register_guard_handlers`、`register_antiscan_handlers`、`register_dns_monitor_handlers` |
 | `crates/svc/src/router/handlers_lan.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 局域网安全、事件链、联网权限、首次联网拦截询问 | `register_lan_handlers`、`register_process_handlers`、`register_first_request_handlers` |
-| `crates/svc/src/router/handlers_detect.rs` | [服务运行时](features/服务运行时/服务运行时.md) | IDS、网络检测、事件链、测试数据清理 | `register_ids_handlers`、`register_network_handlers`、`register_incident_handlers`、`register_cleanup_handlers`；含 `write.ids.import-ioc`、`write.network-detection.import-rules` 与 `set-suricata` Write 路由 |
+| `crates/svc/src/router/handlers_detect.rs` | [服务运行时](features/服务运行时/服务运行时.md) | IDS、网络检测、事件链、测试数据清理 | `register_ids_handlers`、`register_network_handlers`、`register_incident_handlers`、`register_cleanup_handlers`；含 `write.ids.import-ioc`、`write.network-detection.import-rules` 与 `set-suricata` Write 路由；清理后恢复原本运行的 IDS 维护线程 |
 | `crates/svc/src/control_plane.rs` | [服务运行时](features/服务运行时/服务运行时.md) | 控制面协议、新程序联网提醒 | 命名管道服务器、管道 DACL 与客户端权限（owner=elevated） |
 | `crates/svc/src/runtime.rs` | [服务运行时](features/服务运行时/服务运行时.md) | — | 运行时组装、停止事件与控制台模式 |
 | `crates/svc/src/scm.rs` | [服务运行时](features/服务运行时/服务运行时.md) | — | Windows 服务安装/启停/卸载与分派器 |
@@ -174,7 +174,7 @@
 | `crates/svc/src/process.rs` | [事件链](features/事件链/事件链.md) | [IDS](features/IDS检测/IDS检测.md)、[健康度与程序画像](features/健康度与程序画像/健康度与程序画像.md)、[联网权限](features/联网权限/联网权限.md)、[测试数据清理](features/测试数据清理/测试数据清理.md)、服务运行时 | 进程/流轮询、画像保存与清空、PID 路径查询、健康度统计、画像与联网权限聚合；测试在 `crates/svc/src/process/tests.rs` |
 | `crates/svc/src/network_block.rs` | [网络检测](features/网络检测/网络检测.md) | [IDS](features/IDS检测/IDS检测.md)、服务运行时 | 共享临时封禁服务与动态 WFP 会话 |
 | `crates/svc/src/first_request.rs` | [首次联网拦截询问](features/首次联网拦截询问/首次联网拦截询问.md) | [测试数据清理](features/测试数据清理/测试数据清理.md)、服务运行时 | 首次请求守卫、订阅/会话、pending/history、清空与决策；测试在 `crates/svc/src/first_request/tests.rs` |
-| `crates/svc/src/ids_service.rs` | [IDS](features/IDS检测/IDS检测.md) | 服务运行时 | IDS 服务、状态持久化、告警/抑制/封禁；IOC 缺失按未加载不记错误并暴露路径/文件存在字段；`import_ioc` 校验后替换并重载；测试在 `crates/svc/src/ids_service/tests.rs` |
+| `crates/svc/src/ids_service.rs` | [IDS](features/IDS检测/IDS检测.md) | 服务运行时、测试数据清理 | IDS 服务、状态持久化、告警/抑制/封禁；IOC 缺失按未加载不记错误并暴露路径/文件存在字段；`import_ioc` 校验后替换并重载；`configure` 在启用且维护线程未运行时自动重启采集；测试在 `crates/svc/src/ids_service/tests.rs` |
 | `crates/svc/src/network_detect.rs` | [网络检测](features/网络检测/网络检测.md) | 服务运行时 | 网络检测服务、Suricata 宿主、设备枚举与状态持久化；缺 Suricata 不写 last_error 并暴露候选路径/规则缺失诊断；`import_rules`/`set_suricata_exe`；`device_display_name` 显示网卡描述名；测试在 `crates/svc/src/network_detect/tests.rs` |
 | `crates/svc/src/incident_service.rs` | [事件链](features/事件链/事件链.md) | [测试数据清理](features/测试数据清理/测试数据清理.md)、服务运行时 | 事件链消费、启用开关丢弃队列门控、SQLite v2 持久化、裁决与清空 |
 | `crates/svc/src/protected_mode.rs` | [受保护模式与交付](features/受保护模式与交付/受保护模式与交付.md) | 服务运行时 | ProtectedRuntime 验签与一次性 nonce 存储 |

@@ -546,7 +546,16 @@ impl IdsService {
             analyzer.configure(&normalized);
         }
         self.persist();
-        if normalized.enabled && normalized.ioc_rule {
+        let mut started_by_configure = false;
+        if normalized.enabled && !self.started.load(Ordering::SeqCst) {
+            match self.start() {
+                Ok(_) => started_by_configure = true,
+                Err(err) => self
+                    .log
+                    .warn("WAG-IDS-903", format!("启动 IDS 维护线程失败: {err}")),
+            }
+        }
+        if normalized.enabled && normalized.ioc_rule && !started_by_configure {
             let min_changed = normalized.ioc_min_confidence != previous_min_confidence;
             let has_library = !self
                 .ioc

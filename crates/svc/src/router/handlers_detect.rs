@@ -358,9 +358,15 @@ pub(super) fn register_ids_handlers(&mut self) -> Result<(), String> {
                 let _ = shared.new_program_guard.release("");
                 notes.push("新程序临时拦截:已释放".to_string());
 
+                let (_, ids_started) = shared.ids.module_status();
                 shared.ids.stop();
                 shared.network.stop();
                 cleanup_service_files(shared.paths.service_data_dir(), &mut notes);
+                if ids_started {
+                    if let Err(err) = shared.ids.start() {
+                        notes.push(format!("IDS 恢复启动失败: {err}"));
+                    }
+                }
                 Ok(json!({ "notes": notes }))
             }),
         )?;
