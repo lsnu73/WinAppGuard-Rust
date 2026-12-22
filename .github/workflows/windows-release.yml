@@ -1,0 +1,90 @@
+name: Windows release
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "V*"
+      - "[0-9]*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  select-tag:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.select.outputs.tag }}
+      version: ${{ steps.select.outputs.version }}
+      is_latest: ${{ steps.select.outputs.is_latest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Test release tag selection
+        run: python3 -m unittest discover -s scripts/tests -v
+
+      - name: Test release scripts
+        run: node --test scripts/tests/release-version.test.mjs
+
+      - name: Select latest tag
+        id: select
+        run: python3 scripts/select_latest_tag.py --current "$GITHUB_REF_NAME" --github-output "$GITHUB_OUTPUT"
+
+  build:
+    needs: select-tag
+    if: needs.select-tag.outputs.is_latest == 'true'
+    runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ needs.select-tag.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.select-tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.select-tag.outputs.tag }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify source version matches release tag
+        shell: pwsh
+        run: node scripts/release-version.mjs --check "$env:RELEASE_VERSION"
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Build Windows x64 (release)
+        run: cargo build --workspace --release
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found" }
+          & $iscc "/DAppVersion=$env:RELEASE_VERSION" "/DOutputDir=dist" "installer\winappguard.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.select-tag.outputs.tag }}
+          name: WinAppGuard ${{ needs.select-tag.outputs.version }}
+          files: dist/*
+          fail_on_unmatched_files: true

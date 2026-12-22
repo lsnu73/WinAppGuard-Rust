@@ -1,6 +1,6 @@
 # 开发指南
 
-- 最后校验：2026-12-18
+- 最后校验：2026-12-22
 
 > 命令均在 Windows x64 / Git Bash 或 PowerShell 中按仓库根目录给出；未在本轮重新执行的项沿用此前验证结果。
 
@@ -102,30 +102,30 @@ cargo clippy --workspace --all-targets -- -D warnings  # 只检查警告，不�
 
 ### 打包
 
-当前产物是 workspace 的三个可执行文件，安装器与发布包属于 P9 后续工作。
-
-```bash
-cargo build --workspace --release  # 生成 target/release/svc.exe、ui.exe、wfp-smoke.exe
-```
-
-影响：只写 `target/release`，不创建提交、不推送、不改版本文件。
-
-### 发布部署
-
-由发布构建、管理员安装服务、启动服务三步组成；当前没有自动发布流水线。
+发布构建产出 `target/release/svc.exe`、`ui.exe`、`wfp-smoke.exe`，Windows 安装包由 Inno Setup 脚本 `installer/winappguard.iss` 生成 `dist/WinAppGuard-Setup-<version>.exe`。
 
 ```bash
 cargo build --workspace --release
-# 管理员 PowerShell
-.\target\release\svc.exe --install-service
-.\target\release\svc.exe --start-service
+node scripts/release-version.mjs --check
+iscc /DAppVersion=0.1.0 /DOutputDir=dist installer/winappguard.iss  # 需安装 Inno Setup 6
 ```
 
-影响：只写入 `target/release` 与服务注册表项、数据目录，不推送远端。
+影响：构建只写 `target/` 与 `dist/`；版本脚本 `--check` 只读校验 `Cargo.toml`/`Cargo.lock`；`iscc` 读取 release 二进制写入 `dist/`。
 
-- 流程：当前人工执行；CI 只做格式、Clippy、测试与构建，不部署服务。
-- 凭据：安装与启动服务需要管理员令牌或 LocalSystem 权限，无需额外网络凭据。
-- 回滚：管理员执行 `svc.exe --stop-service` 与 `svc.exe --uninstall-service`，再恢复上一版二进制并按需重装服务。
+### 发布部署
+
+由版本脚本提交并打 tag、推送 tag 触发 GitHub Actions 构建安装包并发布 GitHub Release 组成。
+
+```bash
+node scripts/release-version.mjs --patch --commit  # 或 --minor/--major/指定版本
+git push --follow-tags
+```
+
+影响：版本脚本会修改 `Cargo.toml` 与 `Cargo.lock` 并创建本地提交 `chore(release): vX.Y.Z` 与 tag `vX.Y.Z`（要求工作区干净且无同名 tag）；推送触发 `.github/workflows/windows-release.yml`，一次推送多个 tag 时只由最大语义版本构建并上传 `WinAppGuard-Setup-<version>.exe` 到 GitHub Release。
+
+- 流程：自动；工作流先运行版本与 tag 选择测试、校验源码版本与 tag 一致，再运行 `cargo test --workspace`、`cargo build --workspace --release` 与 Inno Setup 打包。
+- 凭据：GitHub Actions 使用 `GITHUB_TOKEN` 的 `contents: write` 发布 Release；安装包安装/升级服务仍需要管理员权限。
+- 回滚：删除或修正错误的 tag/Release 后重新推送；用户可运行安装器卸载或管理员执行 `svc.exe --stop-service` 与 `--uninstall-service --keep-data` 保留数据。
 
 ### 清理与重置
 

@@ -29,7 +29,7 @@
 | `%ProgramData%\WinAppGuard\` | 服务数据根目录，含状态与日志子目录 | `StorageModule::start` 调 `ensure_service_dirs`，或 `FileLog::new` 创建日志目录 | 运行日志与后续状态文件需要保留 | 设置页测试数据清理删除生成文件但保留受保护模式与 `winappguard.db*`；其余可手动清理 |
 | `%ProgramData%\WinAppGuard\logs\` | 服务按天日志 `service-YYYYMMDD.log` | `FileLog::new("service", ...)` | 排障需要时保留 | 设置页测试数据清理删除日志目录；超过 14 天的日志由 `cleanup_old` 清理 |
 | `%LOCALAPPDATA%\WinAppGuard\` | 界面本地数据目录 | `WagApp::new` 调 `ensure_local_dirs` | 设置文件所在目录 | 设置页测试数据清理删除除 `settings.json` 外的条目；其余可手动清理 |
-| `%LOCALAPPDATA%\WinAppGuard\downloads\emerging.rules.tar.gz` | ET Open 规则包自动下载缓存 | 网络检测页点击「自动下载并安装 ET Open 规则」时由 `download_et_rules_with_progress` 创建/覆盖 | 否 | 设置页测试数据清理或手动清理 |
+| `%LOCALAPPDATA%\WinAppGuard\downloads\` | 界面下载目录：`emerging.rules.tar.gz` 为 ET Open 规则包缓存，`WinAppGuard-Setup-<version>.exe` 等为软件更新下载的安装包 | 网络检测页点击「自动下载并安装 ET Open 规则」由 `download_et_rules_with_progress` 创建/覆盖；设置页点击「下载更新」成功时由 `download_release_asset` 创建 | 否 | 设置页测试数据清理或手动清理 |
 | %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言、主题模式（auto/light/dark，兼容旧 dark）、IP 归属开关/隐私提示确认标记，schema 外壳 JSON；旧新程序提醒/自动阻止字段仅保留反序列化兼容并固定写回 false | 用户在设置页修改或保存界面设置时写入 | 保留用户偏好 | 否 |
 | %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | 旧版新程序首次/最近联网记录、基线/已知与通知标记；新版本不再读写该文件 | 仅历史版本创建并遗留 | 否，可由用户手动清理或保留参考 | 设置页测试数据清理或手动清理 |
 | %LOCALAPPDATA%\WinAppGuard\ui-state.json | 预留的界面状态文件路径 | 当前代码只定义 `AppPaths::ui_state_file`，未写入 | 否（预留） | 尚未创建 |
@@ -100,7 +100,7 @@
 |---|---|---|---|
 | 无 TCP/UDP 监听端口 | 控制面使用本地命名管道 `\\.\pipe\WinAppGuard.Control.v5`，创建时带 `PIPE_REJECT_REMOTE_CLIENTS` 拒绝远程客户端 | 本地命名管道命名空间 | 默认常量固定；测试与运行时 `start_with_pipe` 可传入自定义管道名 |
 
-> 主动外连（默认关闭）：设置页显式开启 IP 地理位置与归属后，界面进程只连接固定 `whois.cymru.com:43`（TCP）与 `ipwho.is:443`（HTTPS）并仅发送公网 IP；网络检测页规则自动下载使用固定 `rules.emergingthreats.net:443`（HTTPS）获取 ET Open 规则包；服务端不发起主动 DNS 归属或规则下载；离线矢量地图只读内嵌数据，不请求瓦片或静态图。
+> 主动外连（默认关闭）：设置页显式开启 IP 地理位置与归属后，界面进程只连接固定 `whois.cymru.com:43`（TCP）与 `ipwho.is:443`（HTTPS）并仅发送公网 IP；网络检测页规则自动下载使用固定 `rules.emergingthreats.net:443`（HTTPS）获取 ET Open 规则包；设置页软件更新仅在用户点击“检查更新”或“下载更新”时连接占位 `api.github.com`（GitHub Releases API）与响应中的 GitHub Release 资产地址（资产可能重定向到对象存储）；服务端不发起主动 DNS 归属、规则下载或软件更新请求；离线矢量地图只读内嵌数据，不请求瓦片或静态图。
 
 ## 凭据与密钥
 
@@ -111,13 +111,13 @@
 
 ## 卸载与残留清单
 
-- 卸载应删：Windows 服务注册项 `WinAppGuardSvc`（执行 `svc.exe --uninstall-service`）；后续安装器应清理 WFP 持久过滤器与子层、数据目录。
-- 按设计保留：当前没有自动保留策略，日志与设置默认保留，建议用户自行备份后删除；设置页测试数据清理会保留 `settings.json`、`protected-mode` 目录与 `winappguard.db*`，需要彻底删除时使用卸载或手动清理。
-- 已知残留（登记进 [tech-debt.md](tech-debt.md)）：`--uninstall-service` 默认清理服务、WFP 本程序持久过滤器/子层、ProgramData/LocalAppData 数据目录与 HKCU Run 值；`--keep-data` 保留业务数据但仍删除 protected-mode 密钥/配置并移除 Run 值；运行中安装目录需人工清理；预留的界面状态文件只定义路径未使用。动态 WFP 会话过滤器随服务停止/退出自动清除，不留系统对象。
+- 卸载应删：Windows 服务注册项 `WinAppGuardSvc`（执行 `svc.exe --uninstall-service` 或由 Inno Setup 卸载器执行 `--uninstall-service --keep-data`）；安装器卸载会删除安装目录内的 `svc.exe`/`ui.exe`/`wfp-smoke.exe` 与快捷方式；`--uninstall-service` 还会清理本程序 WFP 持久过滤器与子层、数据目录与 HKCU Run 值。
+- 按设计保留：安装器卸载使用 `--keep-data`，保留 `%ProgramData%\WinAppGuard` 与 `%LOCALAPPDATA%\WinAppGuard` 业务数据与下载缓存，但删除服务注册、受保护模式密钥/配置与开机自启 Run 值；设置页测试数据清理会保留 `settings.json`、`protected-mode` 目录与 `winappguard.db*`，需要彻底删除时使用 `svc.exe --uninstall-service` 或手动清理。
+- 已知残留（登记进 [tech-debt.md](tech-debt.md)）：`--uninstall-service` 默认清理服务、WFP 本程序持久过滤器/子层、ProgramData/LocalAppData 数据目录与 HKCU Run 值；`--keep-data` 保留业务数据但仍删除 protected-mode 密钥/配置并移除 Run 值；运行中安装目录文件仍可能需关闭界面/服务后清理，安装器卸载不会删除业务数据目录；预留的界面状态文件只定义路径未使用。动态 WFP 会话过滤器随服务停止/退出自动清除，不留系统对象。
 
 ## 已知限制
 
-- 当前没有安装器与卸载器，仅能通过 `svc.exe --install-service` / `--uninstall-service` 手动注册和移除服务，开机自启通过设置页写入 HKCU Run；Npcap 驱动由用户单独安装，不随本程序写入或卸载。
+- 仓库提供 Inno Setup 安装器定义与 tag 推送自动发布工作流，产物 `WinAppGuard-Setup-<version>.exe` 安装 `svc.exe`/`ui.exe`/`wfp-smoke.exe` 并注册/启动服务、建立开始菜单与可选桌面快捷方式；未签名，不配置 PATH，不做应用列表以外的注册，也不安装 Npcap 驱动；本地仍可用 `svc.exe --install-service`/`--uninstall-service` 手动注册和移除服务，开机自启通过设置页写入 HKCU Run。
 - 原 C# 版 `WinAppGuardSvc` 与 Rust 版服务同名，旧服务未卸载时无法安装新服务；旧服务可能拉起 `suricata.exe` 并占用数百 MB 内存。
 - 控制面管道与单实例互斥体名称固定为 v5 / 当前常量，修改需同步协议版本与文档；提权助手复用默认管道，不新增监听端口。
 - WFP 持久对象不是文件资源，卸载服务不会自动删除，需通过 `WfpEngine::delete_all_our_filters` / `delete_sublayer` 或后续安装器清理；新程序守卫、反扫描与局域网临时封禁使用动态会话，服务停止自动清除，不在系统残留。服务异常或状态文件丢失导致持久拦截残留时，可先停 `WinAppGuardSvc`，用管理员 PowerShell 运行 `tools/repair-stuck-blocks.ps1 -ListOnly` 核对，再加 `-RemoveSublayer` 按 `AppGuard|<版本>|` 描述前缀删除残留过滤器与子层，重启服务后重建。
