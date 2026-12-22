@@ -268,6 +268,140 @@ impl WagApp {
         }
 
         fn render_right(app: &mut WagApp, ui: &mut egui::Ui) {
+            let lang = app.lang;
+            let current_version = env!("CARGO_PKG_VERSION");
+            let checking = app.update_checking;
+            let downloading = app.update_download_progress.is_some();
+            let progress_snapshot = app
+                .update_download_progress
+                .as_ref()
+                .map(|progress| progress.snapshot());
+            let release = app.update_release.clone();
+            let check_error = app.update_check_error.clone();
+            let up_to_date = app.update_up_to_date.clone();
+            let download_error = app.update_download_error.clone();
+            let downloaded = app.update_downloaded.clone();
+            let mut start_check = false;
+            let mut start_download = false;
+            design::panel(ui, |ui| {
+                design::panel_head(ui, lang.pick("软件更新", "Software update"), |ui| {
+                    let version_label = format!("v{current_version}");
+                    design::chip(ui, &version_label, design::Tone::Mute);
+                });
+                design::panel_body(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let check_label = if checking {
+                            lang.pick("正在检查更新…", "Checking for updates…")
+                        } else {
+                            lang.pick("检查更新", "Check for updates")
+                        };
+                        if ui
+                            .add_enabled_ui(
+                                !checking && !downloading,
+                                |ui| design::button(ui, check_label),
+                            )
+                            .inner
+                            .clicked()
+                        {
+                            start_check = true;
+                        }
+                        if let Some(release) = &release {
+                            if progress_snapshot.is_none() {
+                                let downloaded_current = downloaded
+                                    .as_ref()
+                                    .is_some_and(|(version, _)| version == &release.version);
+                                let button_label = if downloaded_current {
+                                    lang.pick("重新下载更新", "Download again")
+                                } else {
+                                    lang.pick("下载更新", "Download update")
+                                };
+                                if ui
+                                    .add_enabled_ui(
+                                        !checking && !downloading,
+                                        |ui| design::button(ui, button_label),
+                                    )
+                                    .inner
+                                    .clicked()
+                                {
+                                    start_download = true;
+                                }
+                            }
+                        }
+                    });
+                    if let Some(err) = &check_error {
+                        ui.add_space(4.0);
+                        ui.colored_label(design::pal(ui).bad, err);
+                    }
+                    if let Some(latest) = &up_to_date {
+                        ui.add_space(6.0);
+                        let text = match lang {
+                            Lang::Zh => format!("当前已是最新版本（最新 v{latest}）"),
+                            Lang::En => format!("Up to date (latest v{latest})"),
+                        };
+                        design::chip(ui, &text, design::Tone::Ok);
+                    }
+                    if let Some(release) = &release {
+                        ui.add_space(6.0);
+                        let title = match lang {
+                            Lang::Zh => format!("发现新版本 v{}", release.version),
+                            Lang::En => format!("New version v{}", release.version),
+                        };
+                        design::chip(ui, &title, design::Tone::Warn);
+                        if !release.notes.trim().is_empty() {
+                            let preview = release
+                                .notes
+                                .lines()
+                                .take(6)
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            ui.add(egui::Label::new(design::label(preview)).wrap());
+                        }
+                        if let Some(snapshot) = progress_snapshot {
+                            ui.add_space(6.0);
+                            let fraction = crate::update::update_progress_percent(
+                                snapshot.received,
+                                snapshot.total,
+                            )
+                            .map(|percent| percent as f32 / 100.0)
+                            .unwrap_or(0.0);
+                            ui.add(egui::ProgressBar::new(fraction).show_percentage());
+                            ui.label(design::muted(crate::update::update_progress_label(
+                                lang, snapshot,
+                            )));
+                        } else {
+                            if let Some(err) = &download_error {
+                                ui.colored_label(design::pal(ui).bad, err);
+                            }
+                            if let Some((version, path)) = &downloaded {
+                                if version == &release.version {
+                                    design::chip(
+                                        ui,
+                                        lang.pick("更新包已下载", "Update package downloaded"),
+                                        design::Tone::Ok,
+                                    );
+                                    design::truncated_label(
+                                        ui,
+                                        design::mono(path.display().to_string()),
+                                    );
+                                }
+                            }
+                        }
+                    } else if !checking && check_error.is_none() {
+                        ui.label(design::muted(lang.pick(
+                            "检查新版本并在下载后运行安装包升级。",
+                            "Check for a new version and run the installer after downloading.",
+                        )));
+                    }
+                });
+            });
+            if start_check {
+                app.spawn_update_check();
+            }
+            if start_download {
+                app.spawn_update_download();
+            }
+            ui.add_space(12.0);
+
             design::panel(ui, |ui| {
                 design::panel_head(ui, app.t(Text::DataPaths), |_| {});
                 design::kv_row(ui, app.t(Text::ServiceDataDir), |ui| {
@@ -285,7 +419,6 @@ impl WagApp {
             });
             ui.add_space(12.0);
 
-            let lang = app.lang;
             design::panel(ui, |ui| {
                 design::panel_head(ui, lang.pick("测试数据清理", "Test data cleanup"), |_| {});
                 design::panel_body(ui, |ui| {

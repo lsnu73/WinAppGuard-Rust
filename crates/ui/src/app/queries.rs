@@ -550,6 +550,90 @@ impl WagApp {
         }
     }
 
+    pub(crate) fn spawn_update_check(&mut self) {
+        if self.update_checking || self.update_download_progress.is_some() {
+            return;
+        }
+        self.update_checking = true;
+        self.update_check_error = None;
+        self.update_up_to_date = None;
+        self.update_release = None;
+        self.update_download_error = None;
+        self.update_downloaded = None;
+        let tx = self.update_check_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ui-update-check".to_string())
+            .spawn(move || {
+                let result = crate::update::fetch_latest_release();
+                let _ = tx.send(UpdateCheckMsg { result });
+                request_ui_repaint();
+            })
+            .is_ok();
+        if !spawned {
+            self.update_checking = false;
+            let message = self
+                .lang
+                .pick(
+                    "检查更新失败：无法创建更新检查线程",
+                    "Update check failed: could not start thread",
+                )
+                .to_string();
+            self.update_check_error = Some(message.clone());
+            self.push_toast(false, message);
+        }
+    }
+
+    pub(crate) fn spawn_update_download(&mut self) {
+        if self.update_download_progress.is_some() {
+            return;
+        }
+        let Some(release) = self.update_release.clone() else {
+            return;
+        };
+        let progress = UpdateDownloadProgress::new();
+        let worker_progress = progress.clone();
+        let local_dir = self.paths.local_data_dir().to_path_buf();
+        let dest = crate::update::update_download_path(
+            &local_dir,
+            &release.asset_name,
+            &release.version,
+        );
+        let tx = self.update_download_tx.clone();
+        let version = release.version.clone();
+        let url = release.download_url.clone();
+        self.update_download_error = None;
+        self.update_downloaded = None;
+        self.update_download_progress = Some(progress);
+        let spawned = std::thread::Builder::new()
+            .name("ui-update-download".to_string())
+            .spawn(move || {
+                let outcome = crate::update::download_release_asset(
+                    &url,
+                    &dest,
+                    &mut |received, total| {
+                        worker_progress.update(received, total);
+                        request_ui_repaint();
+                    },
+                );
+                let result = outcome.map(|_| dest);
+                let _ = tx.send(UpdateDownloadMsg { version, result });
+                request_ui_repaint();
+            })
+            .is_ok();
+        if !spawned {
+            self.update_download_progress = None;
+            let message = self
+                .lang
+                .pick(
+                    "下载更新失败：无法创建更新下载线程",
+                    "Update download failed: could not start thread",
+                )
+                .to_string();
+            self.update_download_error = Some(message.clone());
+            self.push_toast(false, message);
+        }
+    }
+
     pub(crate) fn spawn_network_rules_download(&mut self) {
         let lang = self.lang;
         let label = lang

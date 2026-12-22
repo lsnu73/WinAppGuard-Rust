@@ -14,6 +14,7 @@ mod refresh;
 mod shell_ops;
 mod theme;
 mod tray;
+mod update;
 
 use contracts::PipeClient;
 use corelib::{scan_tcp_connections_with_cache, AppPaths, ProcessPathCache, SingleInstance};

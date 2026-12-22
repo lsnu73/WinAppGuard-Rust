@@ -61,3 +61,15 @@
 - 已知怪癖：可执行文件按已保存 `suricataPath`、`WAG_SURICATA_EXE`、`%ProgramData%\WinAppGuard\network-detection\suricata\suricata.exe`、`C:\Program Files\Suricata\suricata.exe` 顺序查找；缺失时保持停止且不写 `last_error`，由 `suricataPath`/`suricataCandidates` 诊断。
 - 降级方案：缺少引擎或规则时保持未启动，界面展示原因、路径、下载链接与重试按钮。
 - 对接的功能：[网络检测](features/网络检测/网络检测.md)
+
+### GitHub Releases API
+
+- 用途：软件更新模块检查最新发布版本并获取 Windows 安装包下载地址。
+- 文档地址：https://docs.github.com/en/rest/releases/releases#get-the-latest-release
+- 端点：`GET https://api.github.com/repos/OWNER/REPO/releases/latest`（占位地址，仓库发布后替换 `OWNER/REPO`）；安装包地址取响应 `assets[].browser_download_url`，GitHub 可能 302 重定向到对象存储。
+- 认证与密钥管理：免认证，不发令牌；请求固定携带 `User-Agent: WinAppGuard` 与 `Accept: application/vnd.github+json`。
+- 超时 / 重试 / 限流：检查更新 WinHTTP 连接/发送 8 秒、接收 15 秒，响应上限 1MB；下载安装包连接/发送 8 秒、接收 20 秒，上限 512MB；失败不自动重试，由用户手动重试；未处理 GitHub 未认证 API 的 IP 限流与 `403`/`429` 提示。
+- 已知怪癖：API 要求非空 `User-Agent`；占位仓库未发布前返回 404；资产重定向需允许 HTTPS 重定向但禁止 HTTPS 降级；`releases/latest` 不返回草稿或预发布；安装包按 `.exe`（优先名称含 `setup`/`install`）、`.msi`、`.zip` 顺序选择；进度依赖 `Content-Length`，缺失时只显示已下载字节数。
+- 降级方案：HTTP 非 200、超时、连接失败、响应无法解析、找不到安装包与下载中断均转为 `UpdateError` 文案，在设置页软件更新面板与右下角通知提示，不修改已安装程序。
+- 对接的功能：[软件更新](features/软件更新/软件更新.md)
+- 核实状态：2026-12-22 按实现核对；仓库地址为占位，发布仓库后需更新。

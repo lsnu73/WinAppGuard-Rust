@@ -1,0 +1,836 @@
+//! 软件更新：版本比较、Release 清单解析、更新包下载与进度/错误文案。
+
+use crate::download::{
+    download_https_to_file, fetch_https_text, HttpError, HttpErrorKind, HttpTimeouts,
+};
+use crate::i18n::Lang;
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::Arc;
+
+/// GitHub Release API 地址占位；仓库发布后替换为实际 owner/repo。
+pub(crate) const UPDATE_RELEASE_API_URL: &str =
+    "https://api.github.com/repos/OWNER/REPO/releases/latest";
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
+
+const CHECK_TIMEOUTS: HttpTimeouts = HttpTimeouts {
+    connect_ms: 8_000,
+    send_ms: 8_000,
+    receive_ms: 15_000,
+};
+const DOWNLOAD_TIMEOUTS: HttpTimeouts = HttpTimeouts {
+    connect_ms: 8_000,
+    send_ms: 8_000,
+    receive_ms: 20_000,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AppVersion {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub prerelease: Vec<String>,
+}
+
+impl AppVersion {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        let text = raw.trim();
+        let text = text
+            .strip_prefix('v')
+            .or_else(|| text.strip_prefix('V'))
+            .unwrap_or(text);
+        let (core, prerelease) = match text.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (text, None),
+        };
+        let parts: Vec<&str> = core.split('.').collect();
+        if parts.len() != 3 {
+            return None;
+        }
+        let mut numbers = [0u64; 3];
+        for (index, part) in parts.iter().enumerate() {
+            if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            if part.len() > 1 && part.starts_with('0') {
+                return None;
+            }
+            numbers[index] = part.parse().ok()?;
+        }
+        let prerelease = match prerelease {
+            Some(text) => {
+                if text.is_empty() {
+                    return None;
+                }
+                let mut identifiers = Vec::new();
+                for identifier in text.split('.') {
+                    if identifier.is_empty()
+                        || !identifier
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                    {
+                        return None;
+                    }
+                    if identifier.bytes().all(|byte| byte.is_ascii_digit())
+                        && identifier.len() > 1
+                        && identifier.starts_with('0')
+                    {
+                        return None;
+                    }
+                    identifiers.push(identifier.to_string());
+                }
+                identifiers
+            }
+            None => Vec::new(),
+        };
+        Some(Self {
+            major: numbers[0],
+            minor: numbers[1],
+            patch: numbers[2],
+            prerelease,
+        })
+    }
+
+    pub(crate) fn normalized(&self) -> String {
+        let core = format!("{}.{}.{}", self.major, self.minor, self.patch);
+        if self.prerelease.is_empty() {
+            core
+        } else {
+            format!("{core}-{}", self.prerelease.join("."))
+        }
+    }
+}
+
+fn compare_prerelease(left: &[String], right: &[String]) -> Ordering {
+    match (left.is_empty(), right.is_empty()) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Greater,
+        (false, true) => return Ordering::Less,
+        (false, false) => {}
+    }
+    for (left_id, right_id) in left.iter().zip(right.iter()) {
+        if left_id == right_id {
+            continue;
+        }
+        let left_numeric = left_id.bytes().all(|byte| byte.is_ascii_digit());
+        let right_numeric = right_id.bytes().all(|byte| byte.is_ascii_digit());
+        match (left_numeric, right_numeric) {
+            (true, true) => {
+                let left_value = left_id.parse::<u128>().ok();
+                let right_value = right_id.parse::<u128>().ok();
+                match (left_value, right_value) {
+                    (Some(a), Some(b)) => return a.cmp(&b),
+                    _ => {
+                        return left_id
+                            .len()
+                            .cmp(&right_id.len())
+                            .then(left_id.cmp(right_id))
+                    }
+                }
+            }
+            (true, false) => return Ordering::Less,
+            (false, true) => return Ordering::Greater,
+            (false, false) => return left_id.cmp(right_id),
+        }
+    }
+    left.len().cmp(&right.len())
+}
+
+impl Ord for AppVersion {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| compare_prerelease(&self.prerelease, &other.prerelease))
+    }
+}
+
+impl PartialOrd for AppVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+pub(crate) fn normalize_version(raw: &str) -> Option<String> {
+    AppVersion::parse(raw).map(|version| version.normalized())
+}
+
+pub(crate) fn is_newer_version(current: &str, latest: &str) -> bool {
+    match (AppVersion::parse(current), AppVersion::parse(latest)) {
+        (Some(current), Some(latest)) => latest > current,
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReleaseInfo {
+    pub version: String,
+    pub tag: String,
+    pub notes: String,
+    pub release_url: String,
+    pub asset_name: String,
+    pub download_url: String,
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UpdateErrorKind {
+    UnsupportedPlatform,
+    Timeout,
+    Network,
+    HttpStatus(u32),
+    TooLarge,
+    Interrupted,
+    InvalidResponse,
+    NoAsset,
+    Io,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UpdateError {
+    pub kind: UpdateErrorKind,
+    pub detail: String,
+}
+
+impl UpdateError {
+    pub(crate) fn new(kind: UpdateErrorKind, detail: impl Into<String>) -> Self {
+        Self {
+            kind,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl From<HttpError> for UpdateError {
+    fn from(error: HttpError) -> Self {
+        let kind = match error.kind {
+            HttpErrorKind::Timeout => UpdateErrorKind::Timeout,
+            HttpErrorKind::Network => UpdateErrorKind::Network,
+            HttpErrorKind::HttpStatus(code) => UpdateErrorKind::HttpStatus(code),
+            HttpErrorKind::TooLarge => UpdateErrorKind::TooLarge,
+            HttpErrorKind::Io => UpdateErrorKind::Io,
+            HttpErrorKind::Interrupted => UpdateErrorKind::Interrupted,
+            HttpErrorKind::UnsupportedPlatform => UpdateErrorKind::UnsupportedPlatform,
+        };
+        Self::new(kind, error.detail)
+    }
+}
+
+pub(crate) fn parse_https_url(url: &str) -> Option<(String, String)> {
+    let rest = url.trim().strip_prefix("https://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty()
+        || authority.contains(':')
+        || authority.contains('@')
+        || authority.contains('\\')
+        || authority.contains('?')
+        || authority.contains('#')
+        || authority
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    let path = path.split('#').next().unwrap_or(path);
+    if path.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return None;
+    }
+    Some((authority.to_ascii_lowercase(), path.to_string()))
+}
+
+fn installer_asset_priority(name: &str) -> Option<u8> {
+    let lower = name.trim().to_ascii_lowercase();
+    if !lower.ends_with(".exe") && !lower.ends_with(".msi") && !lower.ends_with(".zip") {
+        return None;
+    }
+    if lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("install")) {
+        Some(1)
+    } else if lower.ends_with(".exe") {
+        Some(2)
+    } else if lower.ends_with(".msi") {
+        Some(3)
+    } else {
+        Some(4)
+    }
+}
+
+pub(crate) fn parse_release_json(body: &str) -> Result<ReleaseInfo, UpdateError> {
+    let value: serde_json::Value = serde_json::from_str(body).map_err(|_| {
+        UpdateError::new(UpdateErrorKind::InvalidResponse, "服务器返回的数据无法解析")
+    })?;
+    let object = value.as_object().ok_or_else(|| {
+        UpdateError::new(UpdateErrorKind::InvalidResponse, "服务器返回的数据无法解析")
+    })?;
+    let tag = object
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .ok_or_else(|| {
+            UpdateError::new(
+                UpdateErrorKind::InvalidResponse,
+                "更新响应缺少版本号 tag_name",
+            )
+        })?;
+    let version = normalize_version(tag).ok_or_else(|| {
+        UpdateError::new(
+            UpdateErrorKind::InvalidResponse,
+            format!("更新版本号格式无效：{tag}"),
+        )
+    })?;
+    let notes = object
+        .get("body")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let release_url = object
+        .get("html_url")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|url| parse_https_url(url).is_some())
+        .unwrap_or("")
+        .to_string();
+
+    let assets = object
+        .get("assets")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut best: Option<(u8, &str, &str, Option<u64>)> = None;
+    for asset in assets {
+        let Some(name) = asset
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let Some(url) = asset
+            .get("browser_download_url")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|url| parse_https_url(url).is_some())
+        else {
+            continue;
+        };
+        let Some(priority) = installer_asset_priority(name) else {
+            continue;
+        };
+        let size = asset
+            .get("size")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|size| *size > 0);
+        if best.is_none_or(|(best_priority, _, _, _)| priority < best_priority) {
+            best = Some((priority, name, url, size));
+        }
+    }
+    let Some((_, asset_name, download_url, size)) = best else {
+        return Err(UpdateError::new(
+            UpdateErrorKind::NoAsset,
+            "未找到适用于 Windows 的安装包",
+        ));
+    };
+    Ok(ReleaseInfo {
+        version,
+        tag: tag.to_string(),
+        notes,
+        release_url,
+        asset_name: asset_name.to_string(),
+        download_url: download_url.to_string(),
+        size,
+    })
+}
+
+pub(crate) fn safe_download_file_name(asset_name: &str, version: &str) -> String {
+    let base = asset_name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let sanitized: String = base
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | '+') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim_matches('.');
+    if trimmed.is_empty() {
+        format!("WinAppGuard-Setup-{version}.exe")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub(crate) fn update_download_path(
+    local_data_dir: &Path,
+    asset_name: &str,
+    version: &str,
+) -> PathBuf {
+    local_data_dir
+        .join("downloads")
+        .join(safe_download_file_name(asset_name, version))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct UpdateDownloadSnapshot {
+    pub received: u64,
+    pub total: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct UpdateDownloadProgress {
+    received: Arc<AtomicU64>,
+    total: Arc<AtomicU64>,
+}
+
+impl UpdateDownloadProgress {
+    pub(crate) fn new() -> Self {
+        Self {
+            received: Arc::new(AtomicU64::new(0)),
+            total: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub(crate) fn update(&self, received: u64, total: Option<u64>) {
+        self.received.store(received, AtomicOrdering::Relaxed);
+        self.total
+            .store(total.unwrap_or(0), AtomicOrdering::Relaxed);
+    }
+
+    pub(crate) fn snapshot(&self) -> UpdateDownloadSnapshot {
+        let total = self.total.load(AtomicOrdering::Relaxed);
+        UpdateDownloadSnapshot {
+            received: self.received.load(AtomicOrdering::Relaxed),
+            total: (total > 0).then_some(total),
+        }
+    }
+}
+
+pub(crate) fn update_progress_percent(received: u64, total: Option<u64>) -> Option<u32> {
+    let total = total.filter(|total| *total > 0)?;
+    let percent = (u128::from(received.min(total)) * 100 / u128::from(total)) as u32;
+    Some(percent.min(100))
+}
+
+pub(crate) fn update_progress_label(lang: Lang, snapshot: UpdateDownloadSnapshot) -> String {
+    let received = crate::app::format_bytes(snapshot.received);
+    match snapshot.total.and_then(|total| {
+        update_progress_percent(snapshot.received, Some(total)).map(|p| (p, total))
+    }) {
+        Some((percent, total)) => match lang {
+            Lang::Zh => format!(
+                "正在下载更新… {percent}%（{received} / {}）",
+                crate::app::format_bytes(total)
+            ),
+            Lang::En => format!(
+                "Downloading update… {percent}% ({received} / {})",
+                crate::app::format_bytes(total)
+            ),
+        },
+        None => match lang {
+            Lang::Zh => format!("正在下载更新… {received}"),
+            Lang::En => format!("Downloading update… {received}"),
+        },
+    }
+}
+
+pub(crate) fn up_to_date_message(lang: Lang, version: &str) -> String {
+    match lang {
+        Lang::Zh => format!("当前已是最新版本 v{version}"),
+        Lang::En => format!("You are on the latest version v{version}"),
+    }
+}
+
+pub(crate) fn new_version_message(lang: Lang, version: &str) -> String {
+    match lang {
+        Lang::Zh => format!("发现新版本 v{version}"),
+        Lang::En => format!("New version v{version} is available"),
+    }
+}
+
+pub(crate) fn download_complete_message(lang: Lang, version: &str) -> String {
+    match lang {
+        Lang::Zh => format!("更新包 v{version} 下载完成"),
+        Lang::En => format!("Update package v{version} downloaded"),
+    }
+}
+
+pub(crate) fn check_error_message(lang: Lang, error: &UpdateError) -> String {
+    match error.kind {
+        UpdateErrorKind::UnsupportedPlatform => match lang {
+            Lang::Zh => "当前平台不支持在线更新".to_string(),
+            Lang::En => "Online updates are not supported on this platform".to_string(),
+        },
+        UpdateErrorKind::Timeout => match lang {
+            Lang::Zh => "检查更新超时，请检查网络连接后重试".to_string(),
+            Lang::En => "Update check timed out. Check your network and try again.".to_string(),
+        },
+        UpdateErrorKind::Network => match lang {
+            Lang::Zh => format!("检查更新失败：{}", error.detail),
+            Lang::En => format!("Update check failed: {}", error.detail),
+        },
+        UpdateErrorKind::HttpStatus(code) => match lang {
+            Lang::Zh => format!("检查更新失败：更新服务器返回 HTTP {code}"),
+            Lang::En => format!("Update check failed: server returned HTTP {code}"),
+        },
+        UpdateErrorKind::TooLarge => match lang {
+            Lang::Zh => "检查更新失败：服务器响应超过大小上限".to_string(),
+            Lang::En => "Update check failed: server response exceeds the size limit".to_string(),
+        },
+        UpdateErrorKind::Interrupted => match lang {
+            Lang::Zh => "检查更新失败：响应数据不完整，请重试".to_string(),
+            Lang::En => "Update check failed: incomplete response. Try again.".to_string(),
+        },
+        UpdateErrorKind::InvalidResponse => match lang {
+            Lang::Zh => format!("检查更新失败：{}", error.detail),
+            Lang::En => format!("Update check failed: {}", error.detail),
+        },
+        UpdateErrorKind::NoAsset => match lang {
+            Lang::Zh => "检查更新失败：未找到适用于 Windows 的安装包".to_string(),
+            Lang::En => "Update check failed: no Windows installer asset found".to_string(),
+        },
+        UpdateErrorKind::Io => match lang {
+            Lang::Zh => format!("检查更新失败：{}", error.detail),
+            Lang::En => format!("Update check failed: {}", error.detail),
+        },
+    }
+}
+
+pub(crate) fn download_error_message(lang: Lang, error: &UpdateError) -> String {
+    match error.kind {
+        UpdateErrorKind::UnsupportedPlatform => match lang {
+            Lang::Zh => "当前平台不支持在线更新".to_string(),
+            Lang::En => "Online updates are not supported on this platform".to_string(),
+        },
+        UpdateErrorKind::Timeout => match lang {
+            Lang::Zh => "下载更新超时，请检查网络连接后重试".to_string(),
+            Lang::En => "Update download timed out. Check your network and try again.".to_string(),
+        },
+        UpdateErrorKind::Interrupted => match lang {
+            Lang::Zh => "下载中断，更新包不完整，请检查网络后重试".to_string(),
+            Lang::En => {
+                "Download interrupted; the installer is incomplete. Check your network and try again."
+                    .to_string()
+            }
+        },
+        UpdateErrorKind::HttpStatus(code) => match lang {
+            Lang::Zh => format!("下载更新失败：更新服务器返回 HTTP {code}"),
+            Lang::En => format!("Update download failed: server returned HTTP {code}"),
+        },
+        UpdateErrorKind::TooLarge => match lang {
+            Lang::Zh => "下载更新失败：更新包超过大小上限".to_string(),
+            Lang::En => "Update download failed: installer exceeds the size limit".to_string(),
+        },
+        UpdateErrorKind::Network | UpdateErrorKind::InvalidResponse | UpdateErrorKind::NoAsset => {
+            match lang {
+                Lang::Zh => format!("下载更新失败：{}", error.detail),
+                Lang::En => format!("Update download failed: {}", error.detail),
+            }
+        }
+        UpdateErrorKind::Io => match lang {
+            Lang::Zh => format!("下载更新失败：{}", error.detail),
+            Lang::En => format!("Update download failed: {}", error.detail),
+        },
+    }
+}
+
+pub(crate) fn fetch_latest_release() -> Result<ReleaseInfo, UpdateError> {
+    let (host, path) = parse_https_url(UPDATE_RELEASE_API_URL)
+        .ok_or_else(|| UpdateError::new(UpdateErrorKind::InvalidResponse, "更新地址配置无效"))?;
+    let headers = [
+        ("User-Agent", "WinAppGuard"),
+        ("Accept", "application/vnd.github+json"),
+    ];
+    let body = fetch_https_text(&host, &path, MAX_MANIFEST_BYTES, &headers, CHECK_TIMEOUTS)?;
+    parse_release_json(&body)
+}
+
+pub(crate) fn download_release_asset(
+    url: &str,
+    dest: &Path,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, UpdateError> {
+    let (host, path) = parse_https_url(url)
+        .ok_or_else(|| UpdateError::new(UpdateErrorKind::InvalidResponse, "更新包下载地址无效"))?;
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            UpdateError::new(UpdateErrorKind::Io, format!("创建下载目录失败: {err}"))
+        })?;
+    }
+    let _ = std::fs::remove_file(dest);
+    let headers = [("User-Agent", "WinAppGuard")];
+    let result = download_https_to_file(
+        &host,
+        &path,
+        dest,
+        MAX_INSTALLER_BYTES,
+        &headers,
+        DOWNLOAD_TIMEOUTS,
+        on_progress,
+    )
+    .map_err(UpdateError::from);
+    if result.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn release_json(tag: &str, assets: serde_json::Value) -> String {
+        json!({
+            "tag_name": tag,
+            "body": "修复若干问题",
+            "html_url": "https://github.com/OWNER/REPO/releases/tag/v1.2.3",
+            "assets": assets
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn version_parsing_normalizes_prefix_and_prerelease() {
+        assert_eq!(normalize_version("1.2.3").as_deref(), Some("1.2.3"));
+        assert_eq!(normalize_version(" v1.2.3 ").as_deref(), Some("1.2.3"));
+        assert_eq!(
+            normalize_version("V2.0.0-beta.1").as_deref(),
+            Some("2.0.0-beta.1")
+        );
+        assert!(normalize_version("1.2").is_none());
+        assert!(normalize_version("01.2.3").is_none());
+        assert!(normalize_version("1.2.3-beta.01").is_none());
+        assert!(normalize_version("1.2.3+build").is_none());
+    }
+
+    #[test]
+    fn version_comparison_follows_semver_order() {
+        assert!(is_newer_version("0.1.0", "v0.2.0"));
+        assert!(is_newer_version("1.9.9", "1.10.0"));
+        assert!(is_newer_version("1.0.0-beta.2", "1.0.0-beta.10"));
+        assert!(is_newer_version("1.0.0-beta.1", "1.0.0"));
+        assert!(!is_newer_version("1.0.0", "1.0.0"));
+        assert!(!is_newer_version("2.0.0", "1.9.9"));
+        assert!(!is_newer_version("1.0.0", "1.0.0-beta.1"));
+        assert!(!is_newer_version("invalid", "1.0.0"));
+    }
+
+    #[test]
+    fn https_url_parsing_requires_tls_and_host() {
+        assert_eq!(
+            parse_https_url("https://api.github.com/repos/a/b/releases/latest"),
+            Some((
+                "api.github.com".to_string(),
+                "/repos/a/b/releases/latest".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_https_url("https://example.com"),
+            Some(("example.com".to_string(), "/".to_string()))
+        );
+        assert_eq!(
+            parse_https_url("https://example.com/a?b=1#frag"),
+            Some(("example.com".to_string(), "/a?b=1".to_string()))
+        );
+        assert_eq!(parse_https_url("http://example.com/a"), None);
+        assert_eq!(parse_https_url("https:///path"), None);
+        assert_eq!(parse_https_url("https://example.com:8443/a"), None);
+        assert_eq!(parse_https_url("https://user@example.com/a"), None);
+        assert_eq!(parse_https_url("https://example.com/a b"), None);
+    }
+
+    #[test]
+    fn release_json_picks_best_windows_installer_asset() {
+        let body = release_json(
+            "v1.2.3",
+            json!([
+                { "name": "WinAppGuard-Setup-1.2.3.exe.sha256", "browser_download_url": "https://github.com/OWNER/REPO/releases/download/v1.2.3/WinAppGuard-Setup-1.2.3.exe.sha256", "size": 64 },
+                { "name": "WinAppGuard-1.2.3-portable.zip", "browser_download_url": "https://github.com/OWNER/REPO/releases/download/v1.2.3/WinAppGuard-1.2.3-portable.zip", "size": 4096 },
+                { "name": "WinAppGuard-Setup-1.2.3.exe", "browser_download_url": "https://github.com/OWNER/REPO/releases/download/v1.2.3/WinAppGuard-Setup-1.2.3.exe", "size": 8192 },
+                { "name": "WinAppGuard.exe", "browser_download_url": "https://github.com/OWNER/REPO/releases/download/v1.2.3/WinAppGuard.exe", "size": 2048 }
+            ]),
+        );
+        let release = parse_release_json(&body).unwrap();
+        assert_eq!(release.version, "1.2.3");
+        assert_eq!(release.tag, "v1.2.3");
+        assert_eq!(release.asset_name, "WinAppGuard-Setup-1.2.3.exe");
+        assert_eq!(
+            release.download_url,
+            "https://github.com/OWNER/REPO/releases/download/v1.2.3/WinAppGuard-Setup-1.2.3.exe"
+        );
+        assert_eq!(release.size, Some(8192));
+        assert_eq!(release.notes, "修复若干问题");
+        assert_eq!(
+            release.release_url,
+            "https://github.com/OWNER/REPO/releases/tag/v1.2.3"
+        );
+
+        let portable = parse_release_json(&release_json(
+            "v2.0.0",
+            json!([{ "name": "WinAppGuard-2.0.0.zip", "browser_download_url": "https://github.com/OWNER/REPO/releases/download/v2.0.0/WinAppGuard-2.0.0.zip" }]),
+        ))
+        .unwrap();
+        assert_eq!(portable.asset_name, "WinAppGuard-2.0.0.zip");
+        assert_eq!(portable.size, None);
+    }
+
+    #[test]
+    fn release_json_reports_invalid_or_missing_installer() {
+        assert_eq!(
+            parse_release_json("not json").unwrap_err().kind,
+            UpdateErrorKind::InvalidResponse
+        );
+        let missing_tag = json!({ "assets": [] }).to_string();
+        assert_eq!(
+            parse_release_json(&missing_tag).unwrap_err().kind,
+            UpdateErrorKind::InvalidResponse
+        );
+        let bad_tag = release_json("release-latest", json!([]));
+        assert_eq!(
+            parse_release_json(&bad_tag).unwrap_err().kind,
+            UpdateErrorKind::InvalidResponse
+        );
+        let no_asset = release_json(
+            "v1.2.3",
+            json!([{ "name": "notes.txt", "browser_download_url": "https://github.com/OWNER/REPO/releases/download/v1.2.3/notes.txt" }]),
+        );
+        let error = parse_release_json(&no_asset).unwrap_err();
+        assert_eq!(error.kind, UpdateErrorKind::NoAsset);
+        let bad_url = release_json(
+            "v1.2.3",
+            json!([{ "name": "WinAppGuard-Setup-1.2.3.exe", "browser_download_url": "http://example.com/setup.exe" }]),
+        );
+        assert_eq!(
+            parse_release_json(&bad_url).unwrap_err().kind,
+            UpdateErrorKind::NoAsset
+        );
+    }
+
+    #[test]
+    fn download_file_name_is_sanitized_and_falls_back() {
+        assert_eq!(
+            safe_download_file_name("WinAppGuard-Setup-1.2.3.exe", "1.2.3"),
+            "WinAppGuard-Setup-1.2.3.exe"
+        );
+        assert_eq!(safe_download_file_name("../evil.exe", "1.2.3"), "evil.exe");
+        assert_eq!(safe_download_file_name(r"..\evil.exe", "1.2.3"), "evil.exe");
+        assert_eq!(
+            safe_download_file_name("..", "1.2.3"),
+            "WinAppGuard-Setup-1.2.3.exe"
+        );
+        assert_eq!(safe_download_file_name("a b:c?.exe", "1.2.3"), "a_b_c_.exe");
+        let path = update_download_path(Path::new(r"C:\local"), "setup.exe", "1.2.3");
+        assert_eq!(
+            path,
+            Path::new(r"C:\local").join("downloads").join("setup.exe")
+        );
+    }
+
+    #[test]
+    fn progress_percent_and_labels_show_download_state() {
+        assert_eq!(update_progress_percent(0, None), None);
+        assert_eq!(update_progress_percent(0, Some(0)), None);
+        assert_eq!(update_progress_percent(0, Some(100)), Some(0));
+        assert_eq!(update_progress_percent(50, Some(100)), Some(50));
+        assert_eq!(update_progress_percent(1, Some(3)), Some(33));
+        assert_eq!(update_progress_percent(150, Some(100)), Some(100));
+
+        let half = UpdateDownloadSnapshot {
+            received: 512 * 1024,
+            total: Some(1024 * 1024),
+        };
+        assert_eq!(
+            update_progress_label(Lang::Zh, half),
+            "正在下载更新… 50%（512.0 KB / 1.0 MB）"
+        );
+        assert_eq!(
+            update_progress_label(Lang::En, half),
+            "Downloading update… 50% (512.0 KB / 1.0 MB)"
+        );
+        let unknown = UpdateDownloadSnapshot {
+            received: 1024,
+            total: None,
+        };
+        assert_eq!(
+            update_progress_label(Lang::Zh, unknown),
+            "正在下载更新… 1.0 KB"
+        );
+        assert_eq!(
+            update_progress_label(Lang::En, unknown),
+            "Downloading update… 1.0 KB"
+        );
+    }
+
+    #[test]
+    fn user_messages_cover_check_and_download_failures() {
+        let timeout = UpdateError::new(UpdateErrorKind::Timeout, "timeout");
+        assert_eq!(
+            check_error_message(Lang::Zh, &timeout),
+            "检查更新超时，请检查网络连接后重试"
+        );
+        assert_eq!(
+            download_error_message(Lang::Zh, &timeout),
+            "下载更新超时，请检查网络连接后重试"
+        );
+        let interrupted = UpdateError::new(UpdateErrorKind::Interrupted, "partial");
+        assert_eq!(
+            download_error_message(Lang::Zh, &interrupted),
+            "下载中断，更新包不完整，请检查网络后重试"
+        );
+        assert_eq!(
+            check_error_message(
+                Lang::Zh,
+                &UpdateError::new(UpdateErrorKind::Network, "connect failed")
+            ),
+            "检查更新失败：connect failed"
+        );
+        assert_eq!(
+            check_error_message(
+                Lang::En,
+                &UpdateError::new(UpdateErrorKind::HttpStatus(404), "")
+            ),
+            "Update check failed: server returned HTTP 404"
+        );
+        assert_eq!(
+            download_error_message(
+                Lang::En,
+                &UpdateError::new(UpdateErrorKind::Interrupted, "")
+            ),
+            "Download interrupted; the installer is incomplete. Check your network and try again."
+        );
+        assert_eq!(
+            check_error_message(Lang::Zh, &UpdateError::new(UpdateErrorKind::NoAsset, "")),
+            "检查更新失败：未找到适用于 Windows 的安装包"
+        );
+        assert_eq!(
+            download_error_message(
+                Lang::Zh,
+                &UpdateError::new(UpdateErrorKind::Io, "写入下载文件失败: disk full")
+            ),
+            "下载更新失败：写入下载文件失败: disk full"
+        );
+        assert_eq!(
+            check_error_message(
+                Lang::Zh,
+                &UpdateError::new(UpdateErrorKind::InvalidResponse, "服务器返回的数据无法解析")
+            ),
+            "检查更新失败：服务器返回的数据无法解析"
+        );
+        assert_eq!(new_version_message(Lang::Zh, "0.2.0"), "发现新版本 v0.2.0");
+        assert_eq!(
+            up_to_date_message(Lang::En, "0.1.0"),
+            "You are on the latest version v0.1.0"
+        );
+        assert_eq!(
+            download_complete_message(Lang::Zh, "0.2.0"),
+            "更新包 v0.2.0 下载完成"
+        );
+    }
+}

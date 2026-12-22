@@ -1,6 +1,6 @@
 # 术语表
 
-- 最后校验：2026-12-21
+- 最后校验：2026-12-22
 
 > 唯一作用「词 → 代码位置」；一行一实体；别名列收用户原话；锚不到代码的概念进 `README.md`「核心术语」。
 
@@ -71,3 +71,5 @@
 | 主动扫描 | 「Scan now」 | `crates/lan/src/scan.rs:scan_lan` | 按适配器掩码有界枚举（<=1024）并 ICMP 探测+读 ARP 表，服务后台单飞执行可停止 | 被动抓包设备发现 |
 | 网关/DHCP 快照 | 「gateways」「dhcp_servers」 | `crates/lan/src/environment.rs:snapshot_environment` | 只读枚举适配器网关、DHCP 服务器、DNS 与租期并在界面展示 | 修改系统网络配置 |
 | 测试数据清理 | 「删除软件产生的数据」「清理防火墙测试数据」 | `crates/ui/src/app/background.rs:spawn_cleanup_test_data` | 设置页经提权命令清空服务模块数据并删除本地生成数据，保留界面设置、受保护模式密钥与数据库文件 | 卸载服务；受保护模式密钥删除 |
+| 软件更新 | 「更新功能」「检查更新」「下载更新」 | `crates/ui/src/update.rs:fetch_latest_release` | 设置页手动检查 GitHub Release 新版本并把安装包下载到本地 downloads 目录的界面能力 | 自动安装升级；服务在线状态 |
+| 版本发布脚本 | 「版本控制脚本」「release-version」 | `scripts/release-version.mjs:runCli` | 更新 Cargo 工作区版本、校验一致性并按需提交与打 tag 的维护脚本 | GitHub Release 工作流；cargo publish |

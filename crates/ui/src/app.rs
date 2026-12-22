@@ -10,6 +10,10 @@ use crate::p1::{
 use crate::refresh::{RefreshTask, UiRefreshScheduler};
 use crate::theme::{self, ThemeMode};
 use crate::tray::{TrayAction, TrayHandle};
+use crate::update::{
+    download_complete_message, new_version_message, up_to_date_message, ReleaseInfo,
+    UpdateDownloadProgress, UpdateError,
+};
 use crate::ProtectedBootInfo;
 use chrono::{Local, TimeZone};
 use contracts::commands::{
@@ -488,6 +492,15 @@ struct FirstRequestOpMsg {
     decided_prompt_id: Option<String>,
 }
 
+struct UpdateCheckMsg {
+    result: Result<ReleaseInfo, UpdateError>,
+}
+
+struct UpdateDownloadMsg {
+    version: String,
+    result: Result<PathBuf, UpdateError>,
+}
+
 pub(crate) struct OpMsg {
     success: bool,
     message: String,
@@ -853,6 +866,17 @@ pub struct WagApp {
     ip_ownership_enabled: bool,
     ip_ownership_notice_shown: bool,
     ip_ownership_confirm: bool,
+    update_check_tx: Sender<UpdateCheckMsg>,
+    update_check_rx: Receiver<UpdateCheckMsg>,
+    update_download_tx: Sender<UpdateDownloadMsg>,
+    update_download_rx: Receiver<UpdateDownloadMsg>,
+    update_checking: bool,
+    update_release: Option<ReleaseInfo>,
+    update_check_error: Option<String>,
+    update_up_to_date: Option<String>,
+    update_download_progress: Option<UpdateDownloadProgress>,
+    update_download_error: Option<String>,
+    update_downloaded: Option<(String, PathBuf)>,
     op_in_flight: bool,
     toasts: Vec<Toast>,
     toast_stack_rect: egui::Rect,
@@ -914,6 +938,8 @@ impl WagApp {
         let (first_request_op_tx, first_request_op_rx) = mpsc::channel();
         let (profiles_tx, profiles_rx) = mpsc::channel();
         let (dns_monitor_tx, dns_monitor_rx) = mpsc::channel();
+        let (update_check_tx, update_check_rx) = mpsc::channel();
+        let (update_download_tx, update_download_rx) = mpsc::channel();
 
         Self {
             paths,
@@ -1141,6 +1167,17 @@ impl WagApp {
             ip_ownership_enabled,
             ip_ownership_notice_shown,
             ip_ownership_confirm: false,
+            update_check_tx,
+            update_check_rx,
+            update_download_tx,
+            update_download_rx,
+            update_checking: false,
+            update_release: None,
+            update_check_error: None,
+            update_up_to_date: None,
+            update_download_progress: None,
+            update_download_error: None,
+            update_downloaded: None,
             op_in_flight: false,
             toasts: Vec::new(),
             toast_stack_rect: egui::Rect::NOTHING,
