@@ -153,7 +153,8 @@ cargo clean  # 删除 target/ 构建缓存
 | PowerShell 5.1 解析脚本报缺 `}` / `MissingEndParenthesis` | 含中文的 `.ps1` 文件保存为无 BOM UTF-8，被 5.1 按 ANSI 读取 | 用 UTF-8 BOM 保存脚本，或使用 PowerShell 7 |
 | `cargo test` 报 `cannot find write in core` 等派生宏错误 | 某个 crate 被命名为 `core`，遮蔽 Rust sysroot `core` | 保持 crate 名 `corelib`，参见坑点文档 |
 | 规则页点击添加/删除后弹出 UAC 或提示找不到提权助手 | 写命令需要管理员权限，界面会拉起同目录 `svc.exe --elevated-ipc` 代发请求 | 确认 `svc.exe` 与 `ui.exe` 在同一目录、服务在线，并在 UAC 对话框允许；取消会返回失败 |
-| 关闭界面后窗口消失但进程仍在托盘 | 关闭按钮默认收进托盘，真正退出走托盘菜单「退出」 | 托盘右键选择「退出」；规则仍由服务继续执行 |
+| 关闭界面时弹出退出确认框 | 关闭主窗口或托盘“退出”都会弹出退出确认，说明防火墙规则仍由服务执行；勾选“下次退出不再提示”后写入 `settings.json`，下次直接退出 | 点击“退出”结束界面进程；点击“取消”留在界面；规则仍由服务继续执行 |
+| `svc --console` 报“服务实例已在运行”或“控制面管道...已存在”并返回 2 | 已有服务或控制台实例占用服务单实例互斥体或默认管道 | 先停止已有服务或控制台实例，不要同时启动多个服务实例 |
 | DNS 页 `collecting=false` 或 `StartTraceW 失败` | 非管理员/系统禁用 ETW 时 DNS Client 实时会话启动失败 | 以管理员或 LocalSystem 运行服务；审计连接轮询与其它功能仍继续工作，查看服务日志确认错误原因 |
 | 历史库损坏被改名为 `winappguard.db.corrupt-*` | `HistoryDb::open` 检测到非 SQLite 文件并保留原文件重建 | 可人工检查 `.corrupt-*` 后删除；不要覆盖正在运行服务的数据库文件 |
 | 流量页提示 `未找到 Npcap（wpcap.dll），无法统计流量` | 本机未安装 Npcap 或未启用 WinPcap API 兼容模式 | 安装 Npcap 1.80+ 并勾选 WinPcap 兼容模式，重启服务；不安装时其它功能继续工作 |

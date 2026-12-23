@@ -7,13 +7,12 @@ impl WagApp {
         let lang = self.lang;
         let view = self.incidents_view.clone();
         let local_error = self.incidents_error.clone();
-        if let Some(err) = &local_error {
-            ui.colored_label(
-                design::pal(ui).bad,
-                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
-            );
-            ui.add_space(8.0);
-        }
+        self.notify_page_error(
+            "incidents.query",
+            local_error
+                .clone()
+                .map(|err| format!("{}: {err}", lang.pick("查询失败", "Query failed"))),
+        );
         if let Some(view) = &view {
             let status = &view.status;
             let enabled = view.settings.enabled;
@@ -344,6 +343,15 @@ impl WagApp {
             self.incident_detail_error = None;
             self.spawn_incident_detail_query(id);
         }
+        self.notify_page_error(
+            "incidents.detail",
+            self.incident_detail_error.clone().map(|err| {
+                format!(
+                    "{}: {err}",
+                    lang.pick("事件链详情查询失败", "Incident detail query failed")
+                )
+            }),
+        );
 
         if let Some(id) = self.incidents_selected_id {
             ui.add_space(12.0);
@@ -369,9 +377,6 @@ impl WagApp {
                     },
                 );
                 design::panel_body(ui, |ui| {
-                    if let Some(err) = &self.incident_detail_error {
-                        ui.colored_label(design::pal(ui).bad, err);
-                    }
                     match self.incident_detail.clone() {
                         Some(detail) => match detail.incident.clone() {
                             Some(incident) => {
@@ -477,7 +482,15 @@ impl WagApp {
                             }
                         },
                         None => {
-                            if self.incident_detail_error.is_none() {
+                            if self.incident_detail_error.is_some() {
+                                design::empty(
+                                    ui,
+                                    lang.pick(
+                                        "暂无法加载事件链详情。",
+                                        "Unable to load incident details.",
+                                    ),
+                                );
+                            } else {
                                 ui.label(lang.pick("正在加载事件链详情…", "Loading incident detail…"));
                             }
                         }

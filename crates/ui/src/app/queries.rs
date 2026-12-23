@@ -556,9 +556,11 @@ impl WagApp {
         }
         self.update_checking = true;
         self.update_check_error = None;
+        self.notify_page_error("settings.update_check", None);
         self.update_up_to_date = None;
         self.update_release = None;
         self.update_download_error = None;
+        self.notify_page_error("settings.update_download", None);
         self.update_downloaded = None;
         let tx = self.update_check_tx.clone();
         let spawned = std::thread::Builder::new()
@@ -579,7 +581,7 @@ impl WagApp {
                 )
                 .to_string();
             self.update_check_error = Some(message.clone());
-            self.push_toast(false, message);
+            self.notify_page_error("settings.update_check", Some(message));
         }
     }
 
@@ -602,6 +604,7 @@ impl WagApp {
         let version = release.version.clone();
         let url = release.download_url.clone();
         self.update_download_error = None;
+        self.notify_page_error("settings.update_download", None);
         self.update_downloaded = None;
         self.update_download_progress = Some(progress);
         let spawned = std::thread::Builder::new()
@@ -630,7 +633,7 @@ impl WagApp {
                 )
                 .to_string();
             self.update_download_error = Some(message.clone());
-            self.push_toast(false, message);
+            self.notify_page_error("settings.update_download", Some(message));
         }
     }
 

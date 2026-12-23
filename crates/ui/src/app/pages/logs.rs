@@ -50,13 +50,11 @@ impl WagApp {
             .as_ref()
             .and_then(|v| v.last_error.clone())
             .or(local_error);
-        if let Some(err) = &last_error {
-            ui.colored_label(
-                design::pal(ui).bad,
-                format!("{}: {err}", lang.pick("最近错误", "Last error")),
-            );
-            ui.add_space(8.0);
-        }
+        self.notify_page_error(
+            "logs.last_error",
+            last_error
+                .map(|err| format!("{}: {err}", lang.pick("最近错误", "Last error"))),
+        );
 
         let dns_retention = view.as_ref().map_or(7, |v| v.settings.dns_retention_days);
         let before_audit = (

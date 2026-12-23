@@ -7,6 +7,22 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.ipv6_view.clone();
         let local_error = self.ipv6_error.clone();
+        let status_error = view
+            .as_ref()
+            .and_then(|view| view.status.last_error.as_deref())
+            .map(str::trim)
+            .filter(|err| !err.is_empty())
+            .map(str::to_string);
+        self.notify_page_error(
+            "ipv6.last_error",
+            status_error.map(|err| format!("{}: {err}", lang.pick("最近错误", "Last error"))),
+        );
+        self.notify_page_error(
+            "ipv6.query",
+            local_error
+                .clone()
+                .map(|err| format!("{}: {err}", lang.pick("查询失败", "Query failed"))),
+        );
 
         if let Some(view) = &view {
             let status = &view.status;
@@ -33,28 +49,11 @@ impl WagApp {
                     ),
                 ],
             );
-            if let Some(err) = status
-                .last_error
-                .as_deref()
-                .map(str::trim)
-                .filter(|err| !err.is_empty())
-            {
-                ui.colored_label(
-                    design::pal(ui).warn,
-                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
-                );
-            }
         } else if local_error.is_none() {
             ui.label(design::muted(lang.pick(
                 "正在查询 IPv6 安全状态…",
                 "Loading IPv6 security status…",
             )));
-        }
-        if let Some(err) = &local_error {
-            ui.colored_label(
-                design::pal(ui).warn,
-                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
-            );
         }
 
         design::panel(ui, |ui| {
@@ -241,6 +240,43 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.dns_security_view.clone();
         let local_error = self.dns_security_error.clone();
+        let status_error = view
+            .as_ref()
+            .and_then(|view| view.status.last_error.as_deref())
+            .map(str::trim)
+            .filter(|err| !err.is_empty())
+            .map(str::to_string);
+        self.notify_page_error(
+            "dns_security.last_error",
+            status_error.map(|err| format!("{}: {err}", lang.pick("最近错误", "Last error"))),
+        );
+        self.notify_page_error(
+            "dns_security.query",
+            local_error
+                .clone()
+                .map(|err| format!("{}: {err}", lang.pick("查询失败", "Query failed"))),
+        );
+        self.notify_page_error(
+            "dns_security.monitor_query",
+            self.dns_monitor_error.clone().map(|err| {
+                format!(
+                    "{}: {err}",
+                    lang.pick("DNS 监控查询失败", "DNS monitor query failed")
+                )
+            }),
+        );
+        let monitor_status_error = self
+            .dns_monitor_view
+            .as_ref()
+            .and_then(|monitor| monitor.status.last_error.as_deref())
+            .map(str::trim)
+            .filter(|err| !err.is_empty())
+            .map(str::to_string);
+        self.notify_page_error(
+            "dns_security.monitor_status",
+            monitor_status_error
+                .map(|err| format!("{}: {err}", lang.pick("最近错误", "Last error"))),
+        );
 
         if let Some(view) = &view {
             let status = &view.status;
@@ -267,28 +303,11 @@ impl WagApp {
                     ),
                 ],
             );
-            if let Some(err) = status
-                .last_error
-                .as_deref()
-                .map(str::trim)
-                .filter(|err| !err.is_empty())
-            {
-                ui.colored_label(
-                    design::pal(ui).warn,
-                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
-                );
-            }
         } else if local_error.is_none() {
             ui.label(design::muted(lang.pick(
                 "正在查询 DNS 安全状态…",
                 "Loading DNS security status…",
             )));
-        }
-        if let Some(err) = &local_error {
-            ui.colored_label(
-                design::pal(ui).warn,
-                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
-            );
         }
 
         design::panel(ui, |ui| {
@@ -301,15 +320,6 @@ impl WagApp {
                 |_| {},
             );
             design::panel_body(ui, |ui| {
-                if let Some(err) = &self.dns_monitor_error {
-                    ui.colored_label(
-                        design::pal(ui).warn,
-                        format!(
-                            "{}: {err}",
-                            lang.pick("DNS 监控查询失败", "DNS monitor query failed")
-                        ),
-                    );
-                }
                 let monitor = self.dns_monitor_view.clone();
                 if let Some(monitor) = monitor {
                     let status = &monitor.status;
@@ -385,17 +395,6 @@ impl WagApp {
                                     .unwrap_or_default()
                             ))
                             .color(design::pal(ui).text2),
-                        );
-                    }
-                    if let Some(err) = status
-                        .last_error
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|v| !v.is_empty())
-                    {
-                        ui.colored_label(
-                            design::pal(ui).warn,
-                            format!("{}: {err}", lang.pick("最近错误", "Last error")),
                         );
                     }
                     let mut desired = monitor.settings.enabled || self.dns_monitor_confirm_enable;
@@ -597,6 +596,22 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.name_res_view.clone();
         let local_error = self.name_res_error.clone();
+        let status_error = view
+            .as_ref()
+            .and_then(|view| view.status.last_error.as_deref())
+            .map(str::trim)
+            .filter(|err| !err.is_empty())
+            .map(str::to_string);
+        self.notify_page_error(
+            "name_resolution.last_error",
+            status_error.map(|err| format!("{}: {err}", lang.pick("最近错误", "Last error"))),
+        );
+        self.notify_page_error(
+            "name_resolution.query",
+            local_error
+                .clone()
+                .map(|err| format!("{}: {err}", lang.pick("查询失败", "Query failed"))),
+        );
 
         if let Some(view) = &view {
             let status = &view.status;
@@ -623,28 +638,11 @@ impl WagApp {
                     ),
                 ],
             );
-            if let Some(err) = status
-                .last_error
-                .as_deref()
-                .map(str::trim)
-                .filter(|err| !err.is_empty())
-            {
-                ui.colored_label(
-                    design::pal(ui).warn,
-                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
-                );
-            }
         } else if local_error.is_none() {
             ui.label(design::muted(lang.pick(
                 "正在查询名称解析安全状态…",
                 "Loading name resolution security status…",
             )));
-        }
-        if let Some(err) = &local_error {
-            ui.colored_label(
-                design::pal(ui).warn,
-                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
-            );
         }
 
         if let Some(view) = &view {

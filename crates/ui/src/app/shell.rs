@@ -184,6 +184,92 @@ impl WagApp {
         });
     }
 
+    pub(crate) fn exit_prompt_modal(&mut self, ctx: &egui::Context) {
+        if !self.exit_prompt_open {
+            return;
+        }
+        let lang = self.lang;
+        let p = crate::design::palette(ctx.global_style().visuals.dark_mode);
+        let mut confirm = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::unique("wag_exit_prompt"))
+            .backdrop_color(egui::Color32::from_black_alpha(110))
+            .frame(
+                egui::Frame::new()
+                    .fill(p.panel)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .inner_margin(egui::Margin::same(16))
+                    .corner_radius(egui::CornerRadius::same(6)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(crate::design::title(
+                    lang.pick("退出 WinAppGuard", "Exit WinAppGuard"),
+                ));
+                ui.add_space(8.0);
+                ui.add(
+                    egui::Label::new(crate::design::label(lang.pick(
+                        "退出界面不会删除已有防火墙规则；规则仍在服务中持续生效。",
+                        "Exiting the UI does not remove existing firewall rules; they remain enforced by the service.",
+                    )))
+                    .wrap(),
+                );
+                ui.add_space(10.0);
+                ui.checkbox(
+                    &mut self.exit_prompt_skip,
+                    lang.pick("下次退出不再提示，直接退出", "Do not ask again next time; exit directly"),
+                );
+                ui.add_space(12.0);
+                let footer_width = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(footer_width, 28.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if crate::design::primary_button(ui, lang.pick("退出", "Exit")).clicked() {
+                            confirm = true;
+                        }
+                        if crate::design::button(ui, lang.pick("取消", "Cancel")).clicked() {
+                            cancel = true;
+                        }
+                    },
+                );
+            });
+        if confirm {
+            if self.exit_prompt_skip {
+                self.skip_exit_confirm = true;
+                self.save_settings();
+            }
+            self.exit_prompt_open = false;
+            self.allow_quit = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if cancel || modal.should_close() {
+            self.exit_prompt_open = false;
+        }
+    }
+
+    pub(crate) fn notify_page_error(&mut self, scope: &str, message: Option<String>) {
+        let message = message
+            .map(|message| message.trim().to_string())
+            .filter(|message| !message.is_empty());
+        match message {
+            Some(message) => {
+                if self.page_error_notified.get(scope).map(String::as_str)
+                    != Some(message.as_str())
+                {
+                    self.page_error_notified.insert(scope.to_string(), message.clone());
+                    self.push_toast(false, message);
+                }
+            }
+            None => {
+                self.page_error_notified.remove(scope);
+            }
+        }
+    }
+
+    pub(crate) fn clear_page_error_notifications(&mut self) {
+        self.page_error_notified.clear();
+    }
+
     pub(crate) fn push_toast(&mut self, success: bool, message: String) {
         if message.trim().is_empty() {
             return;

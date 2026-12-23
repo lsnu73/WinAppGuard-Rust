@@ -12,7 +12,7 @@ impl WagApp {
         if let Some(view) = &view {
             let status = &view.status;
             if !status.npcap_available {
-                let mut warning = format!(
+                let warning = format!(
                     "{}: {}",
                     lang.pick(
                         "未检测到 Npcap，流量统计不可用",
@@ -23,14 +23,6 @@ impl WagApp {
                         "Install Npcap (enable WinPcap compatible mode) and ensure the WinAppGuard service runs as administrator.",
                     ),
                 );
-                if let Some(err) = status
-                    .last_error
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|err| !err.is_empty())
-                {
-                    warning.push_str(&format!("\n{}: {err}", lang.pick("最近错误", "Last error")));
-                }
                 egui::Frame::group(ui.style())
                     .stroke(egui::Stroke::new(1.0, TRAFFIC_WARN_COLOR))
                     .show(ui, |ui| {
@@ -117,178 +109,191 @@ impl WagApp {
                 ],
             );
         }
-        let last_error = view
+        let status_error = view
             .as_ref()
-            .and_then(|v| {
-                v.status
-                    .last_error
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|err| !err.is_empty())
-                    .map(str::to_string)
-            })
-            .or(local_error);
-        if let Some(err) = &last_error {
-            ui.colored_label(
-                TRAFFIC_WARN_COLOR,
-                format!("{}: {err}", lang.pick("最近错误", "Last error")),
-            );
-        }
+            .and_then(|v| v.status.last_error.as_deref())
+            .map(str::trim)
+            .filter(|err| !err.is_empty())
+            .map(str::to_string);
+        self.notify_page_error(
+            "traffic.status",
+            status_error.map(|err| format!("{}: {err}", lang.pick("最近错误", "Last error"))),
+        );
+        self.notify_page_error(
+            "traffic.query",
+            if view.is_none() {
+                local_error.map(|err| {
+                    format!(
+                        "{}: {err}",
+                        lang.pick("流量查询失败", "Traffic query failed")
+                    )
+                })
+            } else {
+                None
+            },
+        );
         ui.add_space(4.0);
 
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(12.0, 8.0);
-            if let Some(view) = &view {
-                let status = &view.status;
-                let hover = view
-                    .adapters
-                    .iter()
-                    .map(|adapter| {
-                        let mut line =
-                            format!("{} ({}) {}", adapter.device, adapter.name, adapter.state);
-                        if let Some(err) = adapter
-                            .last_error
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|err| !err.is_empty())
-                        {
-                            line.push_str(" - ");
-                            line.push_str(err);
-                        }
-                        line
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let label_resp = ui.add(
-                    egui::Label::new(design::label(lang.pick("监听网卡", "Capture adapter")))
-                        .show_tooltip_when_elided(false),
-                );
-                if !hover.is_empty() {
-                    label_resp.hover_tip(hover);
-                }
-                let selected_device = status
-                    .device_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty());
-                let mut device_options: Vec<(String, String)> = view
-                    .devices
-                    .iter()
-                    .map(|device| (device.device.clone(), device.name.clone()))
-                    .collect();
-                for adapter in &view.adapters {
-                    if !device_options
-                        .iter()
-                        .any(|(device, _)| device.eq_ignore_ascii_case(adapter.device.as_str()))
+        if let Some(view) = &view {
+            let status = &view.status;
+            let adapter_hover = view
+                .adapters
+                .iter()
+                .map(|adapter| {
+                    let mut line =
+                        format!("{} ({}) {}", adapter.device, adapter.name, adapter.state);
+                    if let Some(err) = adapter
+                        .last_error
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|err| !err.is_empty())
                     {
-                        device_options.push((adapter.device.clone(), adapter.name.clone()));
+                        line.push_str(" - ");
+                        line.push_str(err);
                     }
+                    line
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let adapter_tooltip = if adapter_hover.is_empty() {
+                lang.pick(
+                    "选择用于流量统计的 Npcap 网卡，默认使用全部活动网卡。",
+                    "Choose the Npcap adapter used for traffic stats; all active adapters are used by default.",
+                )
+                .to_string()
+            } else {
+                adapter_hover
+            };
+            let selected_device = status
+                .device_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty());
+            let mut device_options: Vec<(String, String)> = view
+                .devices
+                .iter()
+                .map(|device| (device.device.clone(), device.name.clone()))
+                .collect();
+            for adapter in &view.adapters {
+                if !device_options
+                    .iter()
+                    .any(|(device, _)| device.eq_ignore_ascii_case(adapter.device.as_str()))
+                {
+                    device_options.push((adapter.device.clone(), adapter.name.clone()));
                 }
-                let selected_text = if status.default_route_only {
-                    lang.pick("默认路由网卡", "Default route adapter")
-                        .to_string()
-                } else if let Some(name) = selected_device {
-                    device_options
-                        .iter()
-                        .find(|(device, description)| {
-                            device.eq_ignore_ascii_case(name)
-                                || description.eq_ignore_ascii_case(name)
-                        })
-                        .map(|(device, description)| {
-                            if description.trim().is_empty() {
-                                device.clone()
-                            } else {
-                                description.clone()
+            }
+            let selected_text = if status.default_route_only {
+                lang.pick("默认路由网卡", "Default route adapter")
+                    .to_string()
+            } else if let Some(name) = selected_device {
+                device_options
+                    .iter()
+                    .find(|(device, description)| {
+                        device.eq_ignore_ascii_case(name)
+                            || description.eq_ignore_ascii_case(name)
+                    })
+                    .map(|(device, description)| {
+                        if description.trim().is_empty() {
+                            device.clone()
+                        } else {
+                            description.clone()
+                        }
+                    })
+                    .unwrap_or_else(|| name.to_string())
+            } else {
+                lang.pick("全部网卡", "All adapters").to_string()
+            };
+            let mut selection: Option<(String, bool)> = None;
+            let mut toggle_enabled: Option<bool> = None;
+            design::panel(ui, |ui| {
+                design::panel_head(ui, lang.pick("采集设置", "Collection settings"), |_| {});
+                design::form_grid(ui, |grid| {
+                    let mut enabled = !status.paused;
+                    grid.item_tooltip(
+                        lang.pick("流量采集", "Traffic collection"),
+                        lang.pick(
+                            "开启后通过 Npcap 抓包统计各程序与网卡的流量；关闭后暂停采集并保留已有统计。",
+                            "When enabled, collects per-program and per-adapter traffic through Npcap; disabling pauses collection and keeps existing totals.",
+                        ),
+                        |ui| {
+                            if ui
+                                .checkbox(&mut enabled, lang.pick("启用", "Enable"))
+                                .changed()
+                            {
+                                toggle_enabled = Some(enabled);
                             }
-                        })
-                        .unwrap_or_else(|| name.to_string())
-                } else {
-                    lang.pick("全部网卡", "All adapters").to_string()
-                };
-                let mut selection: Option<(String, bool)> = None;
-                egui::ComboBox::from_id_salt("traffic_adapter_select")
-                    .selected_text(selected_text)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(
-                                selected_device.is_none() && !status.default_route_only,
-                                lang.pick("全部网卡", "All adapters"),
-                            )
-                            .clicked()
-                        {
-                            selection = Some((String::new(), false));
-                        }
-                        if ui
-                            .selectable_label(
-                                status.default_route_only,
-                                lang.pick("默认路由网卡", "Default route adapter"),
-                            )
-                            .clicked()
-                        {
-                            selection = Some((String::new(), true));
-                        }
-                        for (device, description) in &device_options {
-                            let label = if description.trim().is_empty() {
-                                device.clone()
-                            } else {
-                                description.clone()
-                            };
-                            let selected = selected_device.is_some_and(|name| {
-                                device.eq_ignore_ascii_case(name)
-                                    || description.eq_ignore_ascii_case(name)
-                            });
-                            if ui.selectable_label(selected, label).clicked() {
-                                selection = Some((device.clone(), false));
-                            }
-                        }
-                    });
-                if let Some((device_name, default_route_only)) = selection {
-                    pending.push(PendingAction {
-                        command: CONFIGURE_TRAFFIC,
-                        params: json!({
-                            "deviceName": device_name,
-                            "defaultRouteOnly": default_route_only,
-                        }),
-                        label: lang
-                            .pick("切换流量采集网卡", "Change traffic capture adapter")
-                            .to_string(),
-                    });
-                }
-                let paused = status.paused;
-                let label = if paused {
+                        },
+                    );
+                    grid.item_tooltip(
+                        lang.pick("监听网卡", "Capture adapter"),
+                        &adapter_tooltip,
+                        |ui| {
+                            egui::ComboBox::from_id_salt("traffic_adapter_select")
+                                .selected_text(selected_text.as_str())
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(
+                                            selected_device.is_none() && !status.default_route_only,
+                                            lang.pick("全部网卡", "All adapters"),
+                                        )
+                                        .clicked()
+                                    {
+                                        selection = Some((String::new(), false));
+                                    }
+                                    if ui
+                                        .selectable_label(
+                                            status.default_route_only,
+                                            lang.pick("默认路由网卡", "Default route adapter"),
+                                        )
+                                        .clicked()
+                                    {
+                                        selection = Some((String::new(), true));
+                                    }
+                                    for (device, description) in &device_options {
+                                        let label = if description.trim().is_empty() {
+                                            device.clone()
+                                        } else {
+                                            description.clone()
+                                        };
+                                        let selected = selected_device.is_some_and(|name| {
+                                            device.eq_ignore_ascii_case(name)
+                                                || description.eq_ignore_ascii_case(name)
+                                        });
+                                        if ui.selectable_label(selected, label).clicked() {
+                                            selection = Some((device.clone(), false));
+                                        }
+                                    }
+                                });
+                        },
+                    );
+                });
+            });
+            if let Some(enabled) = toggle_enabled {
+                let label = if enabled {
                     lang.pick("继续采集", "Resume")
                 } else {
                     lang.pick("暂停采集", "Pause")
                 };
-                if design::primary_button(ui, label).clicked() {
-                    pending.push(PendingAction {
-                        command: CONFIGURE_TRAFFIC,
-                        params: json!({ "paused": !paused }),
-                        label: label.to_string(),
-                    });
-                }
+                pending.push(PendingAction {
+                    command: CONFIGURE_TRAFFIC,
+                    params: json!({ "paused": !enabled }),
+                    label: label.to_string(),
+                });
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let clear_response = design::button(ui, lang.pick("清空", "Clear"));
-                if design::confirm_popup(
-                    ui,
-                    &clear_response,
-                    "traffic_clear",
-                    lang.pick(
-                        "确认清空全部流量统计（累计值清零并重置趋势图）？",
-                        "Clear all traffic stats (totals reset and chart cleared)?",
-                    ),
-                    lang.pick("确认清空", "Confirm clear"),
-                    lang.pick("取消", "Cancel"),
-                ) {
-                    pending.push(PendingAction {
-                        command: CLEAR_TRAFFIC,
-                        params: Value::Null,
-                        label: lang.pick("清空流量统计", "Clear traffic stats").to_string(),
-                    });
-                }
-            });
-        });
+            if let Some((device_name, default_route_only)) = selection {
+                pending.push(PendingAction {
+                    command: CONFIGURE_TRAFFIC,
+                    params: json!({
+                        "deviceName": device_name,
+                        "defaultRouteOnly": default_route_only,
+                    }),
+                    label: lang
+                        .pick("切换流量采集网卡", "Change traffic capture adapter")
+                        .to_string(),
+                });
+            }
+        }
+        ui.add_space(12.0);
         if let Some(view) = &view {
             if view.status.sampled {
                 egui::Frame::group(ui.style())
@@ -309,13 +314,10 @@ impl WagApp {
         ui.add_space(6.0);
 
         let Some(view) = view else {
-            if let Some(err) = &last_error {
-                ui.colored_label(
-                    TRAFFIC_WARN_COLOR,
-                    format!(
-                        "{}: {err}",
-                        lang.pick("流量查询失败", "Traffic query failed")
-                    ),
+            if self.traffic_error.is_some() {
+                design::empty(
+                    ui,
+                    lang.pick("暂无流量统计数据。", "No traffic data available."),
                 );
             } else {
                 ui.label(lang.pick(
@@ -331,20 +333,39 @@ impl WagApp {
             let peak_in = traffic_series_peak(&view.series.bytes_in);
             let peak_out = traffic_series_peak(&view.series.bytes_out);
             let p = design::pal(ui);
-            design::panel_head(
+            let peak_text = format!(
+                "{} {} · {} {}",
+                lang.pick("下载峰值", "Download peak"),
+                format_bytes(peak_in),
+                lang.pick("上传峰值", "Upload peak"),
+                format_bytes(peak_out)
+            );
+            design::panel_head_tabs(
                 ui,
-                lang.pick("实时速率", "Real-time rate"),
                 |ui| {
-                    ui.label(
-                        design::muted(format!(
-                            "{} {} · {} {}",
-                            lang.pick("下载峰值", "Download peak"),
-                            format_bytes(peak_in),
-                            lang.pick("上传峰值", "Upload peak"),
-                            format_bytes(peak_out)
-                        ))
-                        .color(p.text3),
-                    );
+                    ui.label(design::title(lang.pick("实时速率", "Real-time rate")));
+                    ui.add_space(12.0);
+                    ui.label(design::muted(peak_text).color(p.text3));
+                },
+                |ui| {
+                    let clear_response = design::button(ui, lang.pick("清空", "Clear"));
+                    if design::confirm_popup(
+                        ui,
+                        &clear_response,
+                        "traffic_clear",
+                        lang.pick(
+                            "确认清空全部流量统计（累计值清零并重置趋势图）？",
+                            "Clear all traffic stats (totals reset and chart cleared)?",
+                        ),
+                        lang.pick("确认清空", "Confirm clear"),
+                        lang.pick("取消", "Cancel"),
+                    ) {
+                        pending.push(PendingAction {
+                            command: CLEAR_TRAFFIC,
+                            params: Value::Null,
+                            label: lang.pick("清空流量统计", "Clear traffic stats").to_string(),
+                        });
+                    }
                 },
             );
             design::panel_body(ui, |ui| {

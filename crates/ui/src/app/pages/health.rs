@@ -6,6 +6,16 @@ impl WagApp {
         let lang = self.lang;
         let op_in_flight = self.op_in_flight;
         let mut toggle_request: Option<(String, bool)> = None;
+        self.notify_page_error(
+            "health.service",
+            match &self.service {
+                ServiceState::Offline(err) => Some(format!(
+                    "{}: {err}",
+                    lang.pick("服务离线", "Service offline")
+                )),
+                _ => None,
+            },
+        );
         match &self.service {
             ServiceState::Online(payload) => {
                 let running = payload.process_monitor_running;
@@ -295,10 +305,13 @@ impl WagApp {
                     }
                 });
             }
-            ServiceState::Offline(err) => {
-                ui.colored_label(
-                    TRAFFIC_WARN_COLOR,
-                    format!("{}: {err}", lang.pick("服务离线", "Service offline")),
+            ServiceState::Offline(_) => {
+                design::empty(
+                    ui,
+                    lang.pick(
+                        "服务离线，请检查服务状态。",
+                        "Service offline; check service status.",
+                    ),
                 );
             }
             ServiceState::Connecting => {

@@ -36,13 +36,11 @@ impl WagApp {
             .as_ref()
             .and_then(|v| v.last_error.clone())
             .or(local_error);
-        if let Some(err) = &last_error {
-            ui.colored_label(
-                design::pal(ui).bad,
-                format!("{}: {err}", lang.pick("最近错误", "Last error")),
-            );
-            ui.add_space(8.0);
-        }
+        self.notify_page_error(
+            "dns.last_error",
+            last_error
+                .map(|err| format!("{}: {err}", lang.pick("最近错误", "Last error"))),
+        );
 
         let before_dns_retention = self.dns_retention_input;
         let before_dns_enabled = self.dns_enabled_input;

@@ -7,6 +7,21 @@ impl WagApp {
         let lang = self.lang;
         let mut pending: Vec<PendingAction> = Vec::new();
         let mut open_editor: Option<RuleEditorState> = None;
+        self.notify_page_error(
+            "connections.scan",
+            self.connections_error.clone().map(|err| {
+                format!(
+                    "{}: {err}",
+                    lang.pick("TCP 连接扫描失败", "TCP connection scan failed")
+                )
+            }),
+        );
+        self.notify_page_error(
+            "connections.rules",
+            self.rules_error.clone().map(|err| {
+                format!("{}: {err}", lang.pick("规则状态离线", "Rules offline"))
+            }),
+        );
         let signatures = self.signature_cache.clone();
         let companies = self.company_cache.clone();
         let ip_ownership_enabled = self.ip_ownership_enabled;
@@ -81,17 +96,10 @@ impl WagApp {
                 &mut self.summary_by_program,
                 lang.pick("按程序汇总", "Group by program"),
             );
-            if self.rules_error.is_some() {
-                ui.separator();
-                ui.colored_label(
-                    design::pal(ui).bad,
-                    lang.pick("规则状态离线", "Rules offline"),
-                );
-            }
         });
 
-        if let Some(err) = &self.connections_error {
-            design::empty(ui, &format!("TCP 连接扫描失败: {err}"));
+        if self.connections_error.is_some() {
+            design::empty(ui, lang.text(Text::ConnectionsEmpty));
             return;
         }
         if self.connections.is_empty() {

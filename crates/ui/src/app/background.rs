@@ -306,12 +306,14 @@ impl WagApp {
                         self.update_release = Some(release);
                         self.update_up_to_date = None;
                         self.update_check_error = None;
+                        self.notify_page_error("settings.update_check", None);
                         self.push_toast(true, message);
                     } else {
                         let message = up_to_date_message(self.lang, current);
                         self.update_release = None;
                         self.update_up_to_date = Some(release.version);
                         self.update_check_error = None;
+                        self.notify_page_error("settings.update_check", None);
                         self.push_toast(true, message);
                     }
                 }
@@ -320,7 +322,7 @@ impl WagApp {
                     self.update_release = None;
                     self.update_up_to_date = None;
                     self.update_check_error = Some(message.clone());
-                    self.push_toast(false, message);
+                    self.notify_page_error("settings.update_check", Some(message));
                 }
             }
         }
@@ -330,13 +332,14 @@ impl WagApp {
                 Ok(path) => {
                     let message = download_complete_message(self.lang, &msg.version);
                     self.update_download_error = None;
+                    self.notify_page_error("settings.update_download", None);
                     self.update_downloaded = Some((msg.version, path));
                     self.push_toast(true, message);
                 }
                 Err(err) => {
                     let message = crate::update::download_error_message(self.lang, &err);
                     self.update_download_error = Some(message.clone());
-                    self.push_toast(false, message);
+                    self.notify_page_error("settings.update_download", Some(message));
                 }
             }
         }

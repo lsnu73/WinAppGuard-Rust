@@ -8,13 +8,36 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.network_view.clone();
         let local_error = self.network_error.clone();
-        if let Some(err) = &local_error {
-            ui.colored_label(
-                design::pal(ui).bad,
-                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
-            );
-            ui.add_space(8.0);
-        }
+        self.notify_page_error(
+            "network.query",
+            local_error
+                .clone()
+                .map(|err| format!("{}: {err}", lang.pick("查询失败", "Query failed"))),
+        );
+        let status_error = view
+            .as_ref()
+            .and_then(|view| view.status.last_error.as_deref())
+            .map(str::trim)
+            .filter(|err| !err.is_empty() && !is_missing_rules_error_message(err))
+            .map(str::to_string);
+        self.notify_page_error(
+            "network.last_error",
+            status_error.map(|err| format!("{}: {err}", lang.pick("最近错误", "Last error"))),
+        );
+        let missing_rules_message = view.as_ref().and_then(|view| {
+            let status = &view.status;
+            let rules_missing = status.enabled
+                && (!status.rules_ready || !status.missing_rule_files.is_empty());
+            rules_missing.then(|| {
+                network_missing_rules_toast(
+                    lang,
+                    status.rules_ready,
+                    &status.rules_dir,
+                    &status.missing_rule_files,
+                )
+            })
+        });
+        self.notify_page_error("network.missing_rules", missing_rules_message);
         if let Some(view) = &view {
             let status = &view.status;
             let engine_base = if status.running {
@@ -126,17 +149,6 @@ impl WagApp {
             {
                 ui.label(design::muted(note).color(design::pal(ui).text3));
             }
-            if let Some(err) = status
-                .last_error
-                .as_deref()
-                .map(str::trim)
-                .filter(|err| !err.is_empty() && !is_missing_rules_error_message(err))
-            {
-                ui.colored_label(
-                    design::pal(ui).bad,
-                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
-                );
-            }
             ui.add_space(8.0);
         } else if local_error.is_none() {
             ui.label(lang.pick(
@@ -163,20 +175,6 @@ impl WagApp {
             let suricata_missing = status.enabled && status.suricata_path.is_none();
             let rules_missing = status.enabled
                 && (!status.rules_ready || !status.missing_rule_files.is_empty());
-            if rules_missing {
-                let message = network_missing_rules_toast(
-                    lang,
-                    status.rules_ready,
-                    &status.rules_dir,
-                    &status.missing_rule_files,
-                );
-                if self.network_rules_missing_toast.as_deref() != Some(message.as_str()) {
-                    self.push_toast(false, message.clone());
-                    self.network_rules_missing_toast = Some(message);
-                }
-            } else {
-                self.network_rules_missing_toast = None;
-            }
             if engine_stopped || suricata_missing || rules_missing {
                 let op_busy = self.op_in_flight || rules_downloading;
                 design::panel(ui, |ui| {

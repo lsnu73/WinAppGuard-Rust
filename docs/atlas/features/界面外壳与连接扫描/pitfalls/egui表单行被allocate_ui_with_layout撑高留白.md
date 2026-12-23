@@ -1,6 +1,6 @@
 # egui表单行被allocate_ui_with_layout撑高留白
 
-- 影响范围：所有使用 `design::form_grid` / `form_grid_with_columns` / `form_row_width_with_separator` 的设置面板，如网络检测、IDS、审计、设置、联网权限防火墙面板。
+- 影响范围：所有使用 `design::form_grid` / `form_grid_with_columns` 的设置面板，如网络检测、IDS、审计、设置、联网权限防火墙面板。
 - 复现条件：表单行的标签列或控件列用 `ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(..), …)` 创建子 Ui，且期望行高跟随内容。
 
 ## 表象

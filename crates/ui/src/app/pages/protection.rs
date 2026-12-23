@@ -26,6 +26,7 @@ impl WagApp {
         );
         if let Some(tab) = switch_tab {
             self.protection_tab = tab;
+            self.clear_page_error_notifications();
             let now = self.now_ms();
             self.force_refresh_protection(now);
         }
@@ -90,13 +91,11 @@ impl WagApp {
             .as_ref()
             .and_then(|v| v.status.last_error.clone())
             .or(local_error);
-        if let Some(err) = &last_error {
-            ui.colored_label(
-                design::pal(ui).bad,
-                format!("{}: {err}", lang.pick("最近错误", "Last error")),
-            );
-            ui.add_space(8.0);
-        }
+        self.notify_page_error(
+            "config.last_error",
+            last_error
+                .map(|err| format!("{}: {err}", lang.pick("最近错误", "Last error"))),
+        );
 
         let selected = self.config_list_tab;
         let mut next_tab = selected;
@@ -388,6 +387,22 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.antiscan_view.clone();
         let local_error = self.antiscan_error.clone();
+        let status_error = view
+            .as_ref()
+            .and_then(|view| view.status.last_error.as_deref())
+            .map(str::trim)
+            .filter(|err| !err.is_empty())
+            .map(str::to_string);
+        self.notify_page_error(
+            "antiscan.last_error",
+            status_error.map(|err| format!("{}: {err}", lang.pick("最近错误", "Last error"))),
+        );
+        self.notify_page_error(
+            "antiscan.query",
+            local_error
+                .clone()
+                .map(|err| format!("{}: {err}", lang.pick("查询失败", "Query failed"))),
+        );
 
         if let Some(view) = &view {
             let status = &view.status;
@@ -453,28 +468,11 @@ impl WagApp {
                     ),
                 );
             }
-            if let Some(err) = status
-                .last_error
-                .as_deref()
-                .map(str::trim)
-                .filter(|err| !err.is_empty())
-            {
-                ui.colored_label(
-                    design::pal(ui).warn,
-                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
-                );
-            }
         } else if local_error.is_none() {
             ui.label(design::muted(lang.pick(
                 "正在查询反扫描状态…",
                 "Loading anti-scan status…",
             )));
-        }
-        if let Some(err) = &local_error {
-            ui.colored_label(
-                design::pal(ui).warn,
-                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
-            );
         }
 
         let before_antiscan = (

@@ -31,7 +31,7 @@ use contracts::commands::{
     QUERY_NETWORK_DETECTION, QUERY_NETWORK_PERMISSIONS, QUERY_PROCESS_PATHS, QUERY_TRAFFIC,
     REBASELINE_CONFIG_INTEGRITY, RELEASE_ALL_NETWORK_BLOCKS, RELEASE_ANTISCAN_BLOCK,
     RELEASE_NETWORK_BLOCK, RESET_IPV6_BASELINE, RESET_LAN_BASELINE, RULES_ADD_PROGRAM,
-    RULES_DELETE, RULES_DELETE_FOR_PROGRAM, RULES_LIST, RULES_SAVE_POLICY, RULES_SET_ENABLED,
+    RULES_CLEAR_ALL, RULES_DELETE, RULES_DELETE_FOR_PROGRAM, RULES_LIST, RULES_SAVE_POLICY, RULES_SET_ENABLED,
     SCAN_LAN, SET_FEATURE_ENABLED, STOP_LAN_SCAN, TRUST_IPV6, TRUST_LAN, UNTRUST_LAN,
 };
 use contracts::{
@@ -349,6 +349,8 @@ struct UiSettings {
     ip_ownership_enabled: bool,
     #[serde(default)]
     ip_ownership_notice_shown: bool,
+    #[serde(default)]
+    skip_exit_confirm: bool,
 }
 
 impl Default for UiSettings {
@@ -360,6 +362,7 @@ impl Default for UiSettings {
             new_program_auto_block: false,
             ip_ownership_enabled: false,
             ip_ownership_notice_shown: false,
+            skip_exit_confirm: false,
         }
     }
 }
@@ -380,6 +383,7 @@ impl<'de> Deserialize<'de> for UiSettings {
             new_program_auto_block: bool,
             ip_ownership_enabled: bool,
             ip_ownership_notice_shown: bool,
+            skip_exit_confirm: bool,
         }
 
         let raw = RawSettings::deserialize(deserializer)?;
@@ -395,6 +399,7 @@ impl<'de> Deserialize<'de> for UiSettings {
             new_program_auto_block: raw.new_program_auto_block,
             ip_ownership_enabled: raw.ip_ownership_enabled,
             ip_ownership_notice_shown: raw.ip_ownership_notice_shown,
+            skip_exit_confirm: raw.skip_exit_confirm,
         })
     }
 }
@@ -820,7 +825,6 @@ pub struct WagApp {
     network_block_target_input: String,
     network_block_minutes_input: u32,
     network_selected_alert: Option<String>,
-    network_rules_missing_toast: Option<String>,
     network_rules_download: Option<RulesDownloadProgress>,
     incidents_view: Option<IncidentsView>,
     incidents_error: Option<String>,
@@ -853,6 +857,7 @@ pub struct WagApp {
     profiles_error: Option<String>,
     profiles_search: String,
     profiles_state_filter: String,
+    page_error_notified: HashMap<String, String>,
     dns_monitor_tx: Sender<DnsMonitorMsg>,
     dns_monitor_rx: Receiver<DnsMonitorMsg>,
     dns_monitor_view: Option<DnsMonitorView>,
@@ -866,6 +871,9 @@ pub struct WagApp {
     ip_ownership_enabled: bool,
     ip_ownership_notice_shown: bool,
     ip_ownership_confirm: bool,
+    skip_exit_confirm: bool,
+    exit_prompt_open: bool,
+    exit_prompt_skip: bool,
     update_check_tx: Sender<UpdateCheckMsg>,
     update_check_rx: Receiver<UpdateCheckMsg>,
     update_download_tx: Sender<UpdateDownloadMsg>,
@@ -910,6 +918,7 @@ impl WagApp {
         let last_system_dark = theme::system_prefers_dark();
         let ip_ownership_enabled = loaded.ip_ownership_enabled;
         let ip_ownership_notice_shown = loaded.ip_ownership_notice_shown;
+        let skip_exit_confirm = loaded.skip_exit_confirm;
 
         theme::install_fonts(&cc.egui_ctx);
         theme::apply_resolved(
@@ -1121,7 +1130,6 @@ impl WagApp {
             network_block_target_input: String::new(),
             network_block_minutes_input: 10,
             network_selected_alert: None,
-            network_rules_missing_toast: None,
             network_rules_download: None,
             incidents_view: None,
             incidents_error: None,
@@ -1154,6 +1162,7 @@ impl WagApp {
             profiles_error: None,
             profiles_search: String::new(),
             profiles_state_filter: "blocked".to_string(),
+            page_error_notified: HashMap::new(),
             dns_monitor_tx,
             dns_monitor_rx,
             dns_monitor_view: None,
@@ -1167,6 +1176,9 @@ impl WagApp {
             ip_ownership_enabled,
             ip_ownership_notice_shown,
             ip_ownership_confirm: false,
+            skip_exit_confirm,
+            exit_prompt_open: false,
+            exit_prompt_skip: false,
             update_check_tx,
             update_check_rx,
             update_download_tx,
@@ -1207,6 +1219,7 @@ impl WagApp {
             new_program_auto_block: false,
             ip_ownership_enabled: self.ip_ownership_enabled,
             ip_ownership_notice_shown: self.ip_ownership_notice_shown,
+            skip_exit_confirm: self.skip_exit_confirm,
         };
         let _ = self.settings_store.save(&value);
     }
@@ -1216,6 +1229,7 @@ impl WagApp {
             return;
         }
         self.page = page;
+        self.clear_page_error_notifications();
         self.request_manual_refresh(self.now_ms());
     }
 
@@ -1269,6 +1283,7 @@ impl eframe::App for WagApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let _ = UI_CONTEXT.set(ui.ctx().clone());
+        let mut tray_quit = false;
         if let Some(tray) = &self.tray {
             for action in tray.poll() {
                 match action {
@@ -1280,10 +1295,25 @@ impl eframe::App for WagApp {
                         self.main_window_hidden = false;
                     }
                     TrayAction::Quit => {
-                        self.allow_quit = true;
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        tray_quit = true;
                     }
                 }
+            }
+        }
+        if tray_quit {
+            if self.skip_exit_confirm {
+                self.allow_quit = true;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.hide_on_first_frame = false;
+                self.main_window_hidden = false;
+                if !self.exit_prompt_open {
+                    self.exit_prompt_skip = false;
+                }
+                self.exit_prompt_open = true;
             }
         }
         if self.hide_on_first_frame {
@@ -1293,11 +1323,16 @@ impl eframe::App for WagApp {
                 .send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         if ui.ctx().input(|i| i.viewport().close_requested()) && !self.allow_quit {
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.main_window_hidden = true;
+            if self.skip_exit_confirm {
+                self.allow_quit = true;
+            } else {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if !self.exit_prompt_open {
+                    self.exit_prompt_skip = false;
+                }
+                self.exit_prompt_open = true;
+            }
         }
         if self.main_window_hidden {
             ui.ctx()
@@ -1348,6 +1383,7 @@ impl eframe::App for WagApp {
             self.flush_auto_save();
         }
         self.toast_overlay(ui);
+        self.exit_prompt_modal(ui.ctx());
         self.first_request_window(ui.ctx());
         if self.ip_detail_from_first_request {
             self.ip_detail_window(ui.ctx());

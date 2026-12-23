@@ -460,7 +460,12 @@ impl WagApp {
         let op_in_flight = self.op_in_flight;
         let rules = self.rules.clone();
         let conflicts = self.rules_conflicts.clone();
-        let rules_error = self.rules_error.clone();
+        self.notify_page_error(
+            "rules.query",
+            self.rules_error
+                .clone()
+                .map(|err| format!("{}: {err}", lang.pick("查询失败", "Query failed"))),
+        );
         let mut editor = self.rule_editor.clone();
         let mut editor_open = self.rule_editor_open;
         let mut editor_error = self.rule_editor_error.clone();
@@ -512,14 +517,6 @@ impl WagApp {
                 ),
             ],
         );
-
-        if let Some(err) = &rules_error {
-            ui.colored_label(
-                design::pal(ui).bad,
-                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
-            );
-            ui.add_space(8.0);
-        }
 
         if !conflicts.is_empty() {
             design::panel(ui, |ui| {
@@ -596,6 +593,31 @@ impl WagApp {
                     editor = RuleEditorState::default();
                     editor_error = None;
                     editor_open = true;
+                }
+                let clear_response = ui
+                    .add_enabled_ui(!rules.is_empty() && !op_in_flight, |ui| {
+                        design::danger_button(ui, lang.pick("删除所有规则", "Delete all rules"))
+                    })
+                    .inner;
+                if !rules.is_empty()
+                    && !op_in_flight
+                    && design::confirm_popup(
+                        ui,
+                        &clear_response,
+                        "rules_clear_all",
+                        lang.pick(
+                            "确认删除所有规则？此操作不可恢复。",
+                            "Delete all rules? This cannot be undone.",
+                        ),
+                        lang.pick("确认删除", "Confirm delete"),
+                        lang.pick("取消", "Cancel"),
+                    )
+                {
+                    pending.push(PendingAction {
+                        command: RULES_CLEAR_ALL,
+                        params: Value::Null,
+                        label: lang.pick("删除所有规则", "Delete all rules").to_string(),
+                    });
                 }
             });
             design::panel_toolbar(ui, |ui| {

@@ -71,6 +71,12 @@ impl WagApp {
 
         // 防火墙开关面板（逻辑与 firewall_controls 一致）。
         let fw_view = self.first_request_view.clone();
+        let fw_error = fw_view
+            .as_ref()
+            .and_then(|view| view.last_error.as_deref())
+            .map(str::trim)
+            .filter(|err| !err.is_empty())
+            .map(str::to_string);
         let busy = self.first_request_busy;
         let current_enabled = fw_view.as_ref().map(|view| view.enabled).unwrap_or(true);
         let current_allow_lan = fw_view.as_ref().map(|view| view.allow_lan).unwrap_or(false);
@@ -128,23 +134,7 @@ impl WagApp {
                     },
                 );
             });
-            if let Some(view) = &fw_view {
-                if let Some(err) = view
-                    .last_error
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|err| !err.is_empty())
-                {
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(14, 8))
-                        .show(ui, |ui| {
-                            ui.colored_label(
-                                design::pal(ui).bad,
-                                format!("{}: {err}", lang.pick("最近错误", "Last error")),
-                            );
-                        });
-                }
-            } else {
+            if fw_view.is_none() {
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(14, 8))
                     .show(ui, |ui| {
@@ -155,6 +145,11 @@ impl WagApp {
                     });
             }
         });
+        self.notify_page_error(
+            "profiles.firewall",
+            fw_error
+                .map(|err| format!("{}: {err}", lang.pick("最近错误", "Last error"))),
+        );
         if let Some((params, label)) = update {
             if let Some(view) = self.first_request_view.as_mut() {
                 if let Some(enabled) = params.get("enabled").and_then(Value::as_bool) {
@@ -171,12 +166,12 @@ impl WagApp {
         }
         ui.add_space(12.0);
 
-        if let Some(err) = &self.profiles_error {
-            ui.colored_label(
-                design::pal(ui).bad,
-                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
-            );
-        }
+        self.notify_page_error(
+            "profiles.query",
+            self.profiles_error
+                .clone()
+                .map(|err| format!("{}: {err}", lang.pick("查询失败", "Query failed"))),
+        );
         let Some(view) = view else {
             if self.profiles_error.is_none() {
                 ui.label(lang.pick("正在查询联网权限…", "Loading network permissions…"));

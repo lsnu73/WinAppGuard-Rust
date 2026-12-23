@@ -8,13 +8,22 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.ids_view.clone();
         let local_error = self.ids_error.clone();
-        if let Some(err) = &local_error {
-            ui.colored_label(
-                design::pal(ui).bad,
-                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
-            );
-            ui.add_space(8.0);
-        }
+        self.notify_page_error(
+            "ids.query",
+            local_error
+                .clone()
+                .map(|err| format!("{}: {err}", lang.pick("查询失败", "Query failed"))),
+        );
+        let ioc_error = view
+            .as_ref()
+            .and_then(|view| view.status.ioc_last_error.as_deref())
+            .map(str::trim)
+            .filter(|err| !err.is_empty())
+            .map(str::to_string);
+        self.notify_page_error(
+            "ids.ioc",
+            ioc_error.map(|err| format!("{}: {err}", lang.pick("IOC 最近错误", "IOC last error"))),
+        );
         if let Some(view) = &view {
             let status = &view.status;
             let mut cells = vec![
@@ -122,18 +131,6 @@ impl WagApp {
                 ));
             }
             design::stats_strip(ui, &cells);
-            if let Some(err) = status
-                .ioc_last_error
-                .as_deref()
-                .map(str::trim)
-                .filter(|err| !err.is_empty())
-            {
-                ui.colored_label(
-                    design::pal(ui).warn,
-                    format!("{}: {err}", lang.pick("IOC 最近错误", "IOC last error")),
-                );
-                ui.add_space(8.0);
-            }
         } else if local_error.is_none() {
             ui.label(lang.pick("正在查询 IDS 状态…", "Loading IDS status…"));
             ui.add_space(8.0);

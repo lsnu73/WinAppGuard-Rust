@@ -385,15 +385,36 @@ pub fn form_grid(ui: &mut Ui, add_items: impl FnOnce(&mut FormGrid<'_>)) {
     form_grid_with_columns(ui, columns, add_items);
 }
 
+/// 设置项网格：允许调用方指定标签列宽，避免短标签占用过多控件宽度。
+pub fn form_grid_with_label_width(
+    ui: &mut Ui,
+    label_width: f32,
+    add_items: impl FnOnce(&mut FormGrid<'_>),
+) {
+    let columns = form_grid_columns(ui.available_width());
+    form_grid_with_columns_and_label(ui, columns, Some(label_width), add_items);
+}
+
 pub fn form_grid_with_columns(
     ui: &mut Ui,
     columns: usize,
     add_items: impl FnOnce(&mut FormGrid<'_>),
 ) {
+    form_grid_with_columns_and_label(ui, columns, None, add_items);
+}
+
+fn form_grid_with_columns_and_label(
+    ui: &mut Ui,
+    columns: usize,
+    label_width_override: Option<f32>,
+    add_items: impl FnOnce(&mut FormGrid<'_>),
+) {
     let width = ui.available_width().max(1.0);
     let columns = columns.min(form_grid_columns(width)).max(1);
     let cell_width = width / columns as f32;
-    let label_width = form_item_label_width(cell_width);
+    let label_width = label_width_override
+        .map(|label_width| label_width.clamp(24.0, form_item_label_width(cell_width)))
+        .unwrap_or_else(|| form_item_label_width(cell_width));
     let origin = ui.cursor().min;
     let mut rows: Vec<FormRow> = Vec::new();
     let mut total_height = 0.0f32;
@@ -507,37 +528,6 @@ fn form_item_content(
         ui.add_space(FORM_ITEM_CONTROL_PAD_BOTTOM);
     })
     .response
-}
-
-/// 独立表单行（如设置页 About 长文本行）：底部可选通栏分隔线。
-pub fn form_row_width_with_separator(
-    ui: &mut Ui,
-    label_width: f32,
-    text: &str,
-    hint_text: Option<&str>,
-    show_separator: bool,
-    add_control: impl FnOnce(&mut Ui),
-) {
-    let p = pal(ui);
-    let sep_x = ui.max_rect().x_range();
-    let cell_width = ui.available_width().max(1.0);
-    let response = form_item_content(
-        ui,
-        cell_width,
-        label_width,
-        text,
-        hint_text,
-        false,
-        None,
-        add_control,
-    );
-    if show_separator {
-        ui.painter().hline(
-            sep_x,
-            response.rect.bottom(),
-            Stroke::new(1.0, p.rowline),
-        );
-    }
 }
 
 /// 纯函数：弹性表单项按期望宽度贪心分行；宽度非有限或不少于可用宽度时独占一行。

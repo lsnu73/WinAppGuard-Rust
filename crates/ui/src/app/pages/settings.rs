@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::design::ResponseTooltipExt as _;
 
 impl WagApp {
     pub(crate) fn settings_page(&mut self, ui: &mut egui::Ui) {
@@ -6,32 +7,8 @@ impl WagApp {
         let before_lang = self.lang;
         let before_theme = self.theme_mode;
 
-        // 把 i18n 长句按 P1–P9 标记拆成九段；找不到标记时整句落在 P1。
-        fn about_sections(body: &str) -> [String; 9] {
-            let mut sections: [String; 9] = std::array::from_fn(|_| String::new());
-            let marks: Vec<Option<usize>> = (1..=9)
-                .map(|n| body.find(&format!("P{n} ")))
-                .collect();
-            if marks.iter().all(Option::is_some) {
-                let positions: Vec<usize> = marks.iter().map(|mark| mark.unwrap()).collect();
-                if positions.windows(2).all(|pair| pair[0] < pair[1]) {
-                    for index in 0..9 {
-                        let start = positions[index] + 3;
-                        let end = positions.get(index + 1).copied().unwrap_or(body.len());
-                        sections[index] = body[start..end]
-                            .trim()
-                            .trim_end_matches(|c| c == '；' || c == ';')
-                            .trim()
-                            .to_string();
-                    }
-                    return sections;
-                }
-            }
-            sections[0] = body.to_string();
-            sections
-        }
-
         fn render_left(app: &mut WagApp, ui: &mut egui::Ui) {
+            app.notify_page_error("settings.autostart", app.autostart_error.clone());
             let language_label = app.t(Text::Language);
             let theme_label = app.t(Text::Theme);
             let auto_label = app.t(Text::ThemeAuto);
@@ -39,7 +16,7 @@ impl WagApp {
             let dark_label = app.t(Text::ThemeDark);
             design::panel(ui, |ui| {
                 design::panel_head(ui, app.lang.pick("常规", "General"), |_| {});
-                design::form_grid(ui, |grid| {
+                design::form_grid_with_label_width(ui, 110.0, |grid| {
                     grid.item(language_label, None, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             for value in Lang::ALL {
@@ -55,13 +32,7 @@ impl WagApp {
                         });
                     });
                     let lang = app.lang;
-                    grid.item(
-                        lang.pick("开机自启", "Start with Windows"),
-                        Some(lang.pick(
-                            "退出界面不会删除已有防火墙规则；规则仍在服务中持续生效。",
-                            "Closing the UI does not remove firewall rules; they remain enforced by the service.",
-                        )),
-                        |ui| {
+                    grid.item(lang.pick("开机自启", "Start with Windows"), None, |ui| {
                             ui.vertical(|ui| {
                                 let mut autostart_enabled = app.autostart_enabled;
                                 if ui
@@ -83,11 +54,10 @@ impl WagApp {
                                             app.autostart_enabled = autostart_enabled;
                                             app.autostart_error = None;
                                         }
-                                        Err(err) => app.autostart_error = Some(err),
+                                        Err(err) => {
+                                            app.autostart_error = Some(err);
+                                        }
                                     }
-                                }
-                                if let Some(err) = &app.autostart_error {
-                                    ui.colored_label(design::pal(ui).bad, err);
                                 }
                             });
                         },
@@ -100,12 +70,12 @@ impl WagApp {
             design::panel(ui, |ui| {
                 design::panel_head(ui, lang.pick("网络与隐私", "Network & privacy"), |_| {});
                 design::form_grid(ui, |grid| {
-                    grid.item(
+                    grid.item_tooltip(
                         lang.pick("IP 地理位置与归属", "IP geolocation & ownership"),
-                        Some(lang.pick(
+                        lang.pick(
                             "IP 地理位置与归属 · 默认关闭；开启后仅向 ipwho.is:443 与 whois.cymru.com:43 发送公网 IP。",
                             "IP geolocation & ownership · off by default; only public IPs are sent to ipwho.is:443 and whois.cymru.com:43.",
-                        )),
+                        ),
                         |ui| {
                             ui.vertical(|ui| {
                                 let mut ip_enabled = app.ip_ownership_enabled;
@@ -149,25 +119,6 @@ impl WagApp {
                                         }
                                     });
                                 }
-                                if app.ip_ownership_enabled {
-                                    design::chip(
-                                        ui,
-                                        lang.pick(
-                                            "已开启（仅公网 IP 会离开本机）",
-                                            "Enabled (only public IPs leave this machine)",
-                                        ),
-                                        design::Tone::Ok,
-                                    );
-                                } else {
-                                    design::chip(
-                                        ui,
-                                        lang.pick(
-                                            "已关闭（零网络流量）",
-                                            "Disabled (zero network traffic)",
-                                        ),
-                                        design::Tone::Mute,
-                                    );
-                                }
                             });
                         },
                     );
@@ -175,39 +126,73 @@ impl WagApp {
             });
             ui.add_space(12.0);
 
-            let (service_protected, service_owner, service_fingerprint, service_rejections) =
-                match &app.service {
-                    ServiceState::Online(payload) => (
-                        Some(payload.protected_mode),
-                        payload.owner_sid.clone(),
-                        payload.key_fingerprint.clone(),
-                        Some(payload.auth_rejections),
-                    ),
-                    _ => (None, None, None, None),
-                };
+            let service_protected = match &app.service {
+                ServiceState::Online(payload) => Some(payload.protected_mode),
+                _ => None,
+            };
+            app.notify_page_error(
+                "settings.protected",
+                app.protected_info.error.clone(),
+            );
             design::panel(ui, |ui| {
-                design::panel_head(ui, lang.pick("受保护模式", "Protected Mode"), |_| {});
-                design::kv_row(ui, lang.pick("本地受保护模式", "Local protected mode"), |ui| {
-                    if app.protected_info.configured {
-                        design::chip(ui, lang.pick("已配置", "Configured"), design::Tone::Ok);
-                    } else {
-                        design::chip(ui, lang.pick("未配置", "Not configured"), design::Tone::Mute);
-                    }
-                });
-                design::kv_row(ui, lang.pick("本地请求签名器", "Local request signer"), |ui| {
-                    if app.protected_info.signer_ready {
-                        design::chip(
-                            ui,
-                            lang.pick("可用（所有请求将自动签名）", "Ready (requests are signed)"),
-                            design::Tone::Ok,
-                        );
-                    } else {
-                        design::chip(ui, lang.pick("不可用", "Unavailable"), design::Tone::Mute);
-                    }
-                });
-                design::kv_row(
+                design::panel_head_tabs(
+                    ui,
+                    |ui| {
+                        let response = ui.label(design::title(
+                            lang.pick("受保护模式", "Protected Mode"),
+                        ));
+                        response.hover_tip(lang.pick(
+                            "受保护模式使用所有者账户的加密密钥为控制面请求签名，只有所有者账户能修改防火墙规则与设置。开启：管理员执行 svc.exe --install-service --protected-mode；关闭：执行 svc.exe --uninstall-service（会删除密钥与配置）；修复或轮换密钥使用 --repair / --rotate-key。",
+                            "Protected Mode uses the owner account's cryptographic key to sign control-plane requests, so only the owner can change firewall rules and settings. Enable with svc.exe --install-service --protected-mode; disable with svc.exe --uninstall-service (deletes keys and config); repair or rotate keys with --repair / --rotate-key.",
+                        ));
+                    },
+                    |_| {},
+                );
+                design::kv_row_tooltip(
+                    ui,
+                    lang.pick("本地受保护模式", "Local protected mode"),
+                    lang.pick(
+                        "本机界面是否检测到受保护模式配置与所有者密钥。已配置后界面请求会自动签名；通过管理员执行 svc.exe --install-service --protected-mode 开启，执行 svc.exe --uninstall-service 关闭并删除配置。",
+                        "Whether this UI detects protected-mode configuration and owner keys. When configured, UI requests are signed automatically. Enable with svc.exe --install-service --protected-mode as administrator; disable with svc.exe --uninstall-service, which removes the configuration.",
+                    ),
+                    |ui| {
+                        if app.protected_info.configured {
+                            design::chip(ui, lang.pick("已配置", "Configured"), design::Tone::Ok);
+                        } else {
+                            design::chip(
+                                ui,
+                                lang.pick("未配置", "Not configured"),
+                                design::Tone::Mute,
+                            );
+                        }
+                    },
+                );
+                design::kv_row_tooltip(
+                    ui,
+                    lang.pick("本地请求签名器", "Local request signer"),
+                    lang.pick(
+                        "界面使用本地所有者私钥为控制面请求签名。可用表示密钥已加载且能通过本地验签；不可用时请确认当前登录账户是否为所有者，或使用 svc.exe --repair 修复。",
+                        "The UI signs control-plane requests with the local owner private key. Ready means the key loaded and passed local verification; if unavailable, confirm the signed-in account is the owner or run svc.exe --repair.",
+                    ),
+                    |ui| {
+                        if app.protected_info.signer_ready {
+                            design::chip(
+                                ui,
+                                lang.pick("可用（所有请求将自动签名）", "Ready (requests are signed)"),
+                                design::Tone::Ok,
+                            );
+                        } else {
+                            design::chip(ui, lang.pick("不可用", "Unavailable"), design::Tone::Mute);
+                        }
+                    },
+                );
+                design::kv_row_tooltip(
                     ui,
                     lang.pick("服务端受保护模式", "Service protected mode"),
+                    lang.pick(
+                        "服务端是否强制校验所有者签名。启用后非所有者或未签名请求会被拒绝；配置损坏时服务会失败关闭控制面。该状态由服务端受保护模式配置决定，重新安装或卸载受保护模式可改变。",
+                        "Whether the service enforces owner signatures. When enabled, non-owner or unsigned requests are rejected; corrupted configuration fails closed on the control plane. Reinstalling or uninstalling protected mode changes this state.",
+                    ),
                     |ui| match service_protected {
                         Some(true) => {
                             design::chip(ui, lang.pick("已启用", "Enabled"), design::Tone::Ok);
@@ -224,46 +209,6 @@ impl WagApp {
                         }
                     },
                 );
-                if app.protected_info.configured
-                    || app.protected_info.error.is_some()
-                    || service_protected != Some(false)
-                {
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(14, 8))
-                        .show(ui, |ui| {
-                            let p = design::pal(ui);
-                            if app.protected_info.configured {
-                                if let Some(owner) = &app.protected_info.owner_sid {
-                                    ui.label(design::mono(format!("Owner SID: {owner}")));
-                                }
-                                if let Some(fingerprint) = &app.protected_info.key_fingerprint {
-                                    ui.label(design::mono(format!(
-                                        "Key fingerprint: {fingerprint}"
-                                    )));
-                                }
-                            }
-                            if let Some(err) = &app.protected_info.error {
-                                ui.colored_label(p.bad, err);
-                            }
-                            if service_protected == Some(true) {
-                                ui.label(design::mono(format!(
-                                    "Owner SID: {}  Key fingerprint: {}  Auth rejections: {}",
-                                    service_owner.as_deref().unwrap_or("-"),
-                                    service_fingerprint.as_deref().unwrap_or("-"),
-                                    service_rejections.unwrap_or(0)
-                                )));
-                            }
-                            if service_protected.is_none() {
-                                ui.label(
-                                    design::muted(lang.pick(
-                                        "服务离线，无法查询服务端受保护模式状态。",
-                                        "Service offline; service protected mode status unavailable.",
-                                    ))
-                                    .color(p.text3),
-                                );
-                            }
-                        });
-                }
             });
         }
 
@@ -279,127 +224,14 @@ impl WagApp {
             let release = app.update_release.clone();
             let check_error = app.update_check_error.clone();
             let up_to_date = app.update_up_to_date.clone();
-            let download_error = app.update_download_error.clone();
             let downloaded = app.update_downloaded.clone();
+            app.notify_page_error("settings.update_check", check_error.clone());
+            app.notify_page_error(
+                "settings.update_download",
+                app.update_download_error.clone(),
+            );
             let mut start_check = false;
             let mut start_download = false;
-            design::panel(ui, |ui| {
-                design::panel_head(ui, lang.pick("软件更新", "Software update"), |ui| {
-                    let version_label = format!("v{current_version}");
-                    design::chip(ui, &version_label, design::Tone::Mute);
-                });
-                design::panel_body(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let check_label = if checking {
-                            lang.pick("正在检查更新…", "Checking for updates…")
-                        } else {
-                            lang.pick("检查更新", "Check for updates")
-                        };
-                        if ui
-                            .add_enabled_ui(
-                                !checking && !downloading,
-                                |ui| design::button(ui, check_label),
-                            )
-                            .inner
-                            .clicked()
-                        {
-                            start_check = true;
-                        }
-                        if let Some(release) = &release {
-                            if progress_snapshot.is_none() {
-                                let downloaded_current = downloaded
-                                    .as_ref()
-                                    .is_some_and(|(version, _)| version == &release.version);
-                                let button_label = if downloaded_current {
-                                    lang.pick("重新下载更新", "Download again")
-                                } else {
-                                    lang.pick("下载更新", "Download update")
-                                };
-                                if ui
-                                    .add_enabled_ui(
-                                        !checking && !downloading,
-                                        |ui| design::button(ui, button_label),
-                                    )
-                                    .inner
-                                    .clicked()
-                                {
-                                    start_download = true;
-                                }
-                            }
-                        }
-                    });
-                    if let Some(err) = &check_error {
-                        ui.add_space(4.0);
-                        ui.colored_label(design::pal(ui).bad, err);
-                    }
-                    if let Some(latest) = &up_to_date {
-                        ui.add_space(6.0);
-                        let text = match lang {
-                            Lang::Zh => format!("当前已是最新版本（最新 v{latest}）"),
-                            Lang::En => format!("Up to date (latest v{latest})"),
-                        };
-                        design::chip(ui, &text, design::Tone::Ok);
-                    }
-                    if let Some(release) = &release {
-                        ui.add_space(6.0);
-                        let title = match lang {
-                            Lang::Zh => format!("发现新版本 v{}", release.version),
-                            Lang::En => format!("New version v{}", release.version),
-                        };
-                        design::chip(ui, &title, design::Tone::Warn);
-                        if !release.notes.trim().is_empty() {
-                            let preview = release
-                                .notes
-                                .lines()
-                                .take(6)
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            ui.add(egui::Label::new(design::label(preview)).wrap());
-                        }
-                        if let Some(snapshot) = progress_snapshot {
-                            ui.add_space(6.0);
-                            let fraction = crate::update::update_progress_percent(
-                                snapshot.received,
-                                snapshot.total,
-                            )
-                            .map(|percent| percent as f32 / 100.0)
-                            .unwrap_or(0.0);
-                            ui.add(egui::ProgressBar::new(fraction).show_percentage());
-                            ui.label(design::muted(crate::update::update_progress_label(
-                                lang, snapshot,
-                            )));
-                        } else {
-                            if let Some(err) = &download_error {
-                                ui.colored_label(design::pal(ui).bad, err);
-                            }
-                            if let Some((version, path)) = &downloaded {
-                                if version == &release.version {
-                                    design::chip(
-                                        ui,
-                                        lang.pick("更新包已下载", "Update package downloaded"),
-                                        design::Tone::Ok,
-                                    );
-                                    design::truncated_label(
-                                        ui,
-                                        design::mono(path.display().to_string()),
-                                    );
-                                }
-                            }
-                        }
-                    } else if !checking && check_error.is_none() {
-                        ui.label(design::muted(lang.pick(
-                            "检查新版本并在下载后运行安装包升级。",
-                            "Check for a new version and run the installer after downloading.",
-                        )));
-                    }
-                });
-            });
-            if start_check {
-                app.spawn_update_check();
-            }
-            if start_download {
-                app.spawn_update_download();
-            }
             ui.add_space(12.0);
 
             design::panel(ui, |ui| {
@@ -456,28 +288,119 @@ impl WagApp {
 
             design::panel(ui, |ui| {
                 design::panel_head(ui, app.t(Text::About), |ui| {
+                    let version_label = format!("v{current_version}");
+                    design::chip(ui, &version_label, design::Tone::Mute);
+                });
+                design::panel_body(ui, |ui| {
                     ui.label(design::mono(format!(
                         "ui {} · {} {PROTOCOL_VERSION} · rules rev {}",
-                        env!("CARGO_PKG_VERSION"),
+                        current_version,
                         app.t(Text::Protocol),
                         app.rules_revision
                     )));
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let check_label = if checking {
+                            lang.pick("正在检查更新…", "Checking for updates…")
+                        } else {
+                            lang.pick("检查更新", "Check for updates")
+                        };
+                        if ui
+                            .add_enabled_ui(
+                                !checking && !downloading,
+                                |ui| design::button(ui, check_label),
+                            )
+                            .inner
+                            .clicked()
+                        {
+                            start_check = true;
+                        }
+                        if let Some(release) = &release {
+                            if progress_snapshot.is_none() {
+                                let downloaded_current = downloaded
+                                    .as_ref()
+                                    .is_some_and(|(version, _)| version == &release.version);
+                                let button_label = if downloaded_current {
+                                    lang.pick("重新下载更新", "Download again")
+                                } else {
+                                    lang.pick("下载更新", "Download update")
+                                };
+                                if ui
+                                    .add_enabled_ui(
+                                        !checking && !downloading,
+                                        |ui| design::button(ui, button_label),
+                                    )
+                                    .inner
+                                    .clicked()
+                                {
+                                    start_download = true;
+                                }
+                            }
+                        }
+                    });
+                    if let Some(latest) = &up_to_date {
+                        ui.add_space(6.0);
+                        let text = match lang {
+                            Lang::Zh => format!("当前已是最新版本（最新 v{latest}）"),
+                            Lang::En => format!("Up to date (latest v{latest})"),
+                        };
+                        design::chip(ui, &text, design::Tone::Ok);
+                    }
+                    if let Some(release) = &release {
+                        ui.add_space(6.0);
+                        let title = match lang {
+                            Lang::Zh => format!("发现新版本 v{}", release.version),
+                            Lang::En => format!("New version v{}", release.version),
+                        };
+                        design::chip(ui, &title, design::Tone::Warn);
+                        if !release.notes.trim().is_empty() {
+                            let preview = release
+                                .notes
+                                .lines()
+                                .take(6)
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            ui.add(egui::Label::new(design::label(preview)).wrap());
+                        }
+                        if let Some(snapshot) = progress_snapshot {
+                            ui.add_space(6.0);
+                            let fraction = crate::update::update_progress_percent(
+                                snapshot.received,
+                                snapshot.total,
+                            )
+                            .map(|percent| percent as f32 / 100.0)
+                            .unwrap_or(0.0);
+                            ui.add(egui::ProgressBar::new(fraction).show_percentage());
+                            ui.label(design::muted(crate::update::update_progress_label(
+                                lang, snapshot,
+                            )));
+                        } else if let Some((version, path)) = &downloaded {
+                            if version == &release.version {
+                                design::chip(
+                                    ui,
+                                    lang.pick("更新包已下载", "Update package downloaded"),
+                                    design::Tone::Ok,
+                                );
+                                design::truncated_label(
+                                    ui,
+                                    design::mono(path.display().to_string()),
+                                );
+                            }
+                        }
+                    } else if !checking && check_error.is_none() {
+                        ui.label(design::muted(lang.pick(
+                            "检查新版本并在下载后运行安装包升级。",
+                            "Check for a new version and run the installer after downloading.",
+                        )));
+                    }
                 });
-                let sections = about_sections(app.t(Text::AboutBody));
-                for (index, text) in sections.iter().enumerate() {
-                    let show_separator = index + 1 < sections.len();
-                    design::form_row_width_with_separator(
-                        ui,
-                        56.0,
-                        &format!("P{}", index + 1),
-                        None,
-                        show_separator,
-                        |ui| {
-                            ui.label(design::label(text.clone()));
-                        },
-                    );
-                }
             });
+            if start_check {
+                app.spawn_update_check();
+            }
+            if start_download {
+                app.spawn_update_download();
+            }
         }
 
         if ui.available_width() >= 960.0 {

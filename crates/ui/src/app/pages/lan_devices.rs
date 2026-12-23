@@ -19,7 +19,8 @@ impl WagApp {
         });
         if let Some(sub) = switch_sub {
             self.lan_sub_tab = sub;
-                let now = self.now_ms();
+            self.clear_page_error_notifications();
+            let now = self.now_ms();
             if self.scheduler.force_start(RefreshTask::Lan, now) {
                 self.spawn_lan_tab_query();
             }
@@ -39,6 +40,22 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.lan_view.clone();
         let local_error = self.lan_error.clone();
+        let status_error = view
+            .as_ref()
+            .and_then(|view| view.status.last_error.as_deref())
+            .map(str::trim)
+            .filter(|err| !err.is_empty())
+            .map(str::to_string);
+        self.notify_page_error(
+            "lan.last_error",
+            status_error.map(|err| format!("{}: {err}", lang.pick("最近错误", "Last error"))),
+        );
+        self.notify_page_error(
+            "lan.query",
+            local_error
+                .clone()
+                .map(|err| format!("{}: {err}", lang.pick("查询失败", "Query failed"))),
+        );
         let scanning = view.as_ref().map(|v| v.scanning).unwrap_or(false);
 
         if let Some(view) = &view {
@@ -108,28 +125,11 @@ impl WagApp {
                     lang.pick("主动扫描中…", "Scanning…"),
                 );
             }
-            if let Some(err) = status
-                .last_error
-                .as_deref()
-                .map(str::trim)
-                .filter(|err| !err.is_empty())
-            {
-                ui.colored_label(
-                    design::pal(ui).warn,
-                    format!("{}: {err}", lang.pick("最近错误", "Last error")),
-                );
-            }
         } else if local_error.is_none() {
             ui.label(design::muted(lang.pick(
                 "正在查询局域网状态…",
                 "Loading LAN status…",
             )));
-        }
-        if let Some(err) = &local_error {
-            ui.colored_label(
-                design::pal(ui).warn,
-                format!("{}: {err}", lang.pick("查询失败", "Query failed")),
-            );
         }
 
         // 左栏：防护设置 + 扫描与已知设备。
