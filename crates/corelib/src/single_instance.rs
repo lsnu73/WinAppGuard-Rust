@@ -16,7 +16,16 @@ unsafe impl Send for SingleInstance {}
 
 impl SingleInstance {
     pub fn acquire(name: &str) -> io::Result<Self> {
-        let full_name = format!("Local\\{name}");
+        Self::acquire_in_namespace("Local", name)
+    }
+
+    /// 跨会话单实例（服务与不同会话/提权终端共享），创建全局命名互斥体。
+    pub fn acquire_global(name: &str) -> io::Result<Self> {
+        Self::acquire_in_namespace("Global", name)
+    }
+
+    fn acquire_in_namespace(namespace: &str, name: &str) -> io::Result<Self> {
+        let full_name = format!("{namespace}\\{name}");
         let wide: Vec<u16> = OsStr::new(&full_name)
             .encode_wide()
             .chain(std::iter::once(0))

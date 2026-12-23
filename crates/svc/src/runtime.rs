@@ -71,14 +71,65 @@ pub struct ServiceRuntime {
     pub host: Arc<ModuleHost>,
     stop_event: StopEvent,
     stopped: AtomicBool,
+    _instance: Option<SingleInstance>,
+}
+
+enum InstanceError {
+    AlreadyRunning(String),
+    Failed(String),
+}
+
+impl InstanceError {
+    fn message(&self) -> &str {
+        match self {
+            InstanceError::AlreadyRunning(message) | InstanceError::Failed(message) => message,
+        }
+    }
+}
+
+fn acquire_service_instance() -> Result<SingleInstance, InstanceError> {
+    let guard = match SingleInstance::acquire_global("WinAppGuardSvc") {
+        Ok(guard) => guard,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(InstanceError::AlreadyRunning(
+                "服务实例已在运行（单实例互斥体 WinAppGuardSvc 已存在）。".to_string(),
+            ));
+        }
+        // 非管理员会话可能没有创建全局对象的权限，退回会话内互斥体，再由管道探测兜底。
+        Err(_) => SingleInstance::acquire("WinAppGuardSvc").map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                InstanceError::AlreadyRunning(
+                    "服务实例已在运行（单实例互斥体 WinAppGuardSvc 已存在）。".to_string(),
+                )
+            } else {
+                InstanceError::Failed(format!("创建单实例互斥体失败: {err}"))
+            }
+        })?,
+    };
+    if contracts::PipeClient::new().is_pipe_available() {
+        return Err(InstanceError::AlreadyRunning(format!(
+            "服务实例已在运行：控制面管道 {PIPE_NAME} 已存在。"
+        )));
+    }
+    Ok(guard)
 }
 
 impl ServiceRuntime {
     pub fn start(paths: AppPaths, log: FileLog) -> Result<Self, String> {
-        Self::start_with_pipe(paths, log, PIPE_NAME)
+        let instance = acquire_service_instance().map_err(|err| err.message().to_string())?;
+        Self::start_with_pipe_inner(paths, log, PIPE_NAME, Some(instance))
     }
 
     pub fn start_with_pipe(paths: AppPaths, log: FileLog, pipe_name: &str) -> Result<Self, String> {
+        Self::start_with_pipe_inner(paths, log, pipe_name, None)
+    }
+
+    fn start_with_pipe_inner(
+        paths: AppPaths,
+        log: FileLog,
+        pipe_name: &str,
+        instance: Option<SingleInstance>,
+    ) -> Result<Self, String> {
         let shared = ServiceShared::new(paths, log.clone());
         let router = Arc::new(CommandRouter::new(shared.clone())?);
         let modules: Vec<Arc<dyn ServiceModule>> = vec![
@@ -122,6 +173,7 @@ impl ServiceRuntime {
             host,
             stop_event,
             stopped: AtomicBool::new(false),
+            _instance: instance,
         })
     }
 
@@ -173,25 +225,16 @@ unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> i32 {
 
 /// 控制台模式：前台运行服务运行时，Ctrl+C 优雅停止。
 pub fn run_console() -> i32 {
-    let _guard = match SingleInstance::acquire("WinAppGuardSvc") {
+    let instance = match acquire_service_instance() {
         Ok(guard) => guard,
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            eprintln!("服务实例已在运行: {err}");
-            return 2;
-        }
         Err(err) => {
-            eprintln!("创建单实例互斥体失败: {err}");
-            return 1;
+            eprintln!("{}", err.message());
+            return match err {
+                InstanceError::AlreadyRunning(_) => 2,
+                InstanceError::Failed(_) => 1,
+            };
         }
     };
-
-    if contracts::PipeClient::new()
-        .status(std::time::Duration::from_millis(300))
-        .is_ok()
-    {
-        eprintln!("控制面管道 {PIPE_NAME} 已可连接，服务可能正在运行。");
-        return 2;
-    }
 
     let paths = AppPaths::from_env();
     let log = FileLog::new("service", paths.service_logs_dir(), 14).with_stderr();
@@ -211,7 +254,12 @@ pub fn run_console() -> i32 {
     println!("WinAppGuard 服务 {} 控制台模式", env!("CARGO_PKG_VERSION"));
     println!("数据目录: {}", paths.service_data_dir().display());
 
-    let runtime = match ServiceRuntime::start(paths, log.clone()) {
+    let runtime = match ServiceRuntime::start_with_pipe_inner(
+        paths,
+        log.clone(),
+        PIPE_NAME,
+        Some(instance),
+    ) {
         Ok(runtime) => runtime,
         Err(err) => {
             eprintln!("服务运行时启动失败: {err}");

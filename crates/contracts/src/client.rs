@@ -148,6 +148,34 @@ impl PipeClient {
         &self.pipe_name
     }
 
+    /// 探测命名管道是否已有服务实例监听；不发送请求、不触发受保护模式认证日志。
+    pub fn is_pipe_available(&self) -> bool {
+        const ERROR_ACCESS_DENIED: u32 = 5;
+        let wide = to_wide(&self.pipe_name);
+        // SAFETY: wide 以 NUL 结尾且在调用期间存活；安全属性传空。
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_NONE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle != INVALID_HANDLE_VALUE && !handle.is_null() {
+            // SAFETY: handle 来自 CreateFileW，仅此处关闭一次。
+            unsafe {
+                CloseHandle(handle);
+            }
+            return true;
+        }
+        // SAFETY: 无前置条件。
+        let err = unsafe { GetLastError() };
+        matches!(err, ERROR_PIPE_BUSY | ERROR_ACCESS_DENIED)
+    }
+
     fn effective_signer(&self) -> Option<Arc<dyn RequestSigner>> {
         self.signer.clone().or_else(|| {
             if self.use_global_signer {
