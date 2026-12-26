@@ -2448,6 +2448,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tauri-winres",
  "traffic",
  "wfp",
  "windows-sys 0.61.2",
