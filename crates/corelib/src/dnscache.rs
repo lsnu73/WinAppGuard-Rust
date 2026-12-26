@@ -78,15 +78,20 @@ pub struct DnsCacheRecord {
 
 /// 读取当前 DNS 客户端缓存中仍然有效的 A/AAAA 记录。
 pub fn read_dns_cache_snapshot() -> Vec<DnsCacheRecord> {
+    try_read_dns_cache_snapshot().unwrap_or_default()
+}
+
+/// 与 `read_dns_cache_snapshot` 相同，但区分“WMI 查询失败（None）”与“缓存为空（Some(vec![])）”。
+pub(crate) fn try_read_dns_cache_snapshot() -> Option<Vec<DnsCacheRecord>> {
     // SAFETY: 每次调用自成一次 COM 初始化/反初始化；查询过程不发起网络请求。
     unsafe {
         let init = CoInitializeEx(null_mut(), COINIT_MULTITHREADED);
         if init < 0 {
-            return Vec::new();
+            return None;
         }
         let records = query_dns_client_cache();
         CoUninitialize();
-        records.unwrap_or_default()
+        records
     }
 }
 
@@ -347,19 +352,19 @@ mod tests {
 
     #[test]
     fn snapshot_reads_windows_client_cache_entries() {
-        // 回归：快照必须能通过 MSFT_DnsClientCache 读出缓存记录（含 hosts 中的 localhost）。
-        let snapshot = read_dns_cache_snapshot();
-        assert!(
-            snapshot
-                .iter()
-                .any(|record| record.name.eq_ignore_ascii_case("localhost")
-                    && record.address == "127.0.0.1"),
-            "快照未包含 localhost/127.0.0.1，实际条数 {}",
-            snapshot.len()
-        );
-        assert!(snapshot
-            .iter()
-            .all(|record| record.ttl_seconds > 0 && record.address.parse::<IpAddr>().is_ok()));
+        // 回归：WMI 查询 MSFT_DnsClientCache 必须成功，且返回的每条记录都是有效 A/AAAA 记录。
+        // 不断言某条特定记录（如 localhost）存在：干净环境或 CI runner 的 DNS 缓存内容不可控。
+        let Some(snapshot) = try_read_dns_cache_snapshot() else {
+            panic!("无法通过 WMI 读取 MSFT_DnsClientCache");
+        };
+        for record in &snapshot {
+            assert!(
+                record.ttl_seconds > 0
+                    && !record.name.is_empty()
+                    && record.address.parse::<IpAddr>().is_ok(),
+                "快照包含无效记录：{record:?}"
+            );
+        }
     }
 
     #[test]
