@@ -1,3 +1,7 @@
+// 发布版使用 GUI 子系统，避免从资源管理器或快捷方式启动时弹出控制台窗口；
+// 调试版保留控制台方便命令行排查。CLI 参数模式在 release 下按需附加父控制台。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod autostart;
 mod cli;
@@ -71,8 +75,32 @@ fn init_protected_mode(paths: &AppPaths) -> ProtectedBootInfo {
     }
 }
 
+/// GUI 子系统进程从终端启动 CLI 模式时，附加父进程控制台以显示输出；
+/// stdout 已被重定向（管道/文件）时保持原句柄不动。
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_parent_console_for_cli() {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+    };
+    // SAFETY: 仅查询标准输出句柄并在缺失时附加父控制台，不接管或关闭句柄。
+    unsafe {
+        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn attach_parent_console_for_cli() {}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let gui_launch = args.is_empty() || args.first().map(String::as_str) == Some("--autostart");
+    if !gui_launch {
+        attach_parent_console_for_cli();
+    }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{}", cli::usage_text_lang(cli::lang_hint(&args)));
         std::process::exit(0);
