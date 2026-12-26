@@ -79,7 +79,7 @@ corelib、wfp、rules、history、configguard、npcap、traffic、antiscan、dns
 | Npcap（运行时 DLL） | 网卡抓包与包头解析 | 唯一字节/包流量口径，并复用于反扫描 TCP/UDP/ICMP、局域网帧抓包、可选独立 DNS 监控与网络检测设备枚举 | 需用户安装 Npcap；通过 `LoadLibraryW` 动态加载，不做静态链接；各服务使用独立会话 |
 | Suricata（可选外部 exe） | 网络被动检测告警 | 复用规则生态；不随仓库分发且保持独立程序 | 默认关闭，按已保存路径/`WAG_SURICATA_EXE`/`ProgramData`/`Program Files` 查找；缺失不写 `last_error`，由状态诊断字段与界面原因面板提示；界面不提供文件选择器 |
 | `ipwho.is`（第三方 HTTPS 服务） | IP 地理位置、运营商、ASN 与经纬度查询 | 免 Key 且返回实际接入地，修正 WHOIS 注册国家偏差 | 默认关闭，仅在设置页确认开启后由界面进程发送公网 IP；见 [interfaces.md](interfaces.md) 与 INV-029 |
-| GitHub Releases API（第三方 HTTPS 服务） | 软件更新检查与 Windows 安装包资产下载 | 复用 GitHub Release 作为单一发布来源，无需自建更新服务 | API 地址以 `OWNER/REPO` 占位；仅设置页手动点击时由界面进程请求，不自动检查/不静默安装；见 [interfaces.md](interfaces.md) |
+| GitHub Releases API（第三方 HTTPS 服务） | 软件更新检查与 Windows 安装包资产下载 | 复用 GitHub Release 作为单一发布来源，无需自建更新服务 | API 地址指向 `lsnu73/WinAppGuard-Rust` 的 Releases API；仅设置页手动点击时由界面进程请求，不自动检查/不静默安装；见 [interfaces.md](interfaces.md) |
 | `chrono` 0.4 | 本地时间与日志时间戳 | 日志和备份文件名按本地时间展示 | 状态文件 schema 与时间格式不混用 |
 | Windows CNG/DPAPI | ECDSA P-256、DPAPI 用户级加密 | 受保护模式避免引入第三方密码学依赖 | 旧 C# PKCS#8 私钥需 DER 解析转换；私钥不落日志/诊断包 |
 

@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
 
-/// GitHub Release API 地址占位；仓库发布后替换为实际 owner/repo。
+/// GitHub Release API 地址；指向本项目的 Release 页面。
 pub(crate) const UPDATE_RELEASE_API_URL: &str =
-    "https://api.github.com/repos/OWNER/REPO/releases/latest";
+    "https://api.github.com/repos/lsnu73/WinAppGuard-Rust/releases/latest";
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -590,7 +590,7 @@ mod tests {
         json!({
             "tag_name": tag,
             "body": "修复若干问题",
-            "html_url": "https://github.com/OWNER/REPO/releases/tag/v1.2.3",
+            "html_url": "https://github.com/lsnu73/WinAppGuard-Rust/releases/tag/v1.2.3",
             "assets": assets
         })
         .to_string()
@@ -644,6 +644,14 @@ mod tests {
         assert_eq!(parse_https_url("https://example.com:8443/a"), None);
         assert_eq!(parse_https_url("https://user@example.com/a"), None);
         assert_eq!(parse_https_url("https://example.com/a b"), None);
+        // 更新地址必须指向本项目的 GitHub Releases API，不能残留占位 owner/repo
+        assert_eq!(
+            parse_https_url(UPDATE_RELEASE_API_URL),
+            Some((
+                "api.github.com".to_string(),
+                "/repos/lsnu73/WinAppGuard-Rust/releases/latest".to_string()
+            ))
+        );
     }
 
     #[test]
@@ -651,10 +659,10 @@ mod tests {
         let body = release_json(
             "v1.2.3",
             json!([
-                { "name": "WinAppGuard-Setup-1.2.3.exe.sha256", "browser_download_url": "https://github.com/OWNER/REPO/releases/download/v1.2.3/WinAppGuard-Setup-1.2.3.exe.sha256", "size": 64 },
-                { "name": "WinAppGuard-1.2.3-portable.zip", "browser_download_url": "https://github.com/OWNER/REPO/releases/download/v1.2.3/WinAppGuard-1.2.3-portable.zip", "size": 4096 },
-                { "name": "WinAppGuard-Setup-1.2.3.exe", "browser_download_url": "https://github.com/OWNER/REPO/releases/download/v1.2.3/WinAppGuard-Setup-1.2.3.exe", "size": 8192 },
-                { "name": "WinAppGuard.exe", "browser_download_url": "https://github.com/OWNER/REPO/releases/download/v1.2.3/WinAppGuard.exe", "size": 2048 }
+                { "name": "WinAppGuard-Setup-1.2.3.exe.sha256", "browser_download_url": "https://github.com/lsnu73/WinAppGuard-Rust/releases/download/v1.2.3/WinAppGuard-Setup-1.2.3.exe.sha256", "size": 64 },
+                { "name": "WinAppGuard-1.2.3-portable.zip", "browser_download_url": "https://github.com/lsnu73/WinAppGuard-Rust/releases/download/v1.2.3/WinAppGuard-1.2.3-portable.zip", "size": 4096 },
+                { "name": "WinAppGuard-Setup-1.2.3.exe", "browser_download_url": "https://github.com/lsnu73/WinAppGuard-Rust/releases/download/v1.2.3/WinAppGuard-Setup-1.2.3.exe", "size": 8192 },
+                { "name": "WinAppGuard.exe", "browser_download_url": "https://github.com/lsnu73/WinAppGuard-Rust/releases/download/v1.2.3/WinAppGuard.exe", "size": 2048 }
             ]),
         );
         let release = parse_release_json(&body).unwrap();
@@ -663,18 +671,18 @@ mod tests {
         assert_eq!(release.asset_name, "WinAppGuard-Setup-1.2.3.exe");
         assert_eq!(
             release.download_url,
-            "https://github.com/OWNER/REPO/releases/download/v1.2.3/WinAppGuard-Setup-1.2.3.exe"
+            "https://github.com/lsnu73/WinAppGuard-Rust/releases/download/v1.2.3/WinAppGuard-Setup-1.2.3.exe"
         );
         assert_eq!(release.size, Some(8192));
         assert_eq!(release.notes, "修复若干问题");
         assert_eq!(
             release.release_url,
-            "https://github.com/OWNER/REPO/releases/tag/v1.2.3"
+            "https://github.com/lsnu73/WinAppGuard-Rust/releases/tag/v1.2.3"
         );
 
         let portable = parse_release_json(&release_json(
             "v2.0.0",
-            json!([{ "name": "WinAppGuard-2.0.0.zip", "browser_download_url": "https://github.com/OWNER/REPO/releases/download/v2.0.0/WinAppGuard-2.0.0.zip" }]),
+            json!([{ "name": "WinAppGuard-2.0.0.zip", "browser_download_url": "https://github.com/lsnu73/WinAppGuard-Rust/releases/download/v2.0.0/WinAppGuard-2.0.0.zip" }]),
         ))
         .unwrap();
         assert_eq!(portable.asset_name, "WinAppGuard-2.0.0.zip");
@@ -699,7 +707,7 @@ mod tests {
         );
         let no_asset = release_json(
             "v1.2.3",
-            json!([{ "name": "notes.txt", "browser_download_url": "https://github.com/OWNER/REPO/releases/download/v1.2.3/notes.txt" }]),
+            json!([{ "name": "notes.txt", "browser_download_url": "https://github.com/lsnu73/WinAppGuard-Rust/releases/download/v1.2.3/notes.txt" }]),
         );
         let error = parse_release_json(&no_asset).unwrap_err();
         assert_eq!(error.kind, UpdateErrorKind::NoAsset);

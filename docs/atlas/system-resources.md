@@ -100,7 +100,7 @@
 |---|---|---|---|
 | 无 TCP/UDP 监听端口 | 控制面使用本地命名管道 `\\.\pipe\WinAppGuard.Control.v5`，创建时带 `PIPE_REJECT_REMOTE_CLIENTS` 拒绝远程客户端 | 本地命名管道命名空间 | 默认常量固定；测试与运行时 `start_with_pipe` 可传入自定义管道名 |
 
-> 主动外连（默认关闭）：设置页显式开启 IP 地理位置与归属后，界面进程只连接固定 `whois.cymru.com:43`（TCP）与 `ipwho.is:443`（HTTPS）并仅发送公网 IP；网络检测页规则自动下载使用固定 `rules.emergingthreats.net:443`（HTTPS）获取 ET Open 规则包；设置页软件更新仅在用户点击“检查更新”或“下载更新”时连接占位 `api.github.com`（GitHub Releases API）与响应中的 GitHub Release 资产地址（资产可能重定向到对象存储）；服务端不发起主动 DNS 归属、规则下载或软件更新请求；离线矢量地图只读内嵌数据，不请求瓦片或静态图。
+> 主动外连（默认关闭）：设置页显式开启 IP 地理位置与归属后，界面进程只连接固定 `whois.cymru.com:43`（TCP）与 `ipwho.is:443`（HTTPS）并仅发送公网 IP；网络检测页规则自动下载使用固定 `rules.emergingthreats.net:443`（HTTPS）获取 ET Open 规则包；设置页软件更新仅在用户点击“检查更新”或“下载更新”时连接 `api.github.com`（`lsnu73/WinAppGuard-Rust` 的 GitHub Releases API）与响应中的 GitHub Release 资产地址（资产可能重定向到对象存储）；服务端不发起主动 DNS 归属、规则下载或软件更新请求；离线矢量地图只读内嵌数据，不请求瓦片或静态图。
 
 ## 凭据与密钥
 
