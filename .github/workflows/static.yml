@@ -1,0 +1,60 @@
+# 部署 WinAppGuard-Rust 界面演示（web-demo）到 GitHub Pages
+name: Deploy static content to Pages
+
+on:
+  # 推送 web-demo 或本工作流变更时重新部署
+  push:
+    branches: ["master"]
+    paths: ['web-demo/**', '.github/workflows/static.yml']
+
+  # 允许在 Actions 页手动触发
+  workflow_dispatch:
+
+# 部署 GitHub Pages 所需的最小权限
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 同一时间只保留一个 Pages 部署，不取消进行中的生产部署
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 前置检查：Pages 未启用或来源不是 GitHub Actions 时给出明确指引
+      - name: Verify GitHub Pages is enabled for Actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! pages_json=$(gh api "repos/${GITHUB_REPOSITORY}/pages" 2>/dev/null); then
+            echo "::error::无法读取 GitHub Pages 配置，仓库可能尚未启用 Pages。请前往仓库 Settings → Pages → Build and deployment，将 Source 选择为 GitHub Actions，然后重新运行本工作流。"
+            exit 1
+          fi
+          build_type=$(printf '%s' "$pages_json" | jq -r '.build_type // "unknown"')
+          if [ "$build_type" != "workflow" ]; then
+            echo "::error::当前 Pages 构建来源为 ${build_type}，不是 GitHub Actions。请前往仓库 Settings → Pages → Build and deployment，将 Source 改为 GitHub Actions，然后重新运行本工作流。"
+            exit 1
+          fi
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          # 仅上传界面演示站点
+          path: 'web-demo'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
