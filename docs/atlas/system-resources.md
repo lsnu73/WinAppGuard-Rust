@@ -20,7 +20,7 @@
 | `HKLM\SYSTEM\CurrentControlSet\Services\WinAppGuardSvc` | 服务默认值 `ImagePath`、`Start`、`Type`、`ErrorControl` 及 `Description` 等 | 注册 Windows 服务，自动启动指向当前 `svc.exe` | 管理员执行 `svc.exe --install-service`，由 `CreateServiceW` 和 `ChangeServiceConfig2W` 写入 | 是，`--uninstall-service` 调 `DeleteService` 删除服务项 |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | 值名 `WinAppGuard`，数据为 `"<ui.exe 路径>" --autostart` | 当前用户登录后自动启动界面并收进托盘 | 设置页勾选开机自启时由 `reg add` 写入 | 否，当前需在设置页取消或手动删除；卸载服务不清理该值 |
 
-> `--uninstall-service` 默认删除 SCM 服务项、本程序 WFP 持久对象、数据目录与 Run 值；`--keep-data` 保留业务数据但仍删除受保护模式密钥/配置并移除 Run 值。设置页“测试数据清理”是运行中清理入口，不卸载服务。
+> `--uninstall-service` 默认删除 SCM 服务项、本程序 WFP 持久对象、数据目录与 Run 值；`--keep-data` 保留业务数据但仍删除受保护模式密钥/配置并移除 Run 值。安装器卸载时非静默模式会询问是否同时删除用户数据：选“是”以不带 `--keep-data` 调用，选“否”以 `--keep-data` 调用，静默卸载默认 `--keep-data`。设置页“测试数据清理”是运行中清理入口，不卸载服务。
 
 ## 文件与目录
 
@@ -111,7 +111,7 @@
 
 ## 卸载与残留清单
 
-- 卸载应删：Windows 服务注册项 `WinAppGuardSvc`（执行 `svc.exe --uninstall-service` 或由 Inno Setup 卸载器执行 `--uninstall-service --keep-data`）；安装器卸载会删除安装目录内的 `svc.exe`/`ui.exe`/`wfp-smoke.exe` 与快捷方式；`--uninstall-service` 还会清理本程序 WFP 持久过滤器与子层、数据目录与 HKCU Run 值。
+- 卸载应删：Windows 服务注册项 `WinAppGuardSvc`（执行 `svc.exe --uninstall-service`；Inno Setup 卸载器按用户选择执行 `--uninstall-service --keep-data` 或 `--uninstall-service`，静默卸载默认保留数据）；安装器卸载会删除安装目录内的 `svc.exe`/`ui.exe`/`wfp-smoke.exe` 与快捷方式；`--uninstall-service` 还会清理本程序 WFP 持久过滤器与子层、数据目录（非 keep-data）与 HKCU Run 值。
 - 按设计保留：安装器卸载使用 `--keep-data`，保留 `%ProgramData%\WinAppGuard` 与 `%LOCALAPPDATA%\WinAppGuard` 业务数据与下载缓存，但删除服务注册、受保护模式密钥/配置与开机自启 Run 值；设置页测试数据清理会保留 `settings.json`、`protected-mode` 目录与 `winappguard.db*`，需要彻底删除时使用 `svc.exe --uninstall-service` 或手动清理。
 - 已知残留（登记进 [tech-debt.md](tech-debt.md)）：`--uninstall-service` 默认清理服务、WFP 本程序持久过滤器/子层、ProgramData/LocalAppData 数据目录与 HKCU Run 值；`--keep-data` 保留业务数据但仍删除 protected-mode 密钥/配置并移除 Run 值；运行中安装目录文件仍可能需关闭界面/服务后清理，安装器卸载不会删除业务数据目录；预留的界面状态文件只定义路径未使用。动态 WFP 会话过滤器随服务停止/退出自动清除，不留系统对象。
 
