@@ -53,11 +53,11 @@ Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait
 [Code]
 function GetWindowThreadProcessId(hWnd: HWND; var lpdwProcessId: DWORD): DWORD;
   external 'GetWindowThreadProcessId@user32.dll stdcall';
-function OpenProcess(dwDesiredAccess: DWORD; bInheritHandle: BOOL; dwProcessId: DWORD): HANDLE;
+function OpenProcess(dwDesiredAccess: DWORD; bInheritHandle: BOOL; dwProcessId: DWORD): THandle;
   external 'OpenProcess@kernel32.dll stdcall';
-function TerminateProcess(hProcess: HANDLE; uExitCode: UINT): BOOL;
+function TerminateProcess(hProcess: THandle; uExitCode: UINT): BOOL;
   external 'TerminateProcess@kernel32.dll stdcall';
-function CloseHandle(hObject: HANDLE): BOOL;
+function CloseHandle(hObject: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
 
 var
@@ -67,7 +67,7 @@ procedure TerminateRunningUi;
 var
   Wnd: HWND;
   Pid: DWORD;
-  Proc: HANDLE;
+  Proc: THandle;
   Attempt: Integer;
 begin
   { 界面已提权且会拦截 WM_CLOSE 弹关闭确认，Restart Manager 默认关闭可能失败，这里按窗口标题精确终止 }
