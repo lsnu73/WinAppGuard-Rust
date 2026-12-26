@@ -197,9 +197,74 @@ use super::*;
         let _ = std::fs::remove_dir_all(base);
     }
 
+    fn tcp_conn(
+        local: &str,
+        remote: &str,
+        pid: u32,
+        name: &str,
+    ) -> corelib::TcpConnection {
+        corelib::TcpConnection {
+            ipv6: local.starts_with('[') || local.contains("::") || remote.starts_with('['),
+            local: local.parse().unwrap(),
+            remote: remote.parse().unwrap(),
+            state: corelib::TcpState::Established,
+            pid,
+            process: corelib::ProcessIdentity {
+                pid,
+                path: format!("C:\\demo\\{name}"),
+                process_name: name.to_string(),
+            },
+        }
+    }
+
     #[test]
-    fn trusted_sources_are_filtered() {
-        let (base, shared, service) = service_with_shared("trusted");
+    fn process_resolution_requires_full_port_pair_and_address_match() {
+        let line = eve_line(2001, "ET MALWARE CoinMiner CnC Beacon", "203.0.113.50");
+        let record = parse_eve_line(&line).unwrap().expect("告警记录");
+        // 只共享远端端口 443 的无关连接（如正在下载依赖的 cargo.exe）不得被归属。
+        let shared_remote_port = vec![tcp_conn("192.0.2.10:50001", "140.82.112.4:443", 42, "cargo.exe")];
+        assert!(match_process_for_alert(&record, &shared_remote_port).is_none());
+        // 只共享本地端口 50000 的无关连接也不得被归属。
+        let shared_local_port = vec![tcp_conn("192.0.2.10:50000", "140.82.112.4:8443", 42, "cargo.exe")];
+        assert!(match_process_for_alert(&record, &shared_local_port).is_none());
+        // 双端口匹配且双 IP 匹配时归属到对应进程，优先级高于仅单端 IP 匹配的候选。
+        let connections = vec![
+            tcp_conn("192.0.2.10:50001", "140.82.112.4:443", 42, "cargo.exe"),
+            tcp_conn("198.51.100.7:50000", "203.0.113.50:443", 7, "other.exe"),
+            tcp_conn("192.0.2.10:50000", "203.0.113.50:443", 321, "browser.exe"),
+        ];
+        let (pid, name, path) = match_process_for_alert(&record, &connections).expect("应归属进程");
+        assert_eq!(pid, 321);
+        assert_eq!(name, "browser.exe");
+        assert_eq!(path.as_deref(), Some("C:\\demo\\browser.exe"));
+    }
+
+    #[test]
+    fn process_resolution_supports_inbound_flow_and_ipv4_mapped_addresses() {
+        // 入站流量：eve 的 src 是远端攻击者，dest 是本机监听端口。
+        let inbound_line = r#"{"event_type":"alert","src_ip":"203.0.113.66","src_port":443,"dest_ip":"192.0.2.10","dest_port":50000,"proto":"TCP","timestamp":"2026-11-28T13:05:07Z","flow_id":100,"alert":{"action":"allowed","gid":1,"signature_id":2002,"rev":1,"signature":"ET EXPLOIT Inbound Test","category":"Attempted Administrator Privilege Gain","severity":1}}"#;
+        let record = parse_eve_line(inbound_line).unwrap().expect("入站告警记录");
+        let connections = vec![tcp_conn("192.0.2.10:50000", "203.0.113.66:443", 77, "server.exe")];
+        let (pid, name, _) = match_process_for_alert(&record, &connections).expect("入站应归属进程");
+        assert_eq!(pid, 77);
+        assert_eq!(name, "server.exe");
+
+        // IPv4-mapped IPv6 连接地址应与 IPv4 告警地址等价匹配。
+        let line = eve_line(2003, "ET MALWARE Test", "203.0.113.50");
+        let record = parse_eve_line(&line).unwrap().expect("告警记录");
+        let mapped = vec![tcp_conn(
+            "[::ffff:192.0.2.10]:50000",
+            "[::ffff:203.0.113.50]:443",
+            88,
+            "mapped.exe",
+        )];
+        let (pid, name, _) = match_process_for_alert(&record, &mapped).expect("映射地址应匹配");
+        assert_eq!(pid, 88);
+        assert_eq!(name, "mapped.exe");
+    }
+
+    #[test]
+    fn trusted_sources_are_filtered() {        let (base, shared, service) = service_with_shared("trusted");
         shared.lan.trust("203.0.113.77");
         let line = eve_line(3001, "ET MALWARE Suspicious", "203.0.113.77");
         assert!(service

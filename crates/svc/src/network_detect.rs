@@ -13,6 +13,7 @@ use netdetect::{
 };
 use npcap::{npcap_info, NpcapLibrary};
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1042,31 +1043,48 @@ fn select_capture_device(requested: &str) -> (String, String, bool, Option<Strin
 
 fn resolve_process_for_alert(record: &EveAlertRecord) -> (u32, String, Option<String>) {
     let connections = scan_tcp_connections().unwrap_or_default();
+    match_process_for_alert(record, &connections)
+        .unwrap_or_else(|| (0, UNKNOWN_PROCESS.to_string(), None))
+}
+
+/// 在 TCP 连接表中为 eve 告警寻找归属进程。
+///
+/// 仅当本地与远端端口同时匹配（正向出站或入站反向）且至少一端 IP 匹配时才归属，
+/// 避免把碰巧共用端口（如 443）的无关连接误归给告警。
+fn match_process_for_alert(
+    record: &EveAlertRecord,
+    connections: &[corelib::TcpConnection],
+) -> Option<(u32, String, Option<String>)> {
     let local_port = record.local_port.min(u32::from(u16::MAX)) as u16;
     let remote_port = record.remote_port.min(u32::from(u16::MAX)) as u16;
-    let mut best: Option<&corelib::TcpConnection> = None;
-    let mut partial: Option<&corelib::TcpConnection> = None;
-    for conn in &connections {
-        let local_match = u32::from(conn.local.port()) == u32::from(local_port);
-        let remote_match = u32::from(conn.remote.port()) == u32::from(remote_port);
-        if !(local_match || remote_match) {
+    if local_port == 0 || remote_port == 0 {
+        return None;
+    }
+    let mut best: Option<(u8, &corelib::TcpConnection)> = None;
+    for conn in connections {
+        let outbound_ports = conn.local.port() == local_port && conn.remote.port() == remote_port;
+        let inbound_ports = conn.local.port() == remote_port && conn.remote.port() == local_port;
+        if !outbound_ports && !inbound_ports {
             continue;
         }
-        let exact_local = local_match && conn.local.ip().to_string() == record.local_address;
-        let exact_remote = remote_match && conn.remote.ip().to_string() == record.remote_address;
-        if exact_local && exact_remote {
-            best = Some(conn);
-            break;
-        }
-        if (local_match && exact_remote) || (remote_match && exact_local) {
-            best = best.or(Some(conn));
+        let (want_local, want_remote) = if outbound_ports {
+            (record.local_address.as_str(), record.remote_address.as_str())
         } else {
-            partial = partial.or(Some(conn));
+            (record.remote_address.as_str(), record.local_address.as_str())
+        };
+        let local_ip_matches = ip_text_matches(conn.local.ip(), want_local);
+        let remote_ip_matches = ip_text_matches(conn.remote.ip(), want_remote);
+        let score = match (local_ip_matches, remote_ip_matches) {
+            (true, true) => 3,
+            (false, true) => 2,
+            (true, false) => 1,
+            (false, false) => continue,
+        };
+        if best.is_none_or(|(best_score, _)| score > best_score) {
+            best = Some((score, conn));
         }
     }
-    let Some(conn) = best.or(partial) else {
-        return (0, UNKNOWN_PROCESS.to_string(), None);
-    };
+    let (_, conn) = best?;
     let name = if conn.process.process_name.trim().is_empty() {
         UNKNOWN_PROCESS.to_string()
     } else {
@@ -1077,7 +1095,14 @@ fn resolve_process_for_alert(record: &EveAlertRecord) -> (u32, String, Option<St
     } else {
         Some(conn.process.path.clone())
     };
-    (conn.pid, name, path)
+    Some((conn.pid, name, path))
+}
+
+fn ip_text_matches(ip: IpAddr, text: &str) -> bool {
+    let Ok(want) = text.trim().parse::<IpAddr>() else {
+        return false;
+    };
+    ip.to_canonical() == want.to_canonical()
 }
 
 fn normalize_settings(settings: &NetworkDetectionSettingsDto) -> NetworkDetectionSettingsDto {
