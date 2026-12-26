@@ -107,7 +107,7 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
             new_program_auto_block: true,
             ip_ownership_enabled: false,
             ip_ownership_notice_shown: false,
-            skip_exit_confirm: false,
+            close_action: Some(CloseAction::MinimizeToTray),
         };
         let json = serde_json::to_string(&custom).unwrap();
         assert!(json.contains("\"themeMode\":\"dark\""));
@@ -118,6 +118,7 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
         assert!(parsed.new_program_mode_enabled);
         assert!(parsed.new_program_auto_block);
         assert!(!parsed.ip_ownership_enabled);
+        assert_eq!(parsed.close_action, Some(CloseAction::MinimizeToTray));
     }
 
     #[test]
@@ -125,18 +126,21 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
         let default = UiSettings::default();
         assert!(!default.ip_ownership_enabled);
         assert!(!default.ip_ownership_notice_shown);
-        assert!(!default.skip_exit_confirm);
+        assert_eq!(default.close_action, None);
         let legacy: UiSettings =
             serde_json::from_str(r#"{"language":"zh","themeMode":"auto"}"#).unwrap();
         assert!(!legacy.ip_ownership_enabled);
-        assert!(!legacy.skip_exit_confirm);
+        assert_eq!(legacy.close_action, None);
         let enabled: UiSettings = serde_json::from_str(
-            r#"{"language":"zh","themeMode":"dark","ip_ownership_enabled":true,"ip_ownership_notice_shown":true,"skip_exit_confirm":true}"#,
+            r#"{"language":"zh","themeMode":"dark","ip_ownership_enabled":true,"ip_ownership_notice_shown":true,"close_action":"minimize_to_tray"}"#,
         )
         .unwrap();
         assert!(enabled.ip_ownership_enabled);
         assert!(enabled.ip_ownership_notice_shown);
-        assert!(enabled.skip_exit_confirm);
+        assert_eq!(enabled.close_action, Some(CloseAction::MinimizeToTray));
+        let close_remembered: UiSettings =
+            serde_json::from_str(r#"{"close_action":"close"}"#).unwrap();
+        assert_eq!(close_remembered.close_action, Some(CloseAction::Close));
     }
 
     #[test]
@@ -155,15 +159,17 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
             new_program_auto_block: true,
             ip_ownership_enabled: false,
             ip_ownership_notice_shown: false,
-            skip_exit_confirm: false,
+            close_action: Some(CloseAction::Close),
         };
         store.save(&value).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"themeMode\": \"light\""));
+        assert!(raw.contains("\"close_action\": \"close\""));
         assert!(!raw.contains("\"dark\":"));
         let loaded = store.load().unwrap().expect("settings file");
         assert_eq!(loaded.value.language, value.language);
         assert_eq!(loaded.value.theme_mode, value.theme_mode);
+        assert_eq!(loaded.value.close_action, Some(CloseAction::Close));
         assert_eq!(
             loaded.value.new_program_mode_enabled,
             value.new_program_mode_enabled

@@ -185,14 +185,100 @@ impl WagApp {
     }
 
     pub(crate) fn exit_prompt_modal(&mut self, ctx: &egui::Context) {
-        if !self.exit_prompt_open {
+        self.close_choice_modal(ctx);
+        self.close_confirm_modal(ctx);
+    }
+
+    fn close_choice_modal(&mut self, ctx: &egui::Context) {
+        if !self.close_choice_open {
+            return;
+        }
+        let lang = self.lang;
+        let p = crate::design::palette(ctx.global_style().visuals.dark_mode);
+        let mut minimize = false;
+        let mut close_software = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::unique("wag_close_choice"))
+            .backdrop_color(egui::Color32::from_black_alpha(110))
+            .frame(
+                egui::Frame::new()
+                    .fill(p.panel)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .inner_margin(egui::Margin::same(16))
+                    .corner_radius(egui::CornerRadius::same(6)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                ui.label(crate::design::title(
+                    lang.pick("关闭 WinAppGuard", "Close WinAppGuard"),
+                ));
+                ui.add_space(8.0);
+                ui.add(
+                    egui::Label::new(crate::design::label(lang.pick(
+                        "请选择关闭窗口时的操作：",
+                        "Choose what to do when closing the window:",
+                    )))
+                    .wrap(),
+                );
+                ui.add_space(10.0);
+                ui.checkbox(
+                    &mut self.close_choice_remember,
+                    lang.pick("记住我的选择", "Remember my choice"),
+                );
+                ui.add_space(12.0);
+                let footer_width = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(footer_width, 28.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if crate::design::primary_button(
+                            ui,
+                            lang.pick("最小化到托盘", "Minimize to tray"),
+                        )
+                        .clicked()
+                        {
+                            minimize = true;
+                        }
+                        if crate::design::button(
+                            ui,
+                            lang.pick("关闭软件", "Close software"),
+                        )
+                        .clicked()
+                        {
+                            close_software = true;
+                        }
+                        if crate::design::button(ui, lang.pick("取消", "Cancel")).clicked() {
+                            cancel = true;
+                        }
+                    },
+                );
+            });
+        if minimize {
+            if self.close_choice_remember {
+                self.close_action = Some(CloseAction::MinimizeToTray);
+                self.save_settings();
+            }
+            self.minimize_to_tray(ctx);
+        } else if close_software {
+            self.close_choice_open = false;
+            self.close_confirm_remember = self.close_choice_remember;
+            self.close_choice_remember = false;
+            self.close_confirm_open = true;
+        } else if cancel || modal.should_close() {
+            self.close_choice_open = false;
+            self.close_choice_remember = false;
+        }
+    }
+
+    fn close_confirm_modal(&mut self, ctx: &egui::Context) {
+        if !self.close_confirm_open {
             return;
         }
         let lang = self.lang;
         let p = crate::design::palette(ctx.global_style().visuals.dark_mode);
         let mut confirm = false;
         let mut cancel = false;
-        let modal = egui::Modal::new(egui::Id::unique("wag_exit_prompt"))
+        let modal = egui::Modal::new(egui::Id::unique("wag_close_confirm"))
             .backdrop_color(egui::Color32::from_black_alpha(110))
             .frame(
                 egui::Frame::new()
@@ -204,20 +290,15 @@ impl WagApp {
             .show(ctx, |ui| {
                 ui.set_width(420.0);
                 ui.label(crate::design::title(
-                    lang.pick("退出 WinAppGuard", "Exit WinAppGuard"),
+                    lang.pick("关闭 WinAppGuard", "Close WinAppGuard"),
                 ));
                 ui.add_space(8.0);
                 ui.add(
                     egui::Label::new(crate::design::label(lang.pick(
-                        "退出界面不会删除已有防火墙规则；规则仍在服务中持续生效。",
-                        "Exiting the UI does not remove existing firewall rules; they remain enforced by the service.",
+                        "关闭软件仍会保留已有防火墙规则；规则仍在服务中持续生效。",
+                        "Closing the software still keeps existing firewall rules; they remain enforced by the service.",
                     )))
                     .wrap(),
-                );
-                ui.add_space(10.0);
-                ui.checkbox(
-                    &mut self.exit_prompt_skip,
-                    lang.pick("下次退出不再提示，直接退出", "Do not ask again next time; exit directly"),
                 );
                 ui.add_space(12.0);
                 let footer_width = ui.available_width();
@@ -225,7 +306,12 @@ impl WagApp {
                     egui::vec2(footer_width, 28.0),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        if crate::design::primary_button(ui, lang.pick("退出", "Exit")).clicked() {
+                        if crate::design::primary_button(
+                            ui,
+                            lang.pick("关闭软件", "Close software"),
+                        )
+                        .clicked()
+                        {
                             confirm = true;
                         }
                         if crate::design::button(ui, lang.pick("取消", "Cancel")).clicked() {
@@ -235,15 +321,17 @@ impl WagApp {
                 );
             });
         if confirm {
-            if self.exit_prompt_skip {
-                self.skip_exit_confirm = true;
+            if self.close_confirm_remember {
+                self.close_action = Some(CloseAction::Close);
                 self.save_settings();
             }
-            self.exit_prompt_open = false;
+            self.close_confirm_open = false;
+            self.close_confirm_remember = false;
             self.allow_quit = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if cancel || modal.should_close() {
-            self.exit_prompt_open = false;
+            self.close_confirm_open = false;
+            self.close_confirm_remember = false;
         }
     }
 

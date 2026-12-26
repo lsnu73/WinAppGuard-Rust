@@ -338,6 +338,13 @@ impl NetworkListTab {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CloseAction {
+    MinimizeToTray,
+    Close,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct UiSettings {
     language: String,
@@ -350,7 +357,7 @@ struct UiSettings {
     #[serde(default)]
     ip_ownership_notice_shown: bool,
     #[serde(default)]
-    skip_exit_confirm: bool,
+    close_action: Option<CloseAction>,
 }
 
 impl Default for UiSettings {
@@ -362,7 +369,7 @@ impl Default for UiSettings {
             new_program_auto_block: false,
             ip_ownership_enabled: false,
             ip_ownership_notice_shown: false,
-            skip_exit_confirm: false,
+            close_action: None,
         }
     }
 }
@@ -383,7 +390,7 @@ impl<'de> Deserialize<'de> for UiSettings {
             new_program_auto_block: bool,
             ip_ownership_enabled: bool,
             ip_ownership_notice_shown: bool,
-            skip_exit_confirm: bool,
+            close_action: Option<CloseAction>,
         }
 
         let raw = RawSettings::deserialize(deserializer)?;
@@ -399,7 +406,7 @@ impl<'de> Deserialize<'de> for UiSettings {
             new_program_auto_block: raw.new_program_auto_block,
             ip_ownership_enabled: raw.ip_ownership_enabled,
             ip_ownership_notice_shown: raw.ip_ownership_notice_shown,
-            skip_exit_confirm: raw.skip_exit_confirm,
+            close_action: raw.close_action,
         })
     }
 }
@@ -871,9 +878,11 @@ pub struct WagApp {
     ip_ownership_enabled: bool,
     ip_ownership_notice_shown: bool,
     ip_ownership_confirm: bool,
-    skip_exit_confirm: bool,
-    exit_prompt_open: bool,
-    exit_prompt_skip: bool,
+    close_action: Option<CloseAction>,
+    close_choice_open: bool,
+    close_choice_remember: bool,
+    close_confirm_open: bool,
+    close_confirm_remember: bool,
     update_check_tx: Sender<UpdateCheckMsg>,
     update_check_rx: Receiver<UpdateCheckMsg>,
     update_download_tx: Sender<UpdateDownloadMsg>,
@@ -918,7 +927,7 @@ impl WagApp {
         let last_system_dark = theme::system_prefers_dark();
         let ip_ownership_enabled = loaded.ip_ownership_enabled;
         let ip_ownership_notice_shown = loaded.ip_ownership_notice_shown;
-        let skip_exit_confirm = loaded.skip_exit_confirm;
+        let close_action = loaded.close_action;
 
         theme::install_fonts(&cc.egui_ctx);
         theme::apply_resolved(
@@ -1176,9 +1185,11 @@ impl WagApp {
             ip_ownership_enabled,
             ip_ownership_notice_shown,
             ip_ownership_confirm: false,
-            skip_exit_confirm,
-            exit_prompt_open: false,
-            exit_prompt_skip: false,
+            close_action,
+            close_choice_open: false,
+            close_choice_remember: false,
+            close_confirm_open: false,
+            close_confirm_remember: false,
             update_check_tx,
             update_check_rx,
             update_download_tx,
@@ -1219,7 +1230,7 @@ impl WagApp {
             new_program_auto_block: false,
             ip_ownership_enabled: self.ip_ownership_enabled,
             ip_ownership_notice_shown: self.ip_ownership_notice_shown,
-            skip_exit_confirm: self.skip_exit_confirm,
+            close_action: self.close_action,
         };
         let _ = self.settings_store.save(&value);
     }
@@ -1231,6 +1242,14 @@ impl WagApp {
         self.page = page;
         self.clear_page_error_notifications();
         self.request_manual_refresh(self.now_ms());
+    }
+
+    pub(crate) fn minimize_to_tray(&mut self, ctx: &egui::Context) {
+        self.close_choice_open = false;
+        self.close_choice_remember = false;
+        self.hide_on_first_frame = false;
+        self.main_window_hidden = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
 
     pub(crate) fn central_panel(&mut self, ui: &mut egui::Ui) {
@@ -1301,20 +1320,17 @@ impl eframe::App for WagApp {
             }
         }
         if tray_quit {
-            if self.skip_exit_confirm {
-                self.allow_quit = true;
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            } else {
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
-                self.hide_on_first_frame = false;
-                self.main_window_hidden = false;
-                if !self.exit_prompt_open {
-                    self.exit_prompt_skip = false;
-                }
-                self.exit_prompt_open = true;
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.hide_on_first_frame = false;
+            self.main_window_hidden = false;
+            self.close_choice_open = false;
+            self.close_choice_remember = false;
+            if !self.close_confirm_open {
+                self.close_confirm_remember = false;
             }
+            self.close_confirm_open = true;
         }
         if self.hide_on_first_frame {
             self.hide_on_first_frame = false;
@@ -1323,15 +1339,26 @@ impl eframe::App for WagApp {
                 .send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         if ui.ctx().input(|i| i.viewport().close_requested()) && !self.allow_quit {
-            if self.skip_exit_confirm {
-                self.allow_quit = true;
-            } else {
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                if !self.exit_prompt_open {
-                    self.exit_prompt_skip = false;
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            match self.close_action {
+                Some(CloseAction::MinimizeToTray) => {
+                    self.minimize_to_tray(ui.ctx());
                 }
-                self.exit_prompt_open = true;
+                Some(CloseAction::Close) => {
+                    self.close_choice_open = false;
+                    self.close_choice_remember = false;
+                    if !self.close_confirm_open {
+                        self.close_confirm_remember = false;
+                    }
+                    self.close_confirm_open = true;
+                }
+                None => {
+                    if !self.close_choice_open && !self.close_confirm_open {
+                        self.close_choice_remember = false;
+                    }
+                    self.close_choice_open = true;
+                }
             }
         }
         if self.main_window_hidden {

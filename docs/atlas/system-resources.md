@@ -1,6 +1,6 @@
 # 系统资源清单
 
-- 最后校验：2026-12-22
+- 最后校验：2026-12-26
 - 适用项目类型：C 端客户端（桌面 App + Windows 服务）
 
 > 登记本机新增 / 修改 / 占用的全部资源，用于排障、隐私、卸载与迁移；服务端部署归 getting-started。未核实项标 `?`。
@@ -30,7 +30,7 @@
 | `%ProgramData%\WinAppGuard\logs\` | 服务按天日志 `service-YYYYMMDD.log` | `FileLog::new("service", ...)` | 排障需要时保留 | 设置页测试数据清理删除日志目录；超过 14 天的日志由 `cleanup_old` 清理 |
 | `%LOCALAPPDATA%\WinAppGuard\` | 界面本地数据目录 | `WagApp::new` 调 `ensure_local_dirs` | 设置文件所在目录 | 设置页测试数据清理删除除 `settings.json` 外的条目；其余可手动清理 |
 | `%LOCALAPPDATA%\WinAppGuard\downloads\` | 界面下载目录：`emerging.rules.tar.gz` 为 ET Open 规则包缓存，`WinAppGuard-Setup-<version>.exe` 等为软件更新下载的安装包 | 网络检测页点击「自动下载并安装 ET Open 规则」由 `download_et_rules_with_progress` 创建/覆盖；设置页点击「下载更新」成功时由 `download_release_asset` 创建 | 否 | 设置页测试数据清理或手动清理 |
-| %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言、主题模式（auto/light/dark，兼容旧 dark）、IP 归属开关/隐私提示确认标记、退出确认免提示 `skip_exit_confirm`，schema 外壳 JSON；旧新程序提醒/自动阻止字段仅保留反序列化兼容并固定写回 false | 用户在设置页修改、确认退出或保存界面设置时写入 | 保留用户偏好 | 否 |
+| %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言、主题模式（auto/light/dark，兼容旧 dark）、IP 归属开关/隐私提示确认标记、关闭行为偏好 `close_action`（`minimize_to_tray`/`close`，未设置时询问），schema 外壳 JSON；旧新程序提醒/自动阻止字段仅保留反序列化兼容并固定写回 false | 用户在设置页修改、确认退出或保存界面设置时写入 | 保留用户偏好 | 否 |
 | %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | 旧版新程序首次/最近联网记录、基线/已知与通知标记；新版本不再读写该文件 | 仅历史版本创建并遗留 | 否，可由用户手动清理或保留参考 | 设置页测试数据清理或手动清理 |
 | %LOCALAPPDATA%\WinAppGuard\ui-state.json | 预留的界面状态文件路径 | 当前代码只定义 `AppPaths::ui_state_file`，未写入 | 否（预留） | 尚未创建 |
 | %ProgramData%\WinAppGuard\rules-state.json | 规则、分组与到期时间的权威状态，schema 外壳 JSON | `RuleManager` 首次成功写规则或启动清理时由 `JsonStateFile` 创建 | 是，服务重启据此恢复规则 | 设置页测试数据清理或手动清理 |
@@ -61,7 +61,7 @@
 
 | 数据 | 存放位置 | 格式 | 备份 / 迁移方式 | 版本兼容策略 |
 |---|---|---|---|---|
-| 界面设置 | %LOCALAPPDATA%\WinAppGuard\settings.json | `{schema: 1, data: {language, themeMode/dark, new_program_mode_enabled, new_program_auto_block, ip_ownership_enabled, ip_ownership_notice_shown, skip_exit_confirm}}` 的 JSON 外壳 | 文件可直接复制；损坏时原文件改名为 `.corrupt-<timestamp>` 备份 | 当前 schema 1；旧无外壳 JSON 可读并标记下次重写；新字段 serde 默认 false；高于支持版本拒绝加载且不改文件 |
+| 界面设置 | %LOCALAPPDATA%\WinAppGuard\settings.json | `{schema: 1, data: {language, themeMode/dark, new_program_mode_enabled, new_program_auto_block, ip_ownership_enabled, ip_ownership_notice_shown, close_action}}` 的 JSON 外壳 | 文件可直接复制；损坏时原文件改名为 `.corrupt-<timestamp>` 备份 | 当前 schema 1；旧无外壳 JSON 可读并标记下次重写；新字段 serde 取默认值（布尔 false、`close_action` 未设置）；高于支持版本拒绝加载且不改文件 |
 | 旧新程序首次联网记录 | %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | 历史 schema 1 JSON 外壳；当前版本不再读取或写入 | 历史文件可直接保留/删除，不参与联网权限判定 | 新版本不再迁移或追加；联网权限改用服务端 `rules-state.json`、`first-request-prompts.json` 与 `program-profiles.json` |
 | 规则状态 | %ProgramData%\WinAppGuard\rules-state.json | `{schema: 1, data: {rules: [...]}}` 的 JSON 外壳，含规则名/类型/值/动作/到期/范围/分组/启用 | 复制状态文件可迁移规则定义，但 WFP 过滤器需重新应用；损坏时保留 `.corrupt-*` 备份 | 当前 schema 1；未实现旧 C# WFP 过滤器自动迁移；高于支持版本拒绝加载 |
 | 审计与 DNS 历史 | %ProgramData%\WinAppGuard\winappguard.db | SQLite schema v2：`audit_events`、`dns_events`、`traffic_programs`、`traffic_adapters`、`meta`、`incidents`/`incident_nodes`/`incident_edges`；DELETE journal | 直接复制 db 文件可备份；损坏改名为 `.corrupt-*` | 审计/DNS 保留期由 audit-settings.json 控制；旧审计 JSONL 自动导入 SQLite 并写 meta 幂等标记/备份；流量累计跨重启保留直到清空 |
