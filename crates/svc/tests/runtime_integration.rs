@@ -361,18 +361,23 @@ fn runtime_serves_status_ping_and_rejects_invalid_requests() {
     assert!(!status.network_detection_enabled);
     assert_eq!(status.incidents_active, 0);
 
-    // 写命令对未提权的同进程管道客户端默认拒绝
-    let resp = client
-        .request(
-            &ServiceRequest::new(contracts::commands::RULES_CLEAR_ALL, Value::Null),
-            Duration::from_secs(2),
-        )
-        .expect("write command response");
-    assert!(!resp.ok);
-    assert_eq!(
-        resp.error_code.as_deref(),
-        Some(ErrorCode::NotElevated.as_str())
-    );
+    // 写命令对未提权的同进程管道客户端默认拒绝。若测试进程本身已提权（如管理员 CI），
+    // 同进程管道客户端同样带提权令牌，服务端会正常受理写命令；提权判定逻辑由
+    // router::tests::write_commands_require_elevation_and_work_when_elevated 确定性覆盖，
+    // 这里只在非提权环境验证端到端的拒绝路径，避免在提权环境执行破坏性写命令。
+    if !protected::is_current_process_elevated() {
+        let resp = client
+            .request(
+                &ServiceRequest::new(contracts::commands::RULES_CLEAR_ALL, Value::Null),
+                Duration::from_secs(2),
+            )
+            .expect("write command response");
+        assert!(!resp.ok);
+        assert_eq!(
+            resp.error_code.as_deref(),
+            Some(ErrorCode::NotElevated.as_str())
+        );
+    }
 
     assert!(paths.service_data_dir().is_dir());
     assert!(paths.service_logs_dir().is_dir());
