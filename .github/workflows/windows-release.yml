@@ -32,7 +32,7 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests -v
 
       - name: Test release scripts
-        run: node --test scripts/tests/release-version.test.mjs
+        run: node --test scripts/tests/release-version.test.mjs scripts/tests/release-notes.test.mjs
 
       - name: Select latest tag
         id: select
@@ -88,10 +88,17 @@ jobs:
           }
           Get-ChildItem $distDir | Format-Table Name, Length
 
+      - name: Generate release notes
+        shell: pwsh
+        run: |
+          node scripts/release-notes.mjs --tag "$env:RELEASE_TAG" --output release-notes.md
+          Get-Content -Encoding UTF8 release-notes.md
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.select-tag.outputs.tag }}
           name: WinAppGuard ${{ needs.select-tag.outputs.version }}
+          body_path: release-notes.md
           files: dist/*
           fail_on_unmatched_files: true
