@@ -687,8 +687,8 @@ pub fn usage_text_lang(lang: Lang) -> String {
         return format!(
             "WinAppGuard UI {version}
 Usage: ui [options]
-  (no args)                     Start the egui window
-  --autostart                   Launched by autostart (same as no args)
+  (no args)                     Start the egui window (requests UAC elevation once)
+  --autostart                   Launched by autostart (hidden tray, stays unelevated)
   --check                       Headless self-check (paths, fonts, protected mode, service, TCP scan)
   --version                     Show version
   --help                        Show this help
@@ -736,8 +736,8 @@ Global options:
     format!(
         "WinAppGuard 界面 {version}
 用法: ui [选项]
-  (无参数)                     启动 egui 界面
-  --autostart                  由开机自启拉起（与无参数相同）
+  (无参数)                     启动 egui 界面（启动时请求一次 UAC 提权）
+  --autostart                  由开机自启拉起（隐藏托盘、保持普通权限）
   --check                      无窗口自检（路径、字体、受保护模式、服务连通性、TCP 扫描）
   --version                    显示版本
   --help                       显示本帮助

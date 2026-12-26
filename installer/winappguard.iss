@@ -45,7 +45,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 [Run]
 Filename: "{app}\svc.exe"; Parameters: "--install-service"; StatusMsg: "Installing WinAppGuard service..."; Flags: runhidden waituntilterminated; Check: ServiceNotInstalled
 Filename: "{app}\svc.exe"; Parameters: "--start-service"; StatusMsg: "Starting WinAppGuard service..."; Flags: runhidden waituntilterminated; Check: ServiceInstalled
-Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent runascurrentuser
 
 [Code]
 var

@@ -131,17 +131,45 @@ fn main() {
     std::process::exit(code);
 }
 
-fn run_gui(start_hidden: bool, protected_info: ProtectedBootInfo) -> i32 {
-    let _guard = match SingleInstance::acquire("WinAppGuard.UI") {
-        Ok(guard) => guard,
+fn should_auto_elevate(start_hidden: bool, elevated: bool, signer_ready: bool) -> bool {
+    // 后台自启保持低权限；受保护模式所有者可直接签名，无需管理员令牌。
+    !start_hidden && !elevated && !signer_ready
+}
+
+fn acquire_ui_single_instance() -> Result<SingleInstance, i32> {
+    match SingleInstance::acquire("WinAppGuard.UI") {
+        Ok(guard) => Ok(guard),
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
             eprintln!("WinAppGuard 界面已在运行。");
-            return 2;
+            Err(2)
         }
         Err(err) => {
             eprintln!("创建单实例互斥体失败: {err}");
-            return 1;
+            Err(1)
         }
+    }
+}
+
+fn run_gui(start_hidden: bool, protected_info: ProtectedBootInfo) -> i32 {
+    if should_auto_elevate(
+        start_hidden,
+        protected::is_current_process_elevated(),
+        protected_info.signer_ready,
+    ) {
+        // 先占用单实例互斥体确认没有已运行实例，避免重复启动时仍弹 UAC。
+        match acquire_ui_single_instance() {
+            Ok(guard) => {
+                drop(guard);
+                if elevation::relaunch_self_elevated().is_ok() {
+                    return 0;
+                }
+            }
+            Err(code) => return code,
+        }
+    }
+    let _guard = match acquire_ui_single_instance() {
+        Ok(guard) => guard,
+        Err(code) => return code,
     };
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
@@ -221,4 +249,17 @@ fn run_check(paths: &AppPaths, protected_info: &ProtectedBootInfo) -> i32 {
 
     println!("UI CHECK OK");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_elevation_skips_hidden_protected_and_already_elevated_launches() {
+        assert!(should_auto_elevate(false, false, false));
+        assert!(!should_auto_elevate(true, false, false));
+        assert!(!should_auto_elevate(false, true, false));
+        assert!(!should_auto_elevate(false, false, true));
+    }
 }

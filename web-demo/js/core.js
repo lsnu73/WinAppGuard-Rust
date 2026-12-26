@@ -94,7 +94,7 @@
     toasts: [],
     tables: {},
     updating: false,
-    firewall: { enabled: true, allowLan: true },
+    firewall: { enabled: true, allowLan: false },
     view: {
       connections: { search: '', hideLoopback: true, hideListening: true, hideClosed: true, summarize: false },
       profiles: { search: '', status: 'blocked' },
