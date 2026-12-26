@@ -240,6 +240,18 @@ impl WagApp {
                     let path = app.paths.service_data_dir().display().to_string();
                     design::truncated_label(ui, design::mono(path));
                 });
+                design::kv_row_tooltip(
+                    ui,
+                    app.t(Text::ServiceLogsDir),
+                    lang.pick(
+                        "服务按天写入 service-YYYYMMDD.log（保留 14 天），软件出现问题时可将此目录下的日志打包用于排查。",
+                        "The service writes daily logs to service-YYYYMMDD.log (kept for 14 days); include this folder when reporting issues.",
+                    ),
+                    |ui| {
+                        let path = app.paths.service_logs_dir().display().to_string();
+                        design::truncated_label(ui, design::mono(path));
+                    },
+                );
                 design::kv_row(ui, app.t(Text::LocalDataDir), |ui| {
                     let path = app.paths.local_data_dir().display().to_string();
                     design::truncated_label(ui, design::mono(path));
