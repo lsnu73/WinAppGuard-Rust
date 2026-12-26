@@ -107,7 +107,7 @@ cargo clippy --workspace --all-targets -- -D warnings  # 只检查警告，不�
 ```bash
 cargo build --workspace --release
 node scripts/release-version.mjs --check
-iscc /DAppVersion=0.1.0 /DOutputDir=dist installer/winappguard.iss  # 需安装 Inno Setup 6
+iscc /DAppVersion=0.1.0 installer/winappguard.iss  # 需安装 Inno Setup 6；默认输出到仓库根 dist/（OutputDir 相对脚本目录解析）
 ```
 
 影响：构建只写 `target/` 与 `dist/`；版本脚本 `--check` 只读校验 `Cargo.toml`/`Cargo.lock`；`iscc` 读取 release 二进制写入 `dist/`。

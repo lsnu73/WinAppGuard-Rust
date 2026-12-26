@@ -78,8 +78,15 @@ jobs:
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found" }
-          & $iscc "/DAppVersion=$env:RELEASE_VERSION" "/DOutputDir=dist" "installer\winappguard.iss"
+          # Inno Setup 的 OutputDir 相对路径按脚本所在目录（installer）解析，这里显式传仓库根目录下的绝对路径
+          $distDir = Join-Path $env:GITHUB_WORKSPACE "dist"
+          & $iscc "/DAppVersion=$env:RELEASE_VERSION" "/DOutputDir=$distDir" "installer\winappguard.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $package = Join-Path $distDir "WinAppGuard-Setup-$env:RELEASE_VERSION.exe"
+          if (-not (Test-Path $package)) {
+            throw "安装包未生成：$package。dist 目录内容：$((Get-ChildItem $distDir -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ', ')"
+          }
+          Get-ChildItem $distDir | Format-Table Name, Length
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
