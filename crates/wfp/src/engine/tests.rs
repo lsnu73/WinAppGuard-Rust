@@ -566,6 +566,80 @@
     }
 
     #[test]
+    fn dynamic_sessions_share_static_sublayer_without_wrong_session() {
+        let dir = temp_dir("dynamic-shared");
+        let exe = dir.join("Tool.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let raw = exe.to_str().unwrap().to_string();
+        let full_path = validate_program_path(&raw, true).unwrap();
+        let open = |tag: &str| match WfpEngine::open(true) {
+            Ok(engine) => Some(engine),
+            Err(err) if err.is_access_denied() => None,
+            Err(err) => panic!("unexpected open error ({tag}): {err}"),
+        };
+        let Some(first) = open("first") else {
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        };
+        let Some(second) = open("second") else {
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        };
+        for engine in [&first, &second] {
+            match engine.ensure_sublayer(false) {
+                Ok(info) => assert_eq!(info.weight, SUBLAYER_WEIGHT),
+                Err(err) if err.is_access_denied() => {
+                    let _ = std::fs::remove_dir_all(dir);
+                    return;
+                }
+                Err(err) => panic!("unexpected ensure sublayer error: {err}"),
+            }
+        }
+        // 两个独立动态会话先后向同一共享子层写入过滤器，都不得返回 FWP_E_WRONG_SESSION。
+        for (index, engine) in [&first, &second].into_iter().enumerate() {
+            let spec = FilterSpec::new(
+                build_filter_key(&format!("dynamic-shared-{index}")),
+                "AppGuard_TestDynamic",
+                FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+                FilterAction::Block,
+                WEIGHT_BLOCK,
+            )
+            .with_app_path(full_path.as_str());
+            let id = engine
+                .add_filter(&spec)
+                .unwrap_or_else(|err| panic!("dynamic session {index} 写入过滤器失败: {err}"));
+            assert_ne!(id, 0);
+            assert!(engine.delete_filter_by_key(&spec.key).unwrap());
+        }
+        // 关闭其中一个动态会话后，共享子层仍然可用，其他动态会话还能继续写入。
+        drop(second);
+        let Some(third) = open("third") else {
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        };
+        let info = third
+            .ensure_sublayer(false)
+            .expect("共享子层不随单个动态会话关闭而消失");
+        assert_eq!(info.weight, SUBLAYER_WEIGHT);
+        let spec = FilterSpec::new(
+            build_filter_key("dynamic-shared-third"),
+            "AppGuard_TestDynamic",
+            FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+            FilterAction::Block,
+            WEIGHT_BLOCK,
+        )
+        .with_app_path(full_path.as_str());
+        let id = third
+            .add_filter(&spec)
+            .expect("第三个动态会话应能写入共享子层");
+        assert_ne!(id, 0);
+        assert!(third.delete_filter_by_key(&spec.key).unwrap());
+        drop(first);
+        drop(third);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn ipv4_filter_values_use_network_order_numbers() {
         assert_eq!(
             ipv4_wfp_value(Ipv4Addr::new(192, 168, 0, 0)),

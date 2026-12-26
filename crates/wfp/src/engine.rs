@@ -291,8 +291,15 @@ impl WfpEngine {
         if let Ok(info) = self.read_sublayer() {
             return Ok(info);
         }
-        if self.dynamic && persistent {
-            return Err(WfpError::DynamicSessionPersistentObject("sublayer"));
+        if self.dynamic {
+            if persistent {
+                return Err(WfpError::DynamicSessionPersistentObject("sublayer"));
+            }
+            // 动态会话创建的非持久子层属于该会话：会话结束即消失，其他动态会话引用它写入过滤器
+            // 会失败并返回 FWP_E_WRONG_SESSION。改用临时非动态会话创建静态子层，供所有会话共享。
+            let helper = Self::open(false)?;
+            helper.ensure_sublayer(false)?;
+            return self.read_sublayer();
         }
 
         let name_wide = to_wide(SUBLAYER_DISPLAY_NAME);
