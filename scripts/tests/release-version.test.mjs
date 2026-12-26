@@ -136,7 +136,7 @@ test("runCli updates, commits, and tags a temporary repository", () => {
 
     assert.equal(readProjectVersion(readFileSync(manifestFile, "utf8")), "1.2.3");
     assert.equal(readLockVersion(readFileSync(lockFile, "utf8")), "1.2.3");
-    assert.equal(git(["log", "-1", "--format=%s"]), "chore(release): v1.2.3");
+    assert.equal(git(["log", "-1", "--format=%s"]), "chore(release): 发布 v1.2.3");
     assert.equal(git(["tag", "--list", "v1.2.3"]), "v1.2.3");
     assert.equal(git(["status", "--porcelain"]), "");
   } finally {

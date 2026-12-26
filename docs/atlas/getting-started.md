@@ -121,7 +121,7 @@ node scripts/release-version.mjs --patch --commit  # 或 --minor/--major/指定�
 git push --follow-tags
 ```
 
-影响：版本脚本会修改 `Cargo.toml` 与 `Cargo.lock` 并创建本地提交 `chore(release): vX.Y.Z` 与 tag `vX.Y.Z`（要求工作区干净且无同名 tag）；推送触发 `.github/workflows/windows-release.yml`，一次推送多个 tag 时只由最大语义版本构建并上传 `WinAppGuard-Setup-<version>.exe` 到 GitHub Release。
+影响：版本脚本会修改 `Cargo.toml` 与 `Cargo.lock` 并创建本地提交 `chore(release): 发布 vX.Y.Z` 与 tag `vX.Y.Z`（要求工作区干净且无同名 tag）；推送触发 `.github/workflows/windows-release.yml`，一次推送多个 tag 时只由最大语义版本构建并上传 `WinAppGuard-Setup-<version>.exe` 到 GitHub Release。
 
 - 流程：自动；工作流先运行版本与 tag 选择测试、校验源码版本与 tag 一致，再运行 `cargo test --workspace`、`cargo build --workspace --release` 与 Inno Setup 打包。
 - 凭据：GitHub Actions 使用 `GITHUB_TOKEN` 的 `contents: write` 发布 Release；安装包安装/升级服务仍需要管理员权限。

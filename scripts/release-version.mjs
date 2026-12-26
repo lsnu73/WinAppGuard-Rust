@@ -401,7 +401,7 @@ function prepareGitRelease(repositoryRoot, version, tag) {
 function commitAndTag(repositoryRoot, version, tag) {
   const files = Object.values(VERSION_FILES);
   runGit(repositoryRoot, ["add", "--", ...files]);
-  runGit(repositoryRoot, ["commit", "-m", `chore(release): v${version}`, "--", ...files]);
+  runGit(repositoryRoot, ["commit", "-m", `chore(release): 发布 v${version}`, "--", ...files]);
   if (tag) runGit(repositoryRoot, ["tag", `v${version}`]);
 }
 
@@ -439,7 +439,7 @@ export function runCli(args, repositoryRoot = root) {
 
   if (changed.length === 0) console.log(`版本已经是 ${version}`);
   else console.log(`已更新 ${changed.length} 个版本文件到 ${version}`);
-  if (options.commit) console.log(`已创建提交 chore(release): v${version}`);
+  if (options.commit) console.log(`已创建提交 chore(release): 发布 v${version}`);
   if (options.tag) console.log(`已创建 Tag v${version}`);
 }
 
