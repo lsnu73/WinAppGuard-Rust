@@ -11,7 +11,8 @@ use crate::refresh::{RefreshTask, UiRefreshScheduler};
 use crate::theme::{self, ThemeMode};
 use crate::tray::{TrayAction, TrayHandle};
 use crate::update::{
-    download_complete_message, new_version_message, up_to_date_message, ReleaseInfo,
+    download_complete_message, installer_starting_message, new_version_message,
+    up_to_date_message, ReleaseInfo,
     UpdateDownloadProgress, UpdateError,
 };
 use crate::ProtectedBootInfo;
@@ -513,6 +514,11 @@ struct UpdateDownloadMsg {
     result: Result<PathBuf, UpdateError>,
 }
 
+struct UpdateInstallMsg {
+    version: String,
+    result: Result<(), String>,
+}
+
 pub(crate) struct OpMsg {
     success: bool,
     message: String,
@@ -887,6 +893,10 @@ pub struct WagApp {
     update_check_rx: Receiver<UpdateCheckMsg>,
     update_download_tx: Sender<UpdateDownloadMsg>,
     update_download_rx: Receiver<UpdateDownloadMsg>,
+    update_install_tx: Sender<UpdateInstallMsg>,
+    update_install_rx: Receiver<UpdateInstallMsg>,
+    update_installing: bool,
+    quit_for_update: bool,
     update_checking: bool,
     update_release: Option<ReleaseInfo>,
     update_check_error: Option<String>,
@@ -958,6 +968,7 @@ impl WagApp {
         let (dns_monitor_tx, dns_monitor_rx) = mpsc::channel();
         let (update_check_tx, update_check_rx) = mpsc::channel();
         let (update_download_tx, update_download_rx) = mpsc::channel();
+        let (update_install_tx, update_install_rx) = mpsc::channel();
 
         Self {
             paths,
@@ -1194,6 +1205,10 @@ impl WagApp {
             update_check_rx,
             update_download_tx,
             update_download_rx,
+            update_install_tx,
+            update_install_rx,
+            update_installing: false,
+            quit_for_update: false,
             update_checking: false,
             update_release: None,
             update_check_error: None,
@@ -1372,6 +1387,11 @@ impl eframe::App for WagApp {
             self.request_manual_refresh(now_ms);
         }
         self.poll_background();
+        if self.quit_for_update {
+            self.quit_for_update = false;
+            self.allow_quit = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.flush_auto_save();
         self.maybe_update_system_theme(ui.ctx(), now_ms);
         self.maybe_start_refresh(now_ms);

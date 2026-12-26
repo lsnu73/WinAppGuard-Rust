@@ -461,6 +461,20 @@ pub(crate) fn download_complete_message(lang: Lang, version: &str) -> String {
     }
 }
 
+pub(crate) fn installer_starting_message(lang: Lang, version: &str) -> String {
+    match lang {
+        Lang::Zh => format!("更新包 v{version} 已下载，正在启动安装程序…"),
+        Lang::En => format!("Update v{version} downloaded. Launching installer…"),
+    }
+}
+
+pub(crate) fn installer_launch_error_message(lang: Lang, detail: &str) -> String {
+    match lang {
+        Lang::Zh => format!("启动安装程序失败：{detail}"),
+        Lang::En => format!("Failed to launch installer: {detail}"),
+    }
+}
+
 pub(crate) fn check_error_message(lang: Lang, error: &UpdateError) -> String {
     match error.kind {
         UpdateErrorKind::UnsupportedPlatform => match lang {
@@ -839,6 +853,14 @@ mod tests {
         assert_eq!(
             download_complete_message(Lang::Zh, "0.2.0"),
             "更新包 v0.2.0 下载完成"
+        );
+        assert_eq!(
+            installer_starting_message(Lang::Zh, "0.2.0"),
+            "更新包 v0.2.0 已下载，正在启动安装程序…"
+        );
+        assert_eq!(
+            installer_launch_error_message(Lang::En, "已取消管理员授权"),
+            "Failed to launch installer: 已取消管理员授权"
         );
     }
 }

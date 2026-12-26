@@ -20,7 +20,7 @@
 
 选择 A：发布工作流已经把 `WinAppGuard-Setup-<version>.exe` 上传到 GitHub Release，直接读取 `releases/latest` 与 `assets[].browser_download_url` 可保持单一发布来源。检查与下载由用户点击触发并在后台线程执行，不增加常驻线程；WinHTTP 限制超时、大小并检测中断，失败通过面板与通知提示。当时以占位地址避免提前写死错误仓库；仓库确定为 `lsnu73/WinAppGuard-Rust` 后，`crates/ui/src/update.rs:UPDATE_RELEASE_API_URL` 已替换为 `https://api.github.com/repos/lsnu73/WinAppGuard-Rust/releases/latest`，其余方案取舍不变。
 
-当需要安装包签名校验、增量更新或自动安装、或仓库地址迁移时，应重新评估更新源与地址配置方式。
+当需要安装包签名校验、增量更新或静默自动升级、或仓库地址迁移时，应重新评估更新源与地址配置方式。当前更新下载完成后自动启动交互式安装包并退出旧界面，不属于静默升级。
 
 ## 修订缘由
 

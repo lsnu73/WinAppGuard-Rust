@@ -217,6 +217,8 @@ impl WagApp {
             let current_version = env!("CARGO_PKG_VERSION");
             let checking = app.update_checking;
             let downloading = app.update_download_progress.is_some();
+            let installing = app.update_installing;
+            let update_busy = checking || downloading || installing;
             let progress_snapshot = app
                 .update_download_progress
                 .as_ref()
@@ -232,6 +234,7 @@ impl WagApp {
             );
             let mut start_check = false;
             let mut start_download = false;
+            let mut start_install: Option<(String, PathBuf)> = None;
             ui.add_space(12.0);
 
             design::panel(ui, |ui| {
@@ -319,7 +322,7 @@ impl WagApp {
                         };
                         if ui
                             .add_enabled_ui(
-                                !checking && !downloading,
+                                !update_busy,
                                 |ui| design::button(ui, check_label),
                             )
                             .inner
@@ -332,6 +335,26 @@ impl WagApp {
                                 let downloaded_current = downloaded
                                     .as_ref()
                                     .is_some_and(|(version, _)| version == &release.version);
+                                if downloaded_current && !installing {
+                                    if ui
+                                        .add_enabled_ui(
+                                            !update_busy,
+                                            |ui| {
+                                                design::primary_button(
+                                                    ui,
+                                                    lang.pick("立即安装", "Install now"),
+                                                )
+                                            },
+                                        )
+                                        .inner
+                                        .clicked()
+                                    {
+                                        if let Some((version, path)) = &downloaded {
+                                            start_install =
+                                                Some((version.clone(), path.clone()));
+                                        }
+                                    }
+                                }
                                 let button_label = if downloaded_current {
                                     lang.pick("重新下载更新", "Download again")
                                 } else {
@@ -339,7 +362,7 @@ impl WagApp {
                                 };
                                 if ui
                                     .add_enabled_ui(
-                                        !checking && !downloading,
+                                        !update_busy,
                                         |ui| design::button(ui, button_label),
                                     )
                                     .inner
@@ -386,6 +409,11 @@ impl WagApp {
                             ui.label(design::muted(crate::update::update_progress_label(
                                 lang, snapshot,
                             )));
+                        } else if installing {
+                            ui.add_space(6.0);
+                            ui.label(design::muted(
+                                crate::update::installer_starting_message(lang, &release.version),
+                            ));
                         } else if let Some((version, path)) = &downloaded {
                             if version == &release.version {
                                 design::chip(
@@ -401,8 +429,8 @@ impl WagApp {
                         }
                     } else if !checking && check_error.is_none() {
                         ui.label(design::muted(lang.pick(
-                            "检查新版本并在下载后运行安装包升级。",
-                            "Check for a new version and run the installer after downloading.",
+                            "检查新版本并在下载后自动启动安装程序升级。",
+                            "Check for a new version; the installer launches automatically after download.",
                         )));
                     }
                 });
@@ -412,6 +440,9 @@ impl WagApp {
             }
             if start_download {
                 app.spawn_update_download();
+            }
+            if let Some((version, path)) = start_install {
+                app.spawn_update_install(version, path);
             }
         }
 

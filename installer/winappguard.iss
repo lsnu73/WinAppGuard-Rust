@@ -26,6 +26,9 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
+CloseApplications=force
+CloseApplicationsFilter=ui.exe
+RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -48,8 +51,44 @@ Filename: "{app}\svc.exe"; Parameters: "--start-service"; StatusMsg: "Starting W
 Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent runascurrentuser
 
 [Code]
+function GetWindowThreadProcessId(hWnd: HWND; var lpdwProcessId: DWORD): DWORD;
+  external 'GetWindowThreadProcessId@user32.dll stdcall';
+function OpenProcess(dwDesiredAccess: DWORD; bInheritHandle: BOOL; dwProcessId: DWORD): HANDLE;
+  external 'OpenProcess@kernel32.dll stdcall';
+function TerminateProcess(hProcess: HANDLE; uExitCode: UINT): BOOL;
+  external 'TerminateProcess@kernel32.dll stdcall';
+function CloseHandle(hObject: HANDLE): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
 var
   RemoveUserData: Boolean;
+
+procedure TerminateRunningUi;
+var
+  Wnd: HWND;
+  Pid: DWORD;
+  Proc: HANDLE;
+  Attempt: Integer;
+begin
+  { 界面已提权且会拦截 WM_CLOSE 弹关闭确认，Restart Manager 默认关闭可能失败，这里按窗口标题精确终止 }
+  for Attempt := 1 to 10 do
+  begin
+    Wnd := FindWindowByWindowName('WinAppGuard');
+    if Wnd = 0 then
+      Exit;
+    Pid := 0;
+    GetWindowThreadProcessId(Wnd, Pid);
+    if Pid = 0 then
+      Exit;
+    Proc := OpenProcess($0001, False, Pid);
+    if Proc <> 0 then
+    begin
+      TerminateProcess(Proc, 1);
+      CloseHandle(Proc);
+    end;
+    Sleep(200);
+  end;
+end;
 
 function InitializeUninstall(): Boolean;
 var
@@ -112,5 +151,6 @@ var
 begin
   if ServiceInstalled then
     Exec('net.exe', 'stop WinAppGuardSvc /y', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  TerminateRunningUi;
   Result := '';
 end;

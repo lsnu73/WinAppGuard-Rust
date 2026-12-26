@@ -333,11 +333,28 @@ impl WagApp {
                     let message = download_complete_message(self.lang, &msg.version);
                     self.update_download_error = None;
                     self.notify_page_error("settings.update_download", None);
-                    self.update_downloaded = Some((msg.version, path));
+                    self.update_downloaded = Some((msg.version.clone(), path.clone()));
                     self.push_toast(true, message);
+                    self.spawn_update_install(msg.version, path);
                 }
                 Err(err) => {
                     let message = crate::update::download_error_message(self.lang, &err);
+                    self.update_download_error = Some(message.clone());
+                    self.notify_page_error("settings.update_download", Some(message));
+                }
+            }
+        }
+        while let Ok(msg) = self.update_install_rx.try_recv() {
+            self.update_installing = false;
+            match msg.result {
+                Ok(()) => {
+                    self.update_download_error = None;
+                    self.notify_page_error("settings.update_download", None);
+                    self.push_toast(true, installer_starting_message(self.lang, &msg.version));
+                    self.quit_for_update = true;
+                }
+                Err(err) => {
+                    let message = crate::update::installer_launch_error_message(self.lang, &err);
                     self.update_download_error = Some(message.clone());
                     self.notify_page_error("settings.update_download", Some(message));
                 }

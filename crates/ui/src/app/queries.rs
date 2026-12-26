@@ -551,7 +551,10 @@ impl WagApp {
     }
 
     pub(crate) fn spawn_update_check(&mut self) {
-        if self.update_checking || self.update_download_progress.is_some() {
+        if self.update_checking
+            || self.update_download_progress.is_some()
+            || self.update_installing
+        {
             return;
         }
         self.update_checking = true;
@@ -586,7 +589,7 @@ impl WagApp {
     }
 
     pub(crate) fn spawn_update_download(&mut self) {
-        if self.update_download_progress.is_some() {
+        if self.update_download_progress.is_some() || self.update_installing {
             return;
         }
         let Some(release) = self.update_release.clone() else {
@@ -630,6 +633,36 @@ impl WagApp {
                 .pick(
                     "下载更新失败：无法创建更新下载线程",
                     "Update download failed: could not start thread",
+                )
+                .to_string();
+            self.update_download_error = Some(message.clone());
+            self.notify_page_error("settings.update_download", Some(message));
+        }
+    }
+
+    pub(crate) fn spawn_update_install(&mut self, version: String, path: PathBuf) {
+        if self.update_installing || self.update_download_progress.is_some() {
+            return;
+        }
+        self.update_installing = true;
+        self.update_download_error = None;
+        self.notify_page_error("settings.update_download", None);
+        let tx = self.update_install_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ui-update-install".to_string())
+            .spawn(move || {
+                let result = crate::shell_ops::launch_installer(&path);
+                let _ = tx.send(UpdateInstallMsg { version, result });
+                request_ui_repaint();
+            })
+            .is_ok();
+        if !spawned {
+            self.update_installing = false;
+            let message = self
+                .lang
+                .pick(
+                    "启动安装程序失败：无法创建安装线程",
+                    "Failed to launch installer: could not start thread",
                 )
                 .to_string();
             self.update_download_error = Some(message.clone());
