@@ -7,9 +7,9 @@ use protected::{
 use std::process::Command;
 use std::sync::Arc;
 use svc::scm::{
-    install_service, is_service_installed, is_service_not_installed_error, run_service_dispatcher,
-    service_is_running, set_service_owner_only_dacl, start_service, stop_service,
-    uninstall_service, update_service_image_path, DispatcherOutcome,
+    install_service, is_service_installed, is_service_not_installed_error, reset_service_default_dacl,
+    run_service_dispatcher, service_is_running, set_service_owner_only_dacl, start_service,
+    stop_service, uninstall_service, update_service_image_path, DispatcherOutcome,
 };
 use svc::{run_console, selftest};
 
@@ -41,6 +41,8 @@ fn main() {
         Some("--recover") => report(recover_all()),
         Some("--start-service") => report(start_service()),
         Some("--stop-service") => report(stop_service()),
+        Some("--enable-protected-mode") => report(enable_protected_mode_interactive()),
+        Some("--disable-protected-mode") => report(disable_protected_mode_interactive()),
         Some("--elevated-ipc") => {
             if args.len() >= 3 {
                 init_global_signer_for_protected();
@@ -684,6 +686,56 @@ fn remove_run_entry(messages: &mut Vec<String>) {
     }
 }
 
+fn enable_protected_mode_interactive() -> Result<String, String> {
+    if !is_current_process_elevated() {
+        return Err("开启受保护模式需要管理员权限。".to_string());
+    }
+    let mut messages = Vec::new();
+    if !is_service_installed() {
+        messages.push(install_with_options(true, false)?);
+    } else {
+        messages.push(repair_installation(false)?);
+    }
+    if !service_is_running() {
+        match start_service() {
+            Ok(message) => messages.push(message),
+            Err(err) => messages.push(format!("提示：服务启动失败: {err}")),
+        }
+    }
+    Ok(messages.join("\n"))
+}
+
+fn disable_protected_mode_interactive() -> Result<String, String> {
+    if !is_current_process_elevated() {
+        return Err("关闭受保护模式需要管理员权限。".to_string());
+    }
+    let paths = AppPaths::from_env();
+    let mut messages = Vec::new();
+    let was_running = service_is_running();
+    if was_running {
+        match stop_service() {
+            Ok(message) => messages.push(message),
+            Err(err) => messages.push(format!("提示：停止服务失败: {err}")),
+        }
+    }
+    if is_service_installed() {
+        messages.push(reset_service_default_dacl()?);
+    }
+    let store = ProtectedStore::from_data_dir(paths.service_data_dir());
+    match store.remove() {
+        Ok(true) => messages.push("已删除受保护模式配置与所有者密钥".to_string()),
+        Ok(false) => messages.push("受保护模式未初始化".to_string()),
+        Err(err) => return Err(format!("删除受保护模式配置/密钥失败: {err}")),
+    }
+    if was_running {
+        match start_service() {
+            Ok(message) => messages.push(message),
+            Err(err) => messages.push(format!("提示：服务重启失败: {err}")),
+        }
+    }
+    Ok(messages.join("\n"))
+}
+
 fn uninstall_with_options(keep_data: bool) -> Result<String, String> {
     let paths = AppPaths::from_env();
     let mut messages = Vec::new();
@@ -838,6 +890,8 @@ fn print_usage() {
     println!("  --recover            清理本程序留下的服务/WFP/密钥/数据（需管理员）");
     println!("  --start-service      启动 Windows 服务（需管理员）");
     println!("  --stop-service       停止 Windows 服务（需管理员）");
+    println!("  --enable-protected-mode  以当前登录账户为所有者开启受保护模式（需管理员）");
+    println!("  --disable-protected-mode 关闭受保护模式并删除密钥、恢复服务默认权限（需管理员/所有者）");
     println!("  --elevated-ipc <请求文件> <响应文件>  提权助手：读取请求并经控制面发送");
     println!("  --allow-owner-mismatch  提权账户与当前交互登录账户不同时仍继续（所有者=提权账户，需显式确认）");
     println!("  --version            显示版本");

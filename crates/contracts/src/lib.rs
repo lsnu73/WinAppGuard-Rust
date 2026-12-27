@@ -65,7 +65,7 @@ pub const SERVICE_DISPLAY_NAME: &str = "WinAppGuard 防护服务";
 
 /// 服务描述。
 pub const SERVICE_DESCRIPTION: &str =
-    "维护 WinAppGuard 的 WFP 规则与检测记录。停掉它不会删除已有规则。";
+    "WinAppGuard 的核心后台防护服务，是 WinAppGuard 防火墙的正常组成部分，不是病毒或恶意软件，请勿禁用或删除。它负责把允许/阻止规则写入 Windows 过滤平台（WFP）并持续执行，提供默认拒绝的白名单防火墙、首次联网询问、进程联网权限管理、连接与流量统计、安全检测与日志记录等功能。停止该服务后，白名单默认拦截、首次联网询问、运行期封禁与记录统计将停止工作。";
 
 /// 服务数据目录名（位于 `%ProgramData%` 下）与界面数据目录名（位于 `%LOCALAPPDATA%` 下）。
 pub const DATA_DIR_NAME: &str = "WinAppGuard";

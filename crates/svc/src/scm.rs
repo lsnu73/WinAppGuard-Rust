@@ -38,6 +38,8 @@ const WRITE_DAC: u32 = 0x0004_0000;
 const SERVICE_DACL_SYSTEM_FULL: &str = "GA";
 const SERVICE_DACL_ADMIN_MASK: &str = "0x20014";
 const SERVICE_NOT_INSTALLED_MARKER: &str = "ERROR_SERVICE_DOES_NOT_EXIST";
+/// Windows 新建服务的默认服务对象 DACL，关闭受保护模式时恢复。
+pub const DEFAULT_SERVICE_DACL_SDDL: &str = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)";
 
 /// 生成服务对象 DACL 的 SDDL（对齐 C# `ServiceSecurity.TrySetOwnerOnlyDacl`）：
 /// `D:(A;;GA;;;SY)(A;;GA;;;{owner})(A;;0x20014;;;BA)`。
@@ -162,6 +164,9 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
                 ),
             );
             log.info("WAG-SVC-011", "服务已进入 RUNNING 状态");
+            if let Err(err) = refresh_service_description() {
+                log.warn("WAG-SVC-015", format!("刷新服务描述失败: {err}"));
+            }
             WaitForSingleObject(event, INFINITE);
             log.info("WAG-SVC-012", "收到 SCM 停止请求");
             report_status(
@@ -397,6 +402,30 @@ pub fn install_service() -> Result<String, String> {
     Ok(format!("服务 {SERVICE_NAME} 安装成功，二进制路径: {bin}"))
 }
 
+/// 更新已安装服务的描述（升级后服务启动时尽力刷新，失败不影响服务运行）。
+pub fn refresh_service_description() -> Result<(), String> {
+    let scm = open_scm()?;
+    let svc = open_service(&scm, SERVICE_CHANGE_CONFIG)?;
+    let mut desc_wide = to_wide(SERVICE_DESCRIPTION);
+    let description = SERVICE_DESCRIPTIONW {
+        lpDescription: desc_wide.as_mut_ptr(),
+    };
+    // SAFETY: svc 有效，description 指向有效宽字符串。
+    let ok = unsafe {
+        ChangeServiceConfig2W(
+            svc.0,
+            SERVICE_CONFIG_DESCRIPTION,
+            &description as *const _ as *const c_void,
+        )
+    };
+    if ok == 0 {
+        // SAFETY: 无前置条件。
+        let code = unsafe { GetLastError() };
+        return Err(format!("更新服务描述失败: {}", win32_error(code)));
+    }
+    Ok(())
+}
+
 /// 为服务设置失败重启动作：5s、30s、60s 后重启，重置周期 1 天。
 fn apply_failure_actions(svc: &ScHandle) -> Result<(), String> {
     let mut actions = [
@@ -482,6 +511,26 @@ pub fn update_service_image_path() -> Result<String, String> {
         );
     }
     Ok(format!("服务 {SERVICE_NAME} 二进制路径已更新为: {bin}"))
+}
+
+/// 将服务对象 DACL 恢复为 Windows 默认服务权限（关闭受保护模式用）。
+pub fn reset_service_default_dacl() -> Result<String, String> {
+    let sd = wfp::dacl::parse_sddl(DEFAULT_SERVICE_DACL_SDDL)
+        .ok_or_else(|| "无法构造默认服务安全描述符".to_string())?;
+    let scm = open_scm()?;
+    let svc = open_service(&scm, WRITE_DAC | READ_CONTROL)?;
+    // SAFETY: svc 有效，sd 在调用期间存活。
+    let ok = unsafe { SetServiceObjectSecurity(svc.0, DACL_SECURITY_INFORMATION, sd.as_ptr()) };
+    if ok == 0 {
+        // SAFETY: 无前置条件。
+        let code = unsafe { GetLastError() };
+        return Err(format!(
+            "恢复服务默认 DACL 失败: {}。{}",
+            win32_error(code),
+            admin_hint()
+        ));
+    }
+    Ok(format!("服务 {SERVICE_NAME} 权限已恢复为默认"))
 }
 
 /// 将服务对象 DACL 设置为仅 SYSTEM 与所有者完全控制、Administrators 仅查询状态/启动
@@ -596,6 +645,7 @@ mod tests {
             wfp::dacl::parse_sddl(&sddl).is_some(),
             "SDDL 应能被 Windows 安全描述符解析器接受"
         );
+        assert!(wfp::dacl::parse_sddl(DEFAULT_SERVICE_DACL_SDDL).is_some());
     }
 
     #[test]
