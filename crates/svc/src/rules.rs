@@ -21,6 +21,10 @@ use windows_sys::core::GUID;
 
 const RULES_SCHEMA: u32 = 1;
 
+/// 首次联网弹窗决策创建的规则统一归入两个分组，便于在规则页集中管理。
+pub const FIRST_REQUEST_ALLOW_GROUP: &str = "首次联网允许";
+pub const FIRST_REQUEST_BLOCK_GROUP: &str = "首次联网禁止";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleSummary {
     pub block_rule_count: u32,

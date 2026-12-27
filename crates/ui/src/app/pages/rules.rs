@@ -76,11 +76,12 @@ fn render_general_tab(
             lang.pick("留空时自动生成", "Generated automatically when empty"),
             72.0,
             |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut editor.name)
-                        .hint_text(lang.pick("留空自动生成", "Generated if empty"))
-                        .char_limit(80)
-                        .desired_width(ui.available_width()),
+                design::singleline_input_limit(
+                    ui,
+                    &mut editor.name,
+                    lang.pick("留空自动生成", "Generated if empty"),
+                    ui.available_width(),
+                    80,
                 );
             },
         );
@@ -91,12 +92,13 @@ fn render_general_tab(
             "",
             72.0,
             |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut editor.comment)
-                        .hint_text(lang.pick("可选", "Optional"))
-                        .desired_rows(2)
-                        .char_limit(500)
-                        .desired_width(ui.available_width()),
+                design::multiline_input(
+                    ui,
+                    &mut editor.comment,
+                    lang.pick("可选", "Optional"),
+                    ui.available_width(),
+                    2,
+                    Some(500),
                 );
             },
         );
@@ -162,11 +164,12 @@ fn render_general_tab(
                         }
                     });
                 if editor.custom_group {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut editor.group)
-                            .hint_text(lang.pick("新分组名称", "New group name"))
-                            .char_limit(40)
-                            .desired_width(180.0),
+                    design::singleline_input_limit(
+                        ui,
+                        &mut editor.group,
+                        lang.pick("新分组名称", "New group name"),
+                        180.0,
+                        40,
                     );
                 }
             },
@@ -232,11 +235,12 @@ fn render_ip_rows(ui: &mut egui::Ui, values: &mut Vec<String>, lang: Lang) {
     for (index, value) in values.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 70.0).max(120.0);
-            let response = ui.add(
-                egui::TextEdit::singleline(value)
-                    .hint_text(lang.pick("IP、CIDR 或起止范围", "IP, CIDR or range"))
-                    .char_limit(96)
-                    .desired_width(width),
+            let response = design::singleline_input_limit(
+                ui,
+                value,
+                lang.pick("IP、CIDR 或起止范围", "IP, CIDR or range"),
+                width,
+                96,
             );
             if response.changed() {
                 value.retain(|c| {
@@ -337,21 +341,23 @@ fn render_rules_tab(ui: &mut egui::Ui, editor: &mut RuleEditorState, lang: Lang)
                                 ui.selectable_value(&mut row.protocol, "tcp".to_string(), "TCP");
                                 ui.selectable_value(&mut row.protocol, "udp".to_string(), "UDP");
                             });
-                        let from_response = ui.add(
-                            egui::TextEdit::singleline(&mut row.from)
-                                .hint_text(lang.pick("端口", "Port"))
-                                .char_limit(5)
-                                .desired_width(64.0),
+                        let from_response = design::singleline_input_limit(
+                            ui,
+                            &mut row.from,
+                            lang.pick("端口", "Port"),
+                            80.0,
+                            5,
                         );
                         if from_response.changed() {
                             row.from.retain(|c| c.is_ascii_digit());
                         }
                         ui.label("-");
-                        let to_response = ui.add(
-                            egui::TextEdit::singleline(&mut row.to)
-                                .hint_text(lang.pick("到", "To"))
-                                .char_limit(5)
-                                .desired_width(64.0),
+                        let to_response = design::singleline_input_limit(
+                            ui,
+                            &mut row.to,
+                            lang.pick("到", "To"),
+                            80.0,
+                            5,
                         );
                         if to_response.changed() {
                             row.to.retain(|c| c.is_ascii_digit());
@@ -621,13 +627,14 @@ impl WagApp {
                 }
             });
             design::panel_toolbar(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut rule_search)
-                        .hint_text(lang.pick(
-                            "搜索规则、程序、IP、端口或分组",
-                            "Search rules, programs, IPs, ports or groups",
-                        ))
-                        .desired_width(220.0),
+                design::singleline_input(
+                    ui,
+                    &mut rule_search,
+                    lang.pick(
+                        "搜索规则、程序、IP、端口或分组",
+                        "Search rules, programs, IPs, ports or groups",
+                    ),
+                    220.0,
                 );
                 ui.label(lang.pick("动作", "Action"));
                 egui::ComboBox::from_id_salt("rule_action_filter")
@@ -820,14 +827,9 @@ impl WagApp {
                     |rule, response| {
                         response.container_context_menu(|ui| {
                             ui.set_min_width(170.0);
-                            let is_policy = rule.kind == "policy";
                             if ui
-                                .add_enabled(
-                                    is_policy,
-                                    egui::Button::new(lang.pick("编辑规则", "Edit rule")),
-                                )
+                                .button(lang.pick("编辑规则", "Edit rule"))
                                 .clicked()
-                                && is_policy
                             {
                                 edit_request = Some(rule.clone());
                                 ui.close();
@@ -1159,13 +1161,14 @@ impl WagApp {
                     });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut picker_search)
-                                .hint_text(lang.pick(
-                                    "按进程名、PID 或路径搜索",
-                                    "Search by name, PID or path",
-                                ))
-                                .desired_width(280.0),
+                        design::singleline_input(
+                            ui,
+                            &mut picker_search,
+                            lang.pick(
+                                "按进程名、PID 或路径搜索",
+                                "Search by name, PID or path",
+                            ),
+                            280.0,
                         );
                         if design::button(ui, lang.pick("刷新", "Refresh")).clicked() {
                             refresh_picker = true;

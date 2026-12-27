@@ -615,6 +615,7 @@
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].action, "allow");
         assert!(rules[0].remote_ip.is_none());
+        assert_eq!(rules[0].group, FIRST_REQUEST_ALLOW_GROUP);
 
         // 拒绝联网：移除旧 allow，不创建任何黑名单规则
         manager
@@ -636,6 +637,7 @@
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].action, "allow");
         assert_eq!(rules[0].remote_ip.as_deref(), Some("203.0.113.6"));
+        assert_eq!(rules[0].group, FIRST_REQUEST_ALLOW_GROUP);
 
         // 再切换到 block：清理目标 allow，写入整程序禁止权限标记
         manager
@@ -645,6 +647,7 @@
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].action, "block");
         assert!(rules[0].remote_ip.is_none());
+        assert_eq!(rules[0].group, FIRST_REQUEST_BLOCK_GROUP);
         assert!(manager.blocks_program_any(&exe));
         assert!(!manager.allows_program_any(&exe));
 
@@ -856,6 +859,89 @@
         backend.set_fail_rule_present(false);
         assert_eq!(manager.check_tamper(), 0);
         assert_eq!(backend.state().applied.len(), 1);
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn save_policy_can_replace_program_rule_with_policy_rule() {
+        let (base, paths, log) = temp_paths("replace-program");
+        let backend = MemoryBackend::new();
+        let manager = RuleManager::new(&paths, log, Arc::new(backend.clone()));
+        let (dir, exe) = temp_exe("replace-program", "Blocked.exe");
+        manager
+            .add_program(
+                &exe,
+                RuleAction::Block,
+                RuleExpiry::Never,
+                RuleScope::ANY,
+                "auto",
+            )
+            .unwrap();
+        let old = manager.list().rules.into_iter().next().unwrap();
+        assert_eq!(old.kind, "program");
+        let request = contracts::RulePolicyRequest {
+            replace_name: Some(old.name.clone()),
+            name: Some(old.name.clone()),
+            comment: Some("edited".to_string()),
+            action: "block".to_string(),
+            direction: "outbound".to_string(),
+            all_programs: false,
+            programs: vec![exe.clone()],
+            remote_ips: Vec::new(),
+            exclude_ips: Vec::new(),
+            scopes: Vec::new(),
+            expiry: Some("permanent".to_string()),
+            group: "首次联网禁止".to_string(),
+        };
+        let result = manager.save_policy(&request).unwrap();
+        assert_eq!(result.affected, 2);
+        let view = manager.list();
+        assert_eq!(view.rules.len(), 1);
+        assert_eq!(view.rules[0].kind, "policy");
+        assert_eq!(view.rules[0].name, old.name);
+        assert_eq!(view.rules[0].comment, "edited");
+        assert_eq!(view.rules[0].group, "首次联网禁止");
+        assert!(manager.blocks_program_any(&exe));
+        assert!(backend
+            .state()
+            .removed
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&old.name)));
+
+        // 编辑旧 IP 规则：转换为全软件策略规则并移除旧规则
+        manager
+            .add_ip("198.51.100.7", RuleExpiry::Never, "ip-group")
+            .unwrap();
+        let ip_rule = manager
+            .list()
+            .rules
+            .into_iter()
+            .find(|rule| rule.kind == "ip")
+            .unwrap();
+        let ip_request = contracts::RulePolicyRequest {
+            replace_name: Some(ip_rule.name.clone()),
+            name: Some("所有软件阻止 198.51.100.7".to_string()),
+            comment: None,
+            action: "block".to_string(),
+            direction: "outbound".to_string(),
+            all_programs: true,
+            programs: Vec::new(),
+            remote_ips: vec!["198.51.100.7".to_string()],
+            exclude_ips: Vec::new(),
+            scopes: Vec::new(),
+            expiry: Some("permanent".to_string()),
+            group: "ip-group".to_string(),
+        };
+        manager.save_policy(&ip_request).unwrap();
+        let view = manager.list();
+        assert!(view.rules.iter().all(|rule| rule.kind == "policy"));
+        assert!(view.rules.iter().any(|rule| {
+            rule.kind == "policy"
+                && rule.all_programs
+                && rule.remote_ips == vec!["198.51.100.7".to_string()]
+        }));
 
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(base);

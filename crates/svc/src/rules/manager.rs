@@ -1,5 +1,6 @@
 use super::*;
 
+
 impl RuleManager {
 pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) -> Self {
         let store = JsonStateFile::new(paths.service_state_file("rules-state.json"), RULES_SCHEMA);
@@ -459,7 +460,7 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
                     RuleAction::Allow,
                     RuleExpiry::Never,
                     RuleScope::ANY,
-                    "",
+                    FIRST_REQUEST_ALLOW_GROUP,
                 )?);
             }
             "allow_target" => {
@@ -469,7 +470,7 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
                     target.as_deref().unwrap_or(""),
                     RuleExpiry::Never,
                     RuleScope::ANY,
-                    "",
+                    FIRST_REQUEST_ALLOW_GROUP,
                 )?);
             }
             "block" => {
@@ -481,7 +482,7 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
                         RuleAction::Block,
                         RuleExpiry::Never,
                         RuleScope::ANY,
-                        "",
+                        FIRST_REQUEST_BLOCK_GROUP,
                     )?);
                 }
             }
@@ -636,39 +637,38 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
             }
         }
         let old_rule = match replace_name {
-            Some(name) => {
-                let old = core
-                    .book
+            Some(name) => Some(
+                core.book
                     .find(name)
                     .cloned()
-                    .ok_or_else(|| RuleError::NotFound(format!("没有找到规则：{name}")))?;
-                if !old.is_policy() {
-                    return Err(RuleError::Invalid(
-                        "只能编辑由规则页创建的策略规则。".to_string(),
-                    ));
-                }
-                if old.name.eq_ignore_ascii_case(&rule.name) {
-                    None
-                } else {
-                    Some(old)
-                }
-            }
+                    .ok_or_else(|| RuleError::NotFound(format!("没有找到规则：{name}")))?,
+            ),
             None => core.book.find(&rule.name).cloned(),
         };
+        // 编辑旧式程序/IP 规则时允许替换为策略规则；同名策略规则仍按覆盖处理。
+        let old_rule_for_cleanup = match (&old_rule, replace_name.is_some()) {
+            (Some(old), true) => {
+                if old.name.eq_ignore_ascii_case(&rule.name) && old.is_policy() {
+                    None
+                } else {
+                    Some(old.clone())
+                }
+            }
+            (Some(old), false) if !old.name.eq_ignore_ascii_case(&rule.name) => Some(old.clone()),
+            _ => None,
+        };
         let mut working = core.book.clone();
-        if let Some(old) = &old_rule {
+        if let Some(old) = &old_rule_for_cleanup {
             if !old.name.eq_ignore_ascii_case(&rule.name) {
                 let _ = working.delete_by_name(&old.name);
             }
         }
         working.upsert(rule.clone());
         self.backend.apply_rule(&rule).map_err(RuleError::Backend)?;
-        if let Some(old) = &old_rule {
-            if !old.name.eq_ignore_ascii_case(&rule.name) {
-                if let Err(err) = self.backend.remove_rule(old) {
-                    let _ = self.backend.remove_rule(&rule);
-                    return Err(RuleError::Backend(err));
-                }
+        if let Some(old) = &old_rule_for_cleanup {
+            if let Err(err) = self.backend.remove_rule(old) {
+                let _ = self.backend.remove_rule(&rule);
+                return Err(RuleError::Backend(err));
             }
         }
         self.commit(&mut core, working)?;
@@ -694,7 +694,7 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
             ),
         );
         Ok(RuleWriteResult {
-            affected: 1 + usize::from(old_rule.is_some()),
+            affected: 1 + usize::from(old_rule_for_cleanup.is_some()),
             skipped: 0,
             failed: 0,
             message: if conflicts.is_empty() {

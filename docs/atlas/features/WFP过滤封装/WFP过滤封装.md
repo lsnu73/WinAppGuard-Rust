@@ -89,3 +89,4 @@
 - [WFP事件进程路径为NT设备路径需先转盘符](../../pitfalls/WFP事件进程路径为NT设备路径需先转盘符.md) —— 事件 `appId` 为 `\Device\HarddiskVolumeN\...`，直接 `std::path::absolute` 会生成不存在的 `C:\device\...` 路径，解析时必须先经 `normalize_process_path`。
 - [IPv4过滤条件字节序颠倒导致局域网放行匹配公网](../../pitfalls/IPv4过滤条件字节序颠倒导致局域网放行匹配公网.md) —— IPv4 `FWP_UINT32` 条件必须按网络序数值编码，`from_ne_bytes` 会把 `10/8` 放大成几乎覆盖全部 IPv4 的放行范围。
 - [目标IP规则需程序与远端地址双条件](../../pitfalls/目标IP规则需程序与远端地址双条件.md) —— 程序+目标需双条件过滤器，并依赖默认拦截会话阻止其余流量。
+- [动态会话自建子层导致其他会话写入返回FWP_E_WRONG_SESSION](../../pitfalls/动态会话自建子层导致其他会话写入返回FWP_E_WRONG_SESSION.md) —— 动态会话需要兜底创建子层时必须经临时非动态会话创建静态子层，否则其他动态会话写入返回 `FWP_E_WRONG_SESSION`。
