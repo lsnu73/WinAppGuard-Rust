@@ -500,16 +500,51 @@ pub(crate) fn load_rule_editor(editor: &mut RuleEditorState, rule: &RuleDto) {
     } else {
         "allow".to_string()
     };
-    editor.direction = if rule.direction.trim().is_empty() {
-        "outbound".to_string()
-    } else {
-        rule.direction.clone()
-    };
-    editor.all_programs = rule.all_programs;
-    editor.programs = rule.programs.clone();
-    editor.remote_ips = rule.remote_ips.clone();
-    editor.exclude_ips = rule.exclude_ips.clone();
-    editor.port_rows = port_rows_from_scopes(&rule.scopes);
+    let kind = rule.kind.trim().to_ascii_lowercase();
+    match kind.as_str() {
+        "program" => {
+            editor.direction = "outbound".to_string();
+            editor.all_programs = false;
+            editor.programs = if rule.value.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![rule.value.clone()]
+            };
+            editor.remote_ips = rule
+                .remote_ip
+                .clone()
+                .filter(|ip| !ip.trim().is_empty())
+                .into_iter()
+                .collect();
+            editor.exclude_ips = Vec::new();
+            let scope = rule.scope.trim();
+            editor.port_rows = if scope.is_empty() {
+                Vec::new()
+            } else {
+                port_rows_from_scopes(&[scope.to_string()])
+            };
+        }
+        "ip" => {
+            editor.direction = "outbound".to_string();
+            editor.all_programs = true;
+            editor.programs = Vec::new();
+            editor.remote_ips = vec![rule.value.clone()];
+            editor.exclude_ips = Vec::new();
+            editor.port_rows = Vec::new();
+        }
+        _ => {
+            editor.direction = if rule.direction.trim().is_empty() {
+                "outbound".to_string()
+            } else {
+                rule.direction.clone()
+            };
+            editor.all_programs = rule.all_programs;
+            editor.programs = rule.programs.clone();
+            editor.remote_ips = rule.remote_ips.clone();
+            editor.exclude_ips = rule.exclude_ips.clone();
+            editor.port_rows = port_rows_from_scopes(&rule.scopes);
+        }
+    }
     editor.group = rule.group.clone();
     editor.custom_group = false;
 }
@@ -1287,4 +1322,194 @@ pub(crate) fn program_state_label(state: &str, lang: Lang) -> &'static str {
         "allowed" => lang.pick("已允许", "Allowed"),
         _ => lang.pick("仅观察", "Observed"),
     }
+}
+
+pub(crate) fn ip_privacy_notice(lang: Lang) -> &'static str {
+    lang.pick(
+        "隐私提示：开启后，程序只会把公网 IP 发送到 ipwho.is:443（HTTPS，查询地理位置/运营商/经纬度）与 whois.cymru.com:43（TCP，查询 ASN/网段）；私有、回环、链路本地、组播等地址绝不会发送。地图在本地离线绘制，不产生额外请求。默认关闭，关闭时不会产生任何网络流量。",
+        "Privacy: when enabled, only public IPs are sent to ipwho.is:443 (HTTPS, for geolocation/ISP/coordinates) and whois.cymru.com:43 (TCP, for ASN/prefix); private, loopback, link-local and multicast addresses are never sent. The map is drawn locally offline with no extra requests. Off by default with zero network traffic.",
+    )
+}
+
+pub(crate) fn service_offline_help(lang: Lang) -> &'static str {
+    lang.pick(
+        "防火墙规则由后台服务 WinAppGuardSvc 执行。服务可能被手动停止、异常退出或尚未安装。\n点击“启动服务”可直接尝试重新启动（会请求管理员权限）。\n若提示服务未安装，请重新运行 WinAppGuard 安装程序；若服务反复离线，可查看设置页中的服务日志目录排查原因。",
+        "Firewall rules are enforced by the WinAppGuardSvc background service. It may have been stopped, crashed, or not installed.\nClick \"Start service\" to try starting it directly (administrator permission is requested).\nIf the service is not installed, run the WinAppGuard installer again; if it keeps going offline, check the service log directory shown on the Settings page.",
+    )
+}
+
+pub(crate) struct ConfigExportSnapshot<'a> {
+    pub language: &'a str,
+    pub theme_mode: &'a str,
+    pub ip_geolocation_enabled: bool,
+    pub close_action: Option<&'a str>,
+    pub autostart_enabled: bool,
+    pub run_as_admin_enabled: bool,
+    pub firewall_enabled: bool,
+    pub firewall_allow_lan: bool,
+    pub rules_allow_json: Option<&'a str>,
+    pub rules_block_json: Option<&'a str>,
+    pub exported_utc: &'a str,
+    pub app_version: &'a str,
+    pub warnings: Vec<String>,
+}
+
+pub(crate) fn config_export_file_name(timestamp: &str) -> String {
+    let sanitized: String = timestamp
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("winappguard-export-{sanitized}.json")
+}
+
+pub(crate) fn ensure_json_extension(path: &Path) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+    {
+        path.to_path_buf()
+    } else {
+        let mut value = path.as_os_str().to_os_string();
+        value.push(".json");
+        PathBuf::from(value)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImportedConfig {
+    pub language: String,
+    pub theme_mode: ThemeMode,
+    pub ip_geolocation_enabled: bool,
+    pub close_action: Option<CloseAction>,
+    pub autostart_enabled: bool,
+    pub run_as_admin: bool,
+    pub firewall_enabled: bool,
+    pub firewall_allow_lan: bool,
+    pub rules_allow_json: Option<String>,
+    pub rules_block_json: Option<String>,
+}
+
+pub(crate) fn parse_config_export(json: &str) -> Result<ImportedConfig, String> {
+    let root: Value = serde_json::from_str(json).map_err(|err| format!("无法解析导出文件: {err}"))?;
+    let format = root
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if format != "WinAppGuard.Export" {
+        return Err("文件格式不是 WinAppGuard.Export。".to_string());
+    }
+    let version = root.get("version").and_then(Value::as_u64).unwrap_or(0);
+    if version != 1 {
+        return Err(format!("不支持的导出文件版本：{version}"));
+    }
+    let config = root
+        .get("config")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "导出文件缺少 config 配置。".to_string())?;
+    let language = config
+        .get("language")
+        .and_then(Value::as_str)
+        .unwrap_or("zh")
+        .to_string();
+    let theme_mode = match config.get("themeMode").and_then(Value::as_str) {
+        Some("light") => ThemeMode::Light,
+        Some("dark") => ThemeMode::Dark,
+        _ => ThemeMode::Auto,
+    };
+    let ip_geolocation_enabled = config
+        .get("ipGeolocationEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let close_action = match config.get("closeAction").and_then(Value::as_str) {
+        Some("minimize_to_tray") => Some(CloseAction::MinimizeToTray),
+        Some("close") => Some(CloseAction::Close),
+        Some("exit_directly") => Some(CloseAction::ExitDirectly),
+        _ => None,
+    };
+    let autostart_enabled = config
+        .get("autostartEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let run_as_admin = config
+        .get("runAsAdmin")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let firewall = config.get("firewall");
+    let firewall_enabled = firewall
+        .and_then(|value| value.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let firewall_allow_lan = firewall
+        .and_then(|value| value.get("allowLan"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let rules = root.get("rules");
+    let rule_doc = |key: &str| -> Result<Option<String>, String> {
+        match rules.and_then(|value| value.get(key)) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => {
+                if value.get("Format").and_then(Value::as_str) != Some("WinAppGuard.Rules") {
+                    return Err(format!("rules.{key} 不是有效的规则导出文档。"));
+                }
+                serde_json::to_string(value)
+                    .map(Some)
+                    .map_err(|err| format!("序列化 rules.{key} 失败: {err}"))
+            }
+        }
+    };
+    Ok(ImportedConfig {
+        language,
+        theme_mode,
+        ip_geolocation_enabled,
+        close_action,
+        autostart_enabled,
+        run_as_admin,
+        firewall_enabled,
+        firewall_allow_lan,
+        rules_allow_json: rule_doc("allow")?,
+        rules_block_json: rule_doc("block")?,
+    })
+}
+
+fn export_rules_value(raw: Option<&str>) -> serde_json::Value {
+    match raw.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(text) => serde_json::from_str::<serde_json::Value>(text)
+            .unwrap_or_else(|_| serde_json::Value::String(text.to_string())),
+        None => serde_json::Value::Null,
+    }
+}
+
+pub(crate) fn build_config_export_json(
+    snapshot: &ConfigExportSnapshot<'_>,
+) -> Result<String, String> {
+    let value = json!({
+        "format": "WinAppGuard.Export",
+        "version": 1,
+        "exportedUtc": snapshot.exported_utc,
+        "appVersion": snapshot.app_version,
+        "rules": {
+            "allow": export_rules_value(snapshot.rules_allow_json),
+            "block": export_rules_value(snapshot.rules_block_json),
+        },
+        "config": {
+            "language": snapshot.language,
+            "themeMode": snapshot.theme_mode,
+            "ipGeolocationEnabled": snapshot.ip_geolocation_enabled,
+            "closeAction": snapshot.close_action,
+            "autostartEnabled": snapshot.autostart_enabled,
+            "runAsAdmin": snapshot.run_as_admin_enabled,
+            "firewall": {
+                "enabled": snapshot.firewall_enabled,
+                "allowLan": snapshot.firewall_allow_lan,
+            },
+        },
+        "warnings": snapshot.warnings,
+    });
+    serde_json::to_string_pretty(&value).map_err(|err| err.to_string())
 }

@@ -556,10 +556,13 @@ impl WagApp {
                     tip_text(Tip::AntiScanAllowList, lang),
                     |ui| {
                         ui.vertical(|ui| {
-                            ui.add(
-                                egui::TextEdit::multiline(&mut self.antiscan_allow_list_input)
-                                    .desired_rows(3)
-                                    .desired_width(f32::INFINITY),
+                            design::multiline_input(
+                                ui,
+                                &mut self.antiscan_allow_list_input,
+                                "",
+                                f32::INFINITY,
+                                3,
+                                None,
                             );
                             if let Some(view) = &view {
                                 ui.label(

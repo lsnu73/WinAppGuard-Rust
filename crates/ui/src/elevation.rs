@@ -87,9 +87,20 @@ fn spawn_elevated_helper(request: &ServiceRequest) -> Result<ServiceResponse, St
 /// 正常启动界面时通过一次 UAC 以管理员身份重启自身，后续写操作直接命中服务端；
 /// 用户取消或启动失败时调用方回退到普通权限运行。
 pub(crate) fn relaunch_self_elevated() -> Result<(), String> {
+    relaunch_self_elevated_with(None)
+}
+
+/// 从托盘“以管理员身份运行”时拉起带 `--elevated-restart` 的新界面，
+/// 新进程会等待旧界面释放单实例后接管；旧界面随后主动退出。
+pub(crate) fn relaunch_self_elevated_restart() -> Result<(), String> {
+    relaunch_self_elevated_with(Some("--elevated-restart"))
+}
+
+fn relaunch_self_elevated_with(parameters: Option<&str>) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("取当前程序路径失败: {e}"))?;
     let directory = exe.parent();
-    let process = shell_execute_runas(&exe, None, directory, SW_SHOWNORMAL).map_err(shell_launch_error_message)?;
+    let process = shell_execute_runas(&exe, parameters, directory, SW_SHOWNORMAL)
+        .map_err(shell_launch_error_message)?;
     if !process.is_null() {
         // SAFETY: 句柄由 ShellExecuteExW 返回且仅在此关闭一次。
         unsafe {

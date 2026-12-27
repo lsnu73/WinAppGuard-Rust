@@ -164,12 +164,11 @@ impl WagApp {
                     self.audit_page = 1;
                     requery = true;
                 }
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut self.audit_search_input)
-                        .hint_text(
-                            lang.pick("搜索进程、地址或域名", "Search process, address or domain"),
-                        )
-                        .desired_width(240.0),
+                let response = design::singleline_input(
+                    ui,
+                    &mut self.audit_search_input,
+                    lang.pick("搜索进程、地址或域名", "Search process, address or domain"),
+                    240.0,
                 );
                 if response.changed() {
                     self.audit_search = self.audit_search_input.trim().to_string();

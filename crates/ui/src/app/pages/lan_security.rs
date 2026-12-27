@@ -92,10 +92,7 @@ impl WagApp {
             design::panel_body(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(design::label(lang.pick("信任 IPv6 地址", "Trust IPv6 address")));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.ipv6_trust_input)
-                            .desired_width(220.0),
-                    );
+                    design::singleline_input(ui, &mut self.ipv6_trust_input, "", 220.0);
                     let value = self.ipv6_trust_input.trim().to_string();
                     if design::button(ui, lang.pick("添加信任", "Trust")).clicked()
                         && !value.is_empty()
@@ -110,10 +107,7 @@ impl WagApp {
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(design::label(lang.pick("封禁 IPv6 来源", "Block IPv6 source")));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.ipv6_block_ip_input)
-                            .desired_width(220.0),
-                    );
+                    design::singleline_input(ui, &mut self.ipv6_block_ip_input, "", 220.0);
                     ui.label(design::muted(lang.pick("分钟", "Minutes")));
                     ui.add(
                         egui::DragValue::new(&mut self.ipv6_block_minutes_input).range(1..=1440),

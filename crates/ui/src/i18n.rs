@@ -49,7 +49,6 @@ pub enum Text {
     SettingsFile,
     About,
     ProtectedProcess,
-    Protocol,
 }
 
 impl Lang {
@@ -172,8 +171,6 @@ impl Lang {
             (Self::En, Text::About) => "About",
             (Self::Zh, Text::ProtectedProcess) => "（系统/受保护进程）",
             (Self::En, Text::ProtectedProcess) => "(system/protected process)",
-            (Self::Zh, Text::Protocol) => "协议版本",
-            (Self::En, Text::Protocol) => "Protocol",
         }
     }
 }
@@ -246,8 +243,7 @@ mod tests {
             SettingsFile,
             About,
             ProtectedProcess,
-            Protocol,
-        ];
+                ];
         for lang in Lang::ALL {
             assert!(!lang.display_name().is_empty());
             for key in all {

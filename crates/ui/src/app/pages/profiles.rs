@@ -192,7 +192,7 @@ impl WagApp {
                 lang.pick("运行次数", "Runs"),
                 lang.pick("分组", "Group"),
                 lang.pick("子进程", "Children"),
-                lang.pick("端口", "Ports"),
+                lang.pick("目标端口", "Remote ports"),
                 lang.pick("域名 / LOLBin", "Domains / LOLBin"),
             ];
             let widths = [
@@ -214,13 +214,11 @@ impl WagApp {
                 },
             );
             design::panel_toolbar(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.profiles_search)
-                        .hint_text(lang.pick(
-                            "搜索程序、路径或域名",
-                            "Search program, path or domain",
-                        ))
-                        .desired_width(240.0),
+                design::singleline_input(
+                    ui,
+                    &mut self.profiles_search,
+                    lang.pick("搜索程序、路径或域名", "Search program, path or domain"),
+                    240.0,
                 );
                 ui.label(lang.pick("状态", "State"));
                 let selected = permission_filter_label(&self.profiles_state_filter, lang);

@@ -32,7 +32,8 @@ use contracts::commands::{
     QUERY_NETWORK_DETECTION, QUERY_NETWORK_PERMISSIONS, QUERY_PROCESS_PATHS, QUERY_TRAFFIC,
     REBASELINE_CONFIG_INTEGRITY, RELEASE_ALL_NETWORK_BLOCKS, RELEASE_ANTISCAN_BLOCK,
     RELEASE_NETWORK_BLOCK, RESET_IPV6_BASELINE, RESET_LAN_BASELINE, RULES_ADD_PROGRAM,
-    RULES_CLEAR_ALL, RULES_DELETE, RULES_DELETE_FOR_PROGRAM, RULES_LIST, RULES_SAVE_POLICY, RULES_SET_ENABLED,
+    RULES_CLEAR_ALL, RULES_DELETE, RULES_DELETE_FOR_PROGRAM, RULES_EXPORT, RULES_IMPORT,
+    RULES_LIST, RULES_SAVE_POLICY, RULES_SET_ENABLED,
     SCAN_LAN, SET_FEATURE_ENABLED, STOP_LAN_SCAN, TRUST_IPV6, TRUST_LAN, UNTRUST_LAN,
 };
 use contracts::{
@@ -45,7 +46,6 @@ use contracts::{
     NetworkDetectionSettingsDto, NetworkDetectionView, NetworkPermissionDto, NetworkPermissionsView, NetworkRequest, PipeClient,
     RuleConflictDto, RuleDto, RulePolicyRequest, RulesView, SecurityView, ServiceRequest,
     StatusPayload, TrafficProgramDto, TrafficSeriesDto, TrafficView, NETWORK_RULE_CATEGORIES,
-    PROTOCOL_VERSION,
 };use corelib::{
     verify_authenticode, AppPaths, JsonStateFile, ProcessPathCache, SignatureStatus, TcpConnection,
     TcpState,
@@ -124,6 +124,16 @@ const INCIDENT_ALERT_CONFIDENCE: i32 = 80;
 const TRAFFIC_OK_COLOR: egui::Color32 = egui::Color32::from_rgb(0x2e, 0xa0, 0x43);
 
 static UI_CONTEXT: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
+pub(crate) fn settings_run_as_admin_enabled(paths: &AppPaths) -> bool {
+    let store = JsonStateFile::<UiSettings>::new(paths.ui_settings_file(), SETTINGS_SCHEMA);
+    store
+        .load()
+        .ok()
+        .flatten()
+        .map(|outcome| outcome.value.run_as_admin)
+        .unwrap_or(false)
+}
 
 fn request_ui_repaint() {
     if let Some(ctx) = UI_CONTEXT.get() {
@@ -344,6 +354,7 @@ impl NetworkListTab {
 pub(crate) enum CloseAction {
     MinimizeToTray,
     Close,
+    ExitDirectly,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -359,6 +370,8 @@ struct UiSettings {
     ip_ownership_notice_shown: bool,
     #[serde(default)]
     close_action: Option<CloseAction>,
+    #[serde(default)]
+    run_as_admin: bool,
 }
 
 impl Default for UiSettings {
@@ -371,6 +384,7 @@ impl Default for UiSettings {
             ip_ownership_enabled: false,
             ip_ownership_notice_shown: false,
             close_action: None,
+            run_as_admin: false,
         }
     }
 }
@@ -392,6 +406,7 @@ impl<'de> Deserialize<'de> for UiSettings {
             ip_ownership_enabled: bool,
             ip_ownership_notice_shown: bool,
             close_action: Option<CloseAction>,
+            run_as_admin: bool,
         }
 
         let raw = RawSettings::deserialize(deserializer)?;
@@ -408,6 +423,7 @@ impl<'de> Deserialize<'de> for UiSettings {
             ip_ownership_enabled: raw.ip_ownership_enabled,
             ip_ownership_notice_shown: raw.ip_ownership_notice_shown,
             close_action: raw.close_action,
+            run_as_admin: raw.run_as_admin,
         })
     }
 }
@@ -523,6 +539,7 @@ pub(crate) struct OpMsg {
     success: bool,
     message: String,
     feature_toggle: Option<String>,
+    protected_refresh: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -694,7 +711,6 @@ pub struct WagApp {
     sort_ascending: bool,
     summary_sort_column: Option<SummarySortColumn>,
     summary_sort_ascending: bool,
-    rules_revision: u64,
     rules_error: Option<String>,
     rules: Vec<RuleDto>,
     rules_conflicts: Vec<RuleConflictDto>,
@@ -889,6 +905,10 @@ pub struct WagApp {
     close_choice_remember: bool,
     close_confirm_open: bool,
     close_confirm_remember: bool,
+    close_confirm_direct: bool,
+    run_as_admin_enabled: bool,
+    privilege_advice_open: bool,
+    protected_confirm_open: bool,
     update_check_tx: Sender<UpdateCheckMsg>,
     update_check_rx: Receiver<UpdateCheckMsg>,
     update_download_tx: Sender<UpdateDownloadMsg>,
@@ -904,6 +924,9 @@ pub struct WagApp {
     update_download_progress: Option<UpdateDownloadProgress>,
     update_download_error: Option<String>,
     update_downloaded: Option<(String, PathBuf)>,
+    admin_relaunch_tx: Sender<Result<(), String>>,
+    admin_relaunch_rx: Receiver<Result<(), String>>,
+    quit_after_admin_restart: bool,
     op_in_flight: bool,
     toasts: Vec<Toast>,
     toast_stack_rect: egui::Rect,
@@ -938,6 +961,7 @@ impl WagApp {
         let ip_ownership_enabled = loaded.ip_ownership_enabled;
         let ip_ownership_notice_shown = loaded.ip_ownership_notice_shown;
         let close_action = loaded.close_action;
+        let run_as_admin_enabled = loaded.run_as_admin;
 
         theme::install_fonts(&cc.egui_ctx);
         theme::apply_resolved(
@@ -969,6 +993,10 @@ impl WagApp {
         let (update_check_tx, update_check_rx) = mpsc::channel();
         let (update_download_tx, update_download_rx) = mpsc::channel();
         let (update_install_tx, update_install_rx) = mpsc::channel();
+        let (admin_relaunch_tx, admin_relaunch_rx) = mpsc::channel();
+        let is_elevated = protected::is_current_process_elevated();
+        let privilege_advice_open =
+            !start_hidden && !is_elevated && !protected_info.configured;
 
         Self {
             paths,
@@ -1006,7 +1034,6 @@ impl WagApp {
             sort_ascending: true,
             summary_sort_column: None,
             summary_sort_ascending: true,
-            rules_revision: 0,
             rules_error: None,
             rules: Vec::new(),
             rules_conflicts: Vec::new(),
@@ -1201,6 +1228,10 @@ impl WagApp {
             close_choice_remember: false,
             close_confirm_open: false,
             close_confirm_remember: false,
+            close_confirm_direct: false,
+            run_as_admin_enabled,
+            privilege_advice_open,
+            protected_confirm_open: false,
             update_check_tx,
             update_check_rx,
             update_download_tx,
@@ -1216,13 +1247,16 @@ impl WagApp {
             update_download_progress: None,
             update_download_error: None,
             update_downloaded: None,
+            admin_relaunch_tx,
+            admin_relaunch_rx,
+            quit_after_admin_restart: false,
             op_in_flight: false,
             toasts: Vec::new(),
             toast_stack_rect: egui::Rect::NOTHING,
             auto_save_pending: None,
             autostart_enabled: autostart::is_enabled(),
             autostart_error: None,
-            tray: TrayHandle::try_build(lang),
+            tray: TrayHandle::try_build(lang, is_elevated),
             allow_quit: false,
             hide_on_first_frame: start_hidden,
             main_window_hidden: false,
@@ -1246,6 +1280,7 @@ impl WagApp {
             ip_ownership_enabled: self.ip_ownership_enabled,
             ip_ownership_notice_shown: self.ip_ownership_notice_shown,
             close_action: self.close_action,
+            run_as_admin: self.run_as_admin_enabled,
         };
         let _ = self.settings_store.save(&value);
     }
@@ -1265,6 +1300,32 @@ impl WagApp {
         self.hide_on_first_frame = false;
         self.main_window_hidden = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    pub(crate) fn begin_run_as_admin(&mut self) {
+        if protected::is_current_process_elevated() {
+            return;
+        }
+        let tx = self.admin_relaunch_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ui-run-as-admin".to_string())
+            .spawn(move || {
+                let result = crate::elevation::relaunch_self_elevated_restart();
+                let _ = tx.send(result);
+                request_ui_repaint();
+            })
+            .is_ok();
+        if !spawned {
+            self.push_toast(
+                false,
+                self.lang
+                    .pick(
+                        "无法启动管理员进程：创建线程失败",
+                        "Failed to launch as administrator: could not start thread",
+                    )
+                    .to_string(),
+            );
+        }
     }
 
     pub(crate) fn central_panel(&mut self, ui: &mut egui::Ui) {
@@ -1328,6 +1389,9 @@ impl eframe::App for WagApp {
                         self.hide_on_first_frame = false;
                         self.main_window_hidden = false;
                     }
+                    TrayAction::RunAsAdmin => {
+                        self.begin_run_as_admin();
+                    }
                     TrayAction::Quit => {
                         tray_quit = true;
                     }
@@ -1335,17 +1399,23 @@ impl eframe::App for WagApp {
             }
         }
         if tray_quit {
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
-            self.hide_on_first_frame = false;
-            self.main_window_hidden = false;
-            self.close_choice_open = false;
-            self.close_choice_remember = false;
-            if !self.close_confirm_open {
-                self.close_confirm_remember = false;
+            if self.close_action == Some(CloseAction::ExitDirectly) {
+                self.allow_quit = true;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.hide_on_first_frame = false;
+                self.main_window_hidden = false;
+                self.close_choice_open = false;
+                self.close_choice_remember = false;
+                if !self.close_confirm_open {
+                    self.close_confirm_remember = false;
+                    self.close_confirm_direct = false;
+                }
+                self.close_confirm_open = true;
             }
-            self.close_confirm_open = true;
         }
         if self.hide_on_first_frame {
             self.hide_on_first_frame = false;
@@ -1365,8 +1435,13 @@ impl eframe::App for WagApp {
                     self.close_choice_remember = false;
                     if !self.close_confirm_open {
                         self.close_confirm_remember = false;
+                        self.close_confirm_direct = false;
                     }
                     self.close_confirm_open = true;
+                }
+                Some(CloseAction::ExitDirectly) => {
+                    self.allow_quit = true;
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 None => {
                     if !self.close_choice_open && !self.close_confirm_open {
@@ -1389,6 +1464,11 @@ impl eframe::App for WagApp {
         self.poll_background();
         if self.quit_for_update {
             self.quit_for_update = false;
+            self.allow_quit = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if self.quit_after_admin_restart {
+            self.quit_after_admin_restart = false;
             self.allow_quit = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1431,6 +1511,7 @@ impl eframe::App for WagApp {
         }
         self.toast_overlay(ui);
         self.exit_prompt_modal(ui.ctx());
+        self.privilege_advice_modal(ui.ctx());
         self.first_request_window(ui.ctx());
         if self.ip_detail_from_first_request {
             self.ip_detail_window(ui.ctx());

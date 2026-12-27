@@ -678,13 +678,14 @@ impl WagApp {
                         },
                     );
                     design::panel_toolbar(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.network_search)
-                                .hint_text(lang.pick(
-                                    "搜索规则、协议、地址、进程或证据",
-                                    "Filter by rule, protocol, address, process or evidence",
-                                ))
-                                .desired_width(220.0),
+                        design::singleline_input(
+                            ui,
+                            &mut self.network_search,
+                            lang.pick(
+                                "搜索规则、协议、地址、进程或证据",
+                                "Filter by rule, protocol, address, process or evidence",
+                            ),
+                            220.0,
                         );
                         ui.label(lang.pick("置信度", "Confidence"))
                             .hover_tip(tip_text(Tip::NetworkConfidence, lang));
@@ -734,13 +735,14 @@ impl WagApp {
                             });
                     });
                     design::panel_toolbar(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.network_block_target_input)
-                                .desired_width(220.0)
-                                .hint_text(lang.pick(
-                                    "封禁目标（留空则从选中告警推导）",
-                                    "Block target (empty = derive from alert)",
-                                )),
+                        design::singleline_input(
+                            ui,
+                            &mut self.network_block_target_input,
+                            lang.pick(
+                                "封禁目标（留空则从选中告警推导）",
+                                "Block target (empty = derive from alert)",
+                            ),
+                            220.0,
                         );
                         egui::ComboBox::from_id_salt("network_block_kind")
                             .selected_text(network_block_kind_label(

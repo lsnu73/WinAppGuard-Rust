@@ -484,13 +484,14 @@ impl WagApp {
                         },
                     );
                     design::panel_toolbar(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.ids_search)
-                                .hint_text(lang.pick(
-                                    "搜索规则、进程、目标、证据或远端",
-                                    "Filter by rule, process, target, evidence or remote",
-                                ))
-                                .desired_width(220.0),
+                        design::singleline_input(
+                            ui,
+                            &mut self.ids_search,
+                            lang.pick(
+                                "搜索规则、进程、目标、证据或远端",
+                                "Filter by rule, process, target, evidence or remote",
+                            ),
+                            220.0,
                         );
                         ui.checkbox(
                             &mut self.ids_only_unread,
@@ -659,20 +660,23 @@ impl WagApp {
                         },
                     );
                     design::panel_toolbar(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.ids_supp_rule_input)
-                                .hint_text(lang.pick("规则 ID *", "Rule ID *"))
-                                .desired_width(120.0),
+                        design::singleline_input(
+                            ui,
+                            &mut self.ids_supp_rule_input,
+                            lang.pick("规则 ID *", "Rule ID *"),
+                            120.0,
                         );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.ids_supp_process_input)
-                                .hint_text(lang.pick("进程路径/名", "Process path/name"))
-                                .desired_width(200.0),
+                        design::singleline_input(
+                            ui,
+                            &mut self.ids_supp_process_input,
+                            lang.pick("进程路径/名", "Process path/name"),
+                            200.0,
                         );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.ids_supp_target_input)
-                                .hint_text(lang.pick("目标", "Target"))
-                                .desired_width(160.0),
+                        design::singleline_input(
+                            ui,
+                            &mut self.ids_supp_target_input,
+                            lang.pick("目标", "Target"),
+                            160.0,
                         );
                         egui::ComboBox::from_id_salt("ids_supp_duration")
                             .selected_text(ids_suppress_duration_label(

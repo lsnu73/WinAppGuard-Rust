@@ -37,7 +37,7 @@ pub struct ProtectedBootInfo {
     pub error: Option<String>,
 }
 
-fn init_protected_mode(paths: &AppPaths) -> ProtectedBootInfo {
+pub(crate) fn init_protected_mode(paths: &AppPaths) -> ProtectedBootInfo {
     let store = ProtectedStore::from_data_dir(paths.service_data_dir());
     match store.load_config() {
         Ok(Some(config)) => match store.signer() {
@@ -52,26 +52,35 @@ fn init_protected_mode(paths: &AppPaths) -> ProtectedBootInfo {
                     error: None,
                 }
             }
-            Err(err) => ProtectedBootInfo {
-                configured: true,
-                owner_sid: Some(config.owner_sid),
-                key_fingerprint: Some(config.key_fingerprint),
-                created_unix_ms: Some(config.created_unix_ms),
+            Err(err) => {
+                contracts::set_global_signer(None);
+                ProtectedBootInfo {
+                    configured: true,
+                    owner_sid: Some(config.owner_sid),
+                    key_fingerprint: Some(config.key_fingerprint),
+                    created_unix_ms: Some(config.created_unix_ms),
+                    signer_ready: false,
+                    error: Some(err.to_string()),
+                }
+            }
+        },
+        Ok(None) => {
+            contracts::set_global_signer(None);
+            ProtectedBootInfo {
+                configured: false,
+                signer_ready: false,
+                ..Default::default()
+            }
+        }
+        Err(err) => {
+            contracts::set_global_signer(None);
+            ProtectedBootInfo {
+                configured: false,
                 signer_ready: false,
                 error: Some(err.to_string()),
-            },
-        },
-        Ok(None) => ProtectedBootInfo {
-            configured: false,
-            signer_ready: false,
-            ..Default::default()
-        },
-        Err(err) => ProtectedBootInfo {
-            configured: false,
-            signer_ready: false,
-            error: Some(err.to_string()),
-            ..Default::default()
-        },
+                ..Default::default()
+            }
+        }
     }
 }
 
@@ -95,9 +104,32 @@ fn attach_parent_console_for_cli() {
 #[cfg(not(all(windows, not(debug_assertions))))]
 fn attach_parent_console_for_cli() {}
 
+/// 托盘“以管理员身份运行”拉起的调试版控制台子系统进程会新建控制台窗口，
+/// 启动后立即隐藏它，只保留主界面窗口。
+#[cfg(windows)]
+fn hide_console_window() {
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    // SAFETY: 仅查询并隐藏当前进程的控制台窗口；无控制台时返回空句柄。
+    unsafe {
+        let hwnd = GetConsoleWindow();
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_console_window() {}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let gui_launch = args.is_empty() || args.first().map(String::as_str) == Some("--autostart");
+    let restart_elevated = args.first().map(String::as_str) == Some("--elevated-restart");
+    if restart_elevated {
+        hide_console_window();
+    }
+    let gui_launch =
+        args.is_empty() || args.first().map(String::as_str) == Some("--autostart") || restart_elevated;
     if !gui_launch {
         attach_parent_console_for_cli();
     }
@@ -110,14 +142,19 @@ fn main() {
         std::process::exit(0);
     }
     let paths = AppPaths::from_env();
+    let run_as_admin_setting = app::settings_run_as_admin_enabled(&paths);
     let code = match args.first().map(String::as_str) {
         None => {
             let boot = init_protected_mode(&paths);
-            run_gui(false, boot)
+            run_gui(false, boot, false, run_as_admin_setting)
         }
         Some("--autostart") => {
             let boot = init_protected_mode(&paths);
-            run_gui(true, boot)
+            run_gui(true, boot, false, false)
+        }
+        Some("--elevated-restart") => {
+            let boot = init_protected_mode(&paths);
+            run_gui(false, boot, true, false)
         }
         Some("--check") => {
             let boot = init_protected_mode(&paths);
@@ -131,33 +168,52 @@ fn main() {
     std::process::exit(code);
 }
 
-fn should_auto_elevate(start_hidden: bool, elevated: bool, signer_ready: bool) -> bool {
-    // 后台自启保持低权限；受保护模式所有者可直接签名，无需管理员令牌。
-    !start_hidden && !elevated && !signer_ready
+fn should_auto_elevate(
+    start_hidden: bool,
+    elevated: bool,
+    signer_ready: bool,
+    run_as_admin: bool,
+) -> bool {
+    // 仅当用户显式开启“以后启动时以管理员身份运行”才在启动时提权；
+    // 后台自启与受保护模式所有者保持当前权限。
+    run_as_admin && !start_hidden && !elevated && !signer_ready
 }
 
-fn acquire_ui_single_instance() -> Result<SingleInstance, i32> {
-    match SingleInstance::acquire("WinAppGuard.UI") {
-        Ok(guard) => Ok(guard),
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            eprintln!("WinAppGuard 界面已在运行。");
-            Err(2)
-        }
-        Err(err) => {
-            eprintln!("创建单实例互斥体失败: {err}");
-            Err(1)
+fn acquire_ui_single_instance(wait_for_previous: bool) -> Result<SingleInstance, i32> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        match SingleInstance::acquire("WinAppGuard.UI") {
+            Ok(guard) => return Ok(guard),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if wait_for_previous && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                eprintln!("WinAppGuard 界面已在运行。");
+                return Err(2);
+            }
+            Err(err) => {
+                eprintln!("创建单实例互斥体失败: {err}");
+                return Err(1);
+            }
         }
     }
 }
 
-fn run_gui(start_hidden: bool, protected_info: ProtectedBootInfo) -> i32 {
+fn run_gui(
+    start_hidden: bool,
+    protected_info: ProtectedBootInfo,
+    wait_for_previous: bool,
+    run_as_admin: bool,
+) -> i32 {
     if should_auto_elevate(
-        start_hidden,
+        start_hidden || wait_for_previous,
         protected::is_current_process_elevated(),
         protected_info.signer_ready,
+        run_as_admin,
     ) {
         // 先占用单实例互斥体确认没有已运行实例，避免重复启动时仍弹 UAC。
-        match acquire_ui_single_instance() {
+        match acquire_ui_single_instance(false) {
             Ok(guard) => {
                 drop(guard);
                 if elevation::relaunch_self_elevated().is_ok() {
@@ -167,7 +223,7 @@ fn run_gui(start_hidden: bool, protected_info: ProtectedBootInfo) -> i32 {
             Err(code) => return code,
         }
     }
-    let _guard = match acquire_ui_single_instance() {
+    let _guard = match acquire_ui_single_instance(wait_for_previous) {
         Ok(guard) => guard,
         Err(code) => return code,
     };
@@ -256,10 +312,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_elevation_skips_hidden_protected_and_already_elevated_launches() {
-        assert!(should_auto_elevate(false, false, false));
-        assert!(!should_auto_elevate(true, false, false));
-        assert!(!should_auto_elevate(false, true, false));
-        assert!(!should_auto_elevate(false, false, true));
+    fn auto_elevation_requires_setting_and_skips_hidden_protected_and_elevated() {
+        assert!(should_auto_elevate(false, false, false, true));
+        assert!(!should_auto_elevate(false, false, false, false));
+        assert!(!should_auto_elevate(true, false, false, true));
+        assert!(!should_auto_elevate(false, true, false, true));
+        assert!(!should_auto_elevate(false, false, true, true));
     }
 }

@@ -112,6 +112,7 @@ pub(crate) fn toast_card(ui: &mut egui::Ui, toast: &Toast, p: &crate::design::Pa
 impl WagApp {
     pub(crate) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
+        let mut start_service_requested = false;
         crate::design::bar_frame(ui, true, |ui| {
             ui.horizontal(|ui| {
                 ui.set_min_height(32.0);
@@ -161,8 +162,67 @@ impl WagApp {
                         }
                     }
                     ServiceState::Offline(err) => {
-                        crate::design::chip(ui, self.t(Text::StatusOffline), crate::design::Tone::Bad)
-                            .hover_tip(err.clone());
+                        let offline_chip = crate::design::chip(
+                            ui,
+                            self.t(Text::StatusOffline),
+                            crate::design::Tone::Bad,
+                        )
+                        .interact(egui::Sense::click())
+                        .hover_tip(service_offline_help(lang));
+                        if offline_chip.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let popup_id = ui.make_persistent_id("wag_service_offline_popup");
+                        let _ = egui::Popup::from_toggle_button_response(&offline_chip)
+                            .id(popup_id)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .align(egui::RectAlign::TOP_START)
+                            .gap(6.0)
+                            .show(|ui| {
+                                ui.style_mut().interaction.selectable_labels = true;
+                                ui.set_max_width(460.0);
+                                ui.label(crate::design::title(
+                                    lang.pick("服务离线", "Service offline"),
+                                ));
+                                ui.add(
+                                    egui::Label::new(crate::design::muted(err.clone()))
+                                        .wrap(),
+                                );
+                                ui.add_space(6.0);
+                                ui.add(
+                                    egui::Label::new(crate::design::label(service_offline_help(
+                                        lang,
+                                    )))
+                                    .wrap(),
+                                );
+                                ui.add_space(8.0);
+                                if ui
+                                    .add_enabled_ui(!self.op_in_flight, |ui| {
+                                        crate::design::primary_button(
+                                            ui,
+                                            lang.pick("启动服务", "Start service"),
+                                        )
+                                    })
+                                    .inner
+                                    .clicked()
+                                {
+                                    start_service_requested = true;
+                                }
+                            });
+                        ui.separator();
+                        if ui
+                            .add_enabled_ui(!self.op_in_flight, |ui| {
+                                crate::design::button(
+                                    ui,
+                                    lang.pick("启动服务", "Start service"),
+                                )
+                            })
+                            .inner
+                            .hover_tip(service_offline_help(lang))
+                            .clicked()
+                        {
+                            start_service_requested = true;
+                        }
                     }
                     ServiceState::Connecting => {
                         crate::design::chip(ui, self.t(Text::StatusConnecting), crate::design::Tone::Warn);
@@ -182,11 +242,102 @@ impl WagApp {
                 });
             });
         });
+        if start_service_requested {
+            self.spawn_start_service();
+        }
     }
 
     pub(crate) fn exit_prompt_modal(&mut self, ctx: &egui::Context) {
         self.close_choice_modal(ctx);
         self.close_confirm_modal(ctx);
+    }
+
+    pub(crate) fn privilege_advice_modal(&mut self, ctx: &egui::Context) {
+        if !self.privilege_advice_open {
+            return;
+        }
+        if protected::is_current_process_elevated() || self.protected_info.configured {
+            self.privilege_advice_open = false;
+            return;
+        }
+        let lang = self.lang;
+        let p = crate::design::palette(ctx.global_style().visuals.dark_mode);
+        let mut restart_as_admin = false;
+        let mut enable_protected = false;
+        let mut dismiss = false;
+        let modal = egui::Modal::new(egui::Id::unique("wag_privilege_advice"))
+            .backdrop_color(egui::Color32::from_black_alpha(110))
+            .frame(
+                egui::Frame::new()
+                    .fill(p.panel)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .inner_margin(egui::Margin::same(16))
+                    .corner_radius(egui::CornerRadius::same(6)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(480.0);
+                ui.label(crate::design::title(lang.pick(
+                    "以普通用户身份运行",
+                    "Running as a standard user",
+                )));
+                ui.add_space(8.0);
+                ui.add(
+                    egui::Label::new(crate::design::label(lang.pick(
+                        "当前以普通用户身份运行，且尚未开启受保护模式。执行规则、设置等写操作时可能延迟较大，并临时弹出管理员授权窗口。",
+                        "You are running as a standard user without protected mode. Write operations such as rules and settings may be slow and temporarily show an administrator authorization window.",
+                    )))
+                    .wrap(),
+                );
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(crate::design::muted(lang.pick(
+                        "可以以管理员身份重新启动，或开启受保护模式（一次管理员授权后由当前账户签名请求，无需每次提权）。也可以直接继续使用，本提示不是强制性的。",
+                        "You can restart as administrator, or enable protected mode (one administrator authorization, then requests are signed by your account without repeated elevation). You may also continue as-is; this prompt is not mandatory.",
+                    )))
+                    .wrap(),
+                );
+                ui.add_space(12.0);
+                let footer_width = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(footer_width, 28.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if crate::design::primary_button(
+                            ui,
+                            lang.pick("以管理员身份重新启动", "Restart as administrator"),
+                        )
+                        .clicked()
+                        {
+                            restart_as_admin = true;
+                        }
+                        if crate::design::button(
+                            ui,
+                            lang.pick("开启受保护模式", "Enable protected mode"),
+                        )
+                        .clicked()
+                        {
+                            enable_protected = true;
+                        }
+                        if crate::design::button(
+                            ui,
+                            lang.pick("继续以普通用户使用", "Continue as standard user"),
+                        )
+                        .clicked()
+                        {
+                            dismiss = true;
+                        }
+                    },
+                );
+            });
+        if restart_as_admin {
+            self.privilege_advice_open = false;
+            self.begin_run_as_admin();
+        } else if enable_protected {
+            self.privilege_advice_open = false;
+            self.spawn_enable_protected_mode();
+        } else if dismiss || modal.should_close() {
+            self.privilege_advice_open = false;
+        }
     }
 
     fn close_choice_modal(&mut self, ctx: &egui::Context) {
@@ -262,6 +413,7 @@ impl WagApp {
         } else if close_software {
             self.close_choice_open = false;
             self.close_confirm_remember = self.close_choice_remember;
+            self.close_confirm_direct = false;
             self.close_choice_remember = false;
             self.close_confirm_open = true;
         } else if cancel || modal.should_close() {
@@ -300,6 +452,14 @@ impl WagApp {
                     )))
                     .wrap(),
                 );
+                ui.add_space(10.0);
+                ui.checkbox(
+                    &mut self.close_confirm_direct,
+                    lang.pick(
+                        "以后不再提示，直接退出",
+                        "Don't ask again, exit directly",
+                    ),
+                );
                 ui.add_space(12.0);
                 let footer_width = ui.available_width();
                 ui.allocate_ui_with_layout(
@@ -321,17 +481,22 @@ impl WagApp {
                 );
             });
         if confirm {
-            if self.close_confirm_remember {
+            if self.close_confirm_direct {
+                self.close_action = Some(CloseAction::ExitDirectly);
+                self.save_settings();
+            } else if self.close_confirm_remember {
                 self.close_action = Some(CloseAction::Close);
                 self.save_settings();
             }
             self.close_confirm_open = false;
             self.close_confirm_remember = false;
+            self.close_confirm_direct = false;
             self.allow_quit = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if cancel || modal.should_close() {
             self.close_confirm_open = false;
             self.close_confirm_remember = false;
+            self.close_confirm_direct = false;
         }
     }
 

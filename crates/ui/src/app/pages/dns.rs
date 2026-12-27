@@ -126,10 +126,11 @@ impl WagApp {
                 }
             });
             design::panel_toolbar(ui, |ui| {
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut self.dns_search_input)
-                        .hint_text(lang.pick("搜索进程或域名", "Search process or domain"))
-                        .desired_width(280.0),
+                let response = design::singleline_input(
+                    ui,
+                    &mut self.dns_search_input,
+                    lang.pick("搜索进程或域名", "Search process or domain"),
+                    280.0,
                 );
                 if response.changed() {
                     self.dns_search = self.dns_search_input.trim().to_string();

@@ -62,6 +62,42 @@ impl WagApp {
                             });
                         },
                     );
+                    grid.item_tooltip(
+                        lang.pick("启动权限", "Startup privilege"),
+                        lang.pick(
+                            "开启后，下次启动界面会自动请求管理员权限；受保护模式已启用时不需要管理员权限。",
+                            "When enabled, the next launch automatically requests administrator permission; protected mode does not need administrator rights.",
+                        ),
+                        |ui| {
+                            ui.vertical(|ui| {
+                                let mut run_as_admin = app.run_as_admin_enabled;
+                                if ui
+                                    .checkbox(
+                                        &mut run_as_admin,
+                                        lang.pick(
+                                            "以后启动时以管理员身份运行",
+                                            "Start as administrator from now on",
+                                        ),
+                                    )
+                                    .changed()
+                                {
+                                    app.run_as_admin_enabled = run_as_admin;
+                                    app.save_settings();
+                                }
+                                if app.run_as_admin_enabled
+                                    && !protected::is_current_process_elevated()
+                                {
+                                    ui.label(
+                                        design::hint(lang.pick(
+                                            "下次启动生效；也可在托盘右键选择“以管理员身份运行”立即重启。",
+                                            "Takes effect on next launch; or use \"Run as administrator\" in the tray menu to restart now.",
+                                        ))
+                                        .color(design::pal(ui).text3),
+                                    );
+                                }
+                            });
+                        },
+                    );
                 });
             });
             ui.add_space(12.0);
@@ -78,46 +114,43 @@ impl WagApp {
                         ),
                         |ui| {
                             ui.vertical(|ui| {
-                                let mut ip_enabled = app.ip_ownership_enabled;
-                                if ui
-                                    .checkbox(
-                                        &mut ip_enabled,
-                                        lang.pick(
-                                            "启用 IP 地理位置与归属查询",
-                                            "Enable IP geolocation & ownership lookup",
-                                        ),
-                                    )
-                                    .changed()
-                                {
+                                let mut ip_enabled =
+                                    app.ip_ownership_enabled || app.ip_ownership_confirm;
+                                let response = ui.checkbox(
+                                    &mut ip_enabled,
+                                    lang.pick(
+                                        "启用 IP 地理位置与归属查询",
+                                        "Enable IP geolocation & ownership lookup",
+                                    ),
+                                );
+                                if response.changed() {
                                     if ip_enabled && !app.ip_ownership_enabled {
                                         app.ip_ownership_confirm = true;
                                     } else if !ip_enabled && app.ip_ownership_enabled {
                                         app.ip_ownership_enabled = false;
                                         app.ip_ownership_confirm = false;
                                         app.save_settings();
+                                    } else if !ip_enabled {
+                                        app.ip_ownership_confirm = false;
                                     }
                                 }
-                                if app.ip_ownership_confirm {
-                                    ui.colored_label(
-                                        design::pal(ui).warn,
-                                        lang.pick(
-                                            "隐私提示：开启后，程序只会把公网 IP 发送到 ipwho.is:443（HTTPS，查询地理位置/运营商/经纬度）与 whois.cymru.com:43（TCP，查询 ASN/网段）；私有、回环、链路本地、组播等地址绝不会发送。地图在本地离线绘制，不产生额外请求。默认关闭，关闭时不会产生任何网络流量。",
-                                            "Privacy: when enabled, only public IPs are sent to ipwho.is:443 (HTTPS, for geolocation/ISP/coordinates) and whois.cymru.com:43 (TCP, for ASN/prefix); private, loopback, link-local and multicast addresses are never sent. The map is drawn locally offline with no extra requests. Off by default with zero network traffic.",
-                                        ),
+                                if !app.ip_ownership_enabled && app.ip_ownership_confirm {
+                                    let mut open = true;
+                                    let confirmed = design::confirm_popup_open(
+                                        ui,
+                                        &response,
+                                        "ip_ownership_privacy",
+                                        &mut open,
+                                        ip_privacy_notice(lang),
+                                        lang.pick("确认开启", "Confirm enable"),
+                                        lang.pick("取消", "Cancel"),
                                     );
-                                    ui.horizontal(|ui| {
-                                        if design::button(ui, lang.pick("确认开启", "Confirm enable"))
-                                            .clicked()
-                                        {
-                                            app.ip_ownership_enabled = true;
-                                            app.ip_ownership_notice_shown = true;
-                                            app.ip_ownership_confirm = false;
-                                            app.save_settings();
-                                        }
-                                        if design::button(ui, lang.pick("取消", "Cancel")).clicked() {
-                                            app.ip_ownership_confirm = false;
-                                        }
-                                    });
+                                    if confirmed {
+                                        app.ip_ownership_enabled = true;
+                                        app.ip_ownership_notice_shown = true;
+                                        app.save_settings();
+                                    }
+                                    app.ip_ownership_confirm = open && !confirmed;
                                 }
                             });
                         },
@@ -142,8 +175,8 @@ impl WagApp {
                             lang.pick("受保护模式", "Protected Mode"),
                         ));
                         response.hover_tip(lang.pick(
-                            "受保护模式使用所有者账户的加密密钥为控制面请求签名，只有所有者账户能修改防火墙规则与设置。开启：管理员执行 svc.exe --install-service --protected-mode；关闭：执行 svc.exe --uninstall-service（会删除密钥与配置）；修复或轮换密钥使用 --repair / --rotate-key。",
-                            "Protected Mode uses the owner account's cryptographic key to sign control-plane requests, so only the owner can change firewall rules and settings. Enable with svc.exe --install-service --protected-mode; disable with svc.exe --uninstall-service (deletes keys and config); repair or rotate keys with --repair / --rotate-key.",
+                            "受保护模式使用所有者账户的加密密钥为控制面请求签名，只有所有者账户能修改防火墙规则与设置。可直接点击下方按钮开启或关闭；开启会为当前账户生成新密钥并收紧服务权限（需要一次管理员授权），关闭会删除密钥并恢复服务默认权限。",
+                            "Protected Mode uses the owner account's cryptographic key to sign control-plane requests, so only the owner can change firewall rules and settings. Use the buttons below to enable or disable it; enabling generates a new key for the current account and tightens service permissions (one administrator authorization), disabling removes the key and restores default service permissions.",
                         ));
                     },
                     |_| {},
@@ -209,6 +242,72 @@ impl WagApp {
                         }
                     },
                 );
+                design::panel_body(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if app.protected_info.configured {
+                            let button_response = ui
+                                .add_enabled_ui(!app.op_in_flight, |ui| {
+                                    design::danger_button(
+                                        ui,
+                                        lang.pick("关闭受保护模式", "Disable protected mode"),
+                                    )
+                                })
+                                .inner;
+                            if button_response.clicked() {
+                                app.protected_confirm_open = true;
+                            }
+                            let confirmed = design::confirm_popup_open(
+                                ui,
+                                &button_response,
+                                "protected_disable",
+                                &mut app.protected_confirm_open,
+                                lang.pick(
+                                    "关闭受保护模式会停止服务、删除所有者密钥与配置，并恢复服务默认权限，然后重新启动服务。是否继续？",
+                                    "Disabling protected mode stops the service, deletes owner keys and configuration, restores default service permissions, then restarts the service. Continue?",
+                                ),
+                                lang.pick("确认关闭", "Confirm disable"),
+                                lang.pick("取消", "Cancel"),
+                            );
+                            if confirmed {
+                                app.spawn_disable_protected_mode();
+                            }
+                        } else {
+                            let button_response = ui
+                                .add_enabled_ui(!app.op_in_flight, |ui| {
+                                    design::primary_button(
+                                        ui,
+                                        lang.pick("开启受保护模式", "Enable protected mode"),
+                                    )
+                                })
+                                .inner;
+                            if button_response.clicked() {
+                                app.protected_confirm_open = true;
+                            }
+                            let confirmed = design::confirm_popup_open(
+                                ui,
+                                &button_response,
+                                "protected_enable",
+                                &mut app.protected_confirm_open,
+                                lang.pick(
+                                    "开启受保护模式会以当前登录账户作为所有者生成新的加密密钥、收紧服务权限并重启服务（需要管理员授权）。之后只有该账户能修改防火墙规则与设置。是否继续？",
+                                    "Enabling protected mode generates a new encryption key for the current account as owner, tightens service permissions and restarts the service (administrator authorization required). Only that account can change firewall rules and settings afterwards. Continue?",
+                                ),
+                                lang.pick("确认开启", "Confirm enable"),
+                                lang.pick("取消", "Cancel"),
+                            );
+                            if confirmed {
+                                app.spawn_enable_protected_mode();
+                            }
+                        }
+                        ui.label(
+                            design::hint(lang.pick(
+                                "点击按钮即可完成操作，无需手动执行命令。",
+                                "Use the button above; no manual commands required.",
+                            ))
+                            .color(design::pal(ui).text3),
+                        );
+                    });
+                });
             });
         }
 
@@ -235,6 +334,8 @@ impl WagApp {
             let mut start_check = false;
             let mut start_download = false;
             let mut start_install: Option<(String, PathBuf)> = None;
+            let mut start_export: Option<PathBuf> = None;
+            let mut start_import: Option<ImportedConfig> = None;
             ui.add_space(12.0);
 
             design::panel(ui, |ui| {
@@ -267,36 +368,103 @@ impl WagApp {
             ui.add_space(12.0);
 
             design::panel(ui, |ui| {
-                design::panel_head(ui, lang.pick("测试数据清理", "Test data cleanup"), |_| {});
+                design::panel_head(ui, lang.pick("导出/清理", "Export / Cleanup"), |_| {});
                 design::panel_body(ui, |ui| {
                     ui.label(design::muted(lang.pick(
-                        "删除测试期间产生的规则、日志、事件、统计、告警、程序画像、导出和诊断数据。保留界面设置与受保护模式密钥。",
-                        "Delete rules, logs, events, statistics, alerts, program profiles, exports and diagnostics created during testing. UI settings and protected-mode keys are kept.",
+                        "导出当前规则与配置（语言、主题、IP 地理位置查询、开机自启、防火墙开关与局域网放行等）到自选位置，或从导出文件导入规则与配置。清理会删除测试期间产生的规则、日志、事件、统计、告警、程序画像、导出和诊断数据，保留界面设置与受保护模式密钥。",
+                        "Export current rules and configuration (language, theme, IP geolocation lookup, autostart, firewall switch and LAN allowance) to a location you choose, or import rules and configuration from an exported file. Cleanup deletes rules, logs, events, statistics, alerts, program profiles, exports and diagnostics created during testing, while keeping UI settings and protected-mode keys.",
                     )));
                     ui.add_space(8.0);
-                    let delete_response = ui
-                        .add_enabled_ui(!app.op_in_flight, |ui| {
-                            design::danger_button(
-                                ui,
-                                lang.pick("删除软件产生的数据", "Delete generated data"),
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled_ui(
+                                !app.op_in_flight,
+                                |ui| {
+                                    design::primary_button(
+                                        ui,
+                                        lang.pick("导出规则与配置", "Export rules & config"),
+                                    )
+                                },
                             )
-                        })
-                        .inner;
-                    if !app.op_in_flight
-                        && design::confirm_popup(
-                            ui,
-                            &delete_response,
-                            "cleanup_test_data",
-                            lang.pick(
-                                "确认删除软件产生的数据？此操作不可恢复。",
-                                "Delete all generated data? This cannot be undone.",
-                            ),
-                            lang.pick("确认删除", "Confirm delete"),
-                            lang.pick("取消", "Cancel"),
-                        )
-                    {
-                        app.spawn_cleanup_test_data();
-                    }
+                            .inner
+                            .clicked()
+                        {
+                            let timestamp = chrono::Local::now()
+                                .format("%Y%m%d-%H%M%S")
+                                .to_string();
+                            let default_name = config_export_file_name(&timestamp);
+                            if let Some(path) = crate::file_dialog::pick_save_file(
+                                lang.pick("导出规则与配置", "Export rules & config"),
+                                "JSON",
+                                "*.json",
+                                &default_name,
+                                "json",
+                            ) {
+                                start_export = Some(ensure_json_extension(
+                                    std::path::Path::new(&path),
+                                ));
+                            }
+                        }
+                        if ui
+                            .add_enabled_ui(!app.op_in_flight, |ui| {
+                                design::button(
+                                    ui,
+                                    lang.pick("导入规则与配置", "Import rules & config"),
+                                )
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            if let Some(path) = crate::file_dialog::pick_file(
+                                lang.pick(
+                                    "选择导出的规则与配置文件",
+                                    "Choose exported rules & config file",
+                                ),
+                                "JSON",
+                                "*.json",
+                            ) {
+                                let parsed = std::fs::read_to_string(&path)
+                                    .map_err(|err| format!("读取文件失败: {err}"))
+                                    .and_then(|content| parse_config_export(&content));
+                                match parsed {
+                                    Ok(imported) => {
+                                        app.apply_imported_ui_config(&imported);
+                                        start_import = Some(imported);
+                                    }
+                                    Err(err) => {
+                                        let message = format!(
+                                            "{}: {err}",
+                                            lang.pick("导入失败", "Import failed")
+                                        );
+                                        app.push_toast(false, message);
+                                    }
+                                }
+                            }
+                        }
+                        let delete_response = ui
+                            .add_enabled_ui(!app.op_in_flight, |ui| {
+                                design::danger_button(
+                                    ui,
+                                    lang.pick("删除软件产生的数据", "Delete generated data"),
+                                )
+                            })
+                            .inner;
+                        if !app.op_in_flight
+                            && design::confirm_popup(
+                                ui,
+                                &delete_response,
+                                "cleanup_test_data",
+                                lang.pick(
+                                    "确认删除软件产生的数据？此操作不可恢复。",
+                                    "Delete all generated data? This cannot be undone.",
+                                ),
+                                lang.pick("确认删除", "Confirm delete"),
+                                lang.pick("取消", "Cancel"),
+                            )
+                        {
+                            app.spawn_cleanup_test_data();
+                        }
+                    });
                 });
             });
             ui.add_space(12.0);
@@ -307,13 +475,6 @@ impl WagApp {
                     design::chip(ui, &version_label, design::Tone::Mute);
                 });
                 design::panel_body(ui, |ui| {
-                    ui.label(design::mono(format!(
-                        "ui {} · {} {PROTOCOL_VERSION} · rules rev {}",
-                        current_version,
-                        app.t(Text::Protocol),
-                        app.rules_revision
-                    )));
-                    ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         let check_label = if checking {
                             lang.pick("正在检查更新…", "Checking for updates…")
@@ -356,9 +517,12 @@ impl WagApp {
                                     }
                                 }
                                 let button_label = if downloaded_current {
-                                    lang.pick("重新下载更新", "Download again")
+                                    lang.pick("重新下载更新", "Download again").to_string()
                                 } else {
-                                    lang.pick("下载更新", "Download update")
+                                    crate::update::download_version_button_label(
+                                        lang,
+                                        &release.version,
+                                    )
                                 };
                                 if ui
                                     .add_enabled_ui(
@@ -383,19 +547,16 @@ impl WagApp {
                     }
                     if let Some(release) = &release {
                         ui.add_space(6.0);
-                        let title = match lang {
-                            Lang::Zh => format!("发现新版本 v{}", release.version),
-                            Lang::En => format!("New version v{}", release.version),
-                        };
-                        design::chip(ui, &title, design::Tone::Warn);
                         if !release.notes.trim().is_empty() {
-                            let preview = release
-                                .notes
-                                .lines()
-                                .take(6)
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            ui.add(egui::Label::new(design::label(preview)).wrap());
+                            let blocks = crate::update::parse_markdown(&release.notes);
+                            let max_height = if blocks.len() > 8 { 220.0 } else { f32::INFINITY };
+                            egui::ScrollArea::vertical()
+                                .id_salt("wag_update_notes_scroll")
+                                .max_height(max_height)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    render_markdown_notes(ui, &blocks);
+                                });
                         }
                         if let Some(snapshot) = progress_snapshot {
                             ui.add_space(6.0);
@@ -444,6 +605,12 @@ impl WagApp {
             if let Some((version, path)) = start_install {
                 app.spawn_update_install(version, path);
             }
+            if let Some(dest) = start_export {
+                app.spawn_export_configuration(dest);
+            }
+            if let Some(imported) = start_import {
+                app.spawn_import_configuration(imported);
+            }
         }
 
         if ui.available_width() >= 960.0 {
@@ -464,6 +631,175 @@ impl WagApp {
         }
         if self.lang != before_lang || self.theme_mode != before_theme {
             self.save_settings();
+        }
+    }
+}
+
+fn append_markdown_inlines(
+    job: &mut egui::text::LayoutJob,
+    inlines: &[crate::update::MarkdownInline],
+    palette: &crate::design::Palette,
+    size: f32,
+    heading: bool,
+) {
+    use crate::update::MarkdownInline;
+    let regular = if heading {
+        egui::FontId::new(size, crate::theme::bold_family())
+    } else {
+        egui::FontId::proportional(size)
+    };
+    let bold = egui::FontId::new(size, crate::theme::bold_family());
+    let push = |job: &mut egui::text::LayoutJob, text: &str, format: egui::text::TextFormat| {
+        if !text.is_empty() {
+            job.append(text, 0.0, format);
+        }
+    };
+    for inline in inlines {
+        match inline {
+            MarkdownInline::Text(text) => push(
+                job,
+                text,
+                egui::text::TextFormat {
+                    font_id: regular.clone(),
+                    color: palette.text,
+                    ..Default::default()
+                },
+            ),
+            MarkdownInline::Strong(text) => push(
+                job,
+                text,
+                egui::text::TextFormat {
+                    font_id: bold.clone(),
+                    color: palette.text,
+                    ..Default::default()
+                },
+            ),
+            MarkdownInline::Emphasis(text) => push(
+                job,
+                text,
+                egui::text::TextFormat {
+                    font_id: regular.clone(),
+                    color: palette.text,
+                    italics: true,
+                    ..Default::default()
+                },
+            ),
+            MarkdownInline::Strike(text) => push(
+                job,
+                text,
+                egui::text::TextFormat {
+                    font_id: regular.clone(),
+                    color: palette.text2,
+                    strikethrough: egui::Stroke::new(1.0, palette.text2),
+                    ..Default::default()
+                },
+            ),
+            MarkdownInline::Code(text) => push(
+                job,
+                text,
+                egui::text::TextFormat {
+                    font_id: egui::FontId::monospace((size - 0.5).max(10.0)),
+                    color: palette.accent,
+                    background: palette.thead,
+                    background_margin: egui::Margin::symmetric(2, 0),
+                    background_corner_radius: egui::CornerRadius::same(3),
+                    ..Default::default()
+                },
+            ),
+            MarkdownInline::Link { text, .. } => push(
+                job,
+                text,
+                egui::text::TextFormat {
+                    font_id: regular.clone(),
+                    color: palette.accent,
+                    underline: egui::Stroke::new(1.0, palette.accent),
+                    ..Default::default()
+                },
+            ),
+        }
+    }
+}
+
+fn push_markdown_label(ui: &mut egui::Ui, mut job: egui::text::LayoutJob) {
+    job.wrap.max_width = ui.available_width();
+    ui.add(egui::Label::new(job).wrap());
+}
+
+fn render_markdown_notes(ui: &mut egui::Ui, blocks: &[crate::update::MarkdownBlock]) {
+    use crate::update::MarkdownBlock;
+    let palette = crate::design::pal(ui);
+    for block in blocks {
+        match block {
+            MarkdownBlock::Heading { level, inlines } => {
+                let size = match level {
+                    1 => 14.5,
+                    2 => 13.5,
+                    3 => 13.0,
+                    _ => 12.5,
+                };
+                let mut job = egui::text::LayoutJob::default();
+                append_markdown_inlines(&mut job, inlines, &palette, size, true);
+                push_markdown_label(ui, job);
+                ui.add_space(2.0);
+            }
+            MarkdownBlock::Paragraph(inlines) => {
+                let mut job = egui::text::LayoutJob::default();
+                append_markdown_inlines(&mut job, inlines, &palette, 12.5, false);
+                push_markdown_label(ui, job);
+                ui.add_space(4.0);
+            }
+            MarkdownBlock::Bullet(inlines) => {
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    "• ",
+                    0.0,
+                    egui::text::TextFormat {
+                        font_id: egui::FontId::proportional(12.5),
+                        color: palette.text2,
+                        ..Default::default()
+                    },
+                );
+                append_markdown_inlines(&mut job, inlines, &palette, 12.5, false);
+                push_markdown_label(ui, job);
+                ui.add_space(2.0);
+            }
+            MarkdownBlock::Numbered { number, inlines } => {
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    &format!("{number}. "),
+                    0.0,
+                    egui::text::TextFormat {
+                        font_id: egui::FontId::proportional(12.5),
+                        color: palette.text2,
+                        ..Default::default()
+                    },
+                );
+                append_markdown_inlines(&mut job, inlines, &palette, 12.5, false);
+                push_markdown_label(ui, job);
+                ui.add_space(2.0);
+            }
+            MarkdownBlock::CodeBlock(code) => {
+                egui::Frame::new()
+                    .fill(palette.thead)
+                    .stroke(egui::Stroke::new(1.0, palette.border))
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(code)
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(palette.text),
+                            )
+                            .wrap(),
+                        );
+                    });
+                ui.add_space(4.0);
+            }
+            MarkdownBlock::Rule => {
+                ui.separator();
+            }
         }
     }
 }

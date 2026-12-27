@@ -8,17 +8,27 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     ShowWindow,
+    RunAsAdmin,
     Quit,
+}
+
+pub fn tray_privilege_label(elevated: bool, lang: Lang) -> &'static str {
+    if elevated {
+        lang.pick("当前权限：管理员", "Current privilege: Administrator")
+    } else {
+        lang.pick("当前权限：普通用户", "Current privilege: Standard user")
+    }
 }
 
 pub struct TrayHandle {
     icon: TrayIcon,
     show_id: MenuId,
+    run_as_admin_id: Option<MenuId>,
     quit_id: MenuId,
 }
 
 impl TrayHandle {
-    pub fn try_build(lang: Lang) -> Option<Self> {
+    pub fn try_build(lang: Lang, elevated: bool) -> Option<Self> {
         let menu = Menu::new();
         let show = MenuItem::with_id(
             "wag-show",
@@ -26,8 +36,27 @@ impl TrayHandle {
             true,
             None,
         );
+        let privilege = MenuItem::with_id(
+            "wag-privilege",
+            tray_privilege_label(elevated, lang),
+            false,
+            None,
+        );
+        let run_as_admin = (!elevated).then(|| {
+            MenuItem::with_id(
+                "wag-run-as-admin",
+                lang.pick("以管理员身份运行", "Run as administrator"),
+                true,
+                None,
+            )
+        });
         let quit = MenuItem::with_id("wag-quit", lang.pick("退出", "Quit"), true, None);
-        menu.append_items(&[&show, &quit]).ok()?;
+        let mut items: Vec<&dyn tray_icon::menu::IsMenuItem> = vec![&show, &privilege];
+        if let Some(item) = &run_as_admin {
+            items.push(item);
+        }
+        items.push(&quit);
+        menu.append_items(&items).ok()?;
         let decoded = icon::tray_icon().ok()?;
         let icon = Icon::from_rgba(decoded.rgba, decoded.width, decoded.height).ok()?;
         let tray = TrayIconBuilder::new()
@@ -39,6 +68,7 @@ impl TrayHandle {
         Some(Self {
             icon: tray,
             show_id: show.id().clone(),
+            run_as_admin_id: run_as_admin.map(|item| item.id().clone()),
             quit_id: quit.id().clone(),
         })
     }
@@ -53,6 +83,8 @@ impl TrayHandle {
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if event.id == self.show_id {
                 actions.push(TrayAction::ShowWindow);
+            } else if self.run_as_admin_id.as_ref() == Some(&event.id) {
+                actions.push(TrayAction::RunAsAdmin);
             } else if event.id == self.quit_id {
                 actions.push(TrayAction::Quit);
             }
@@ -78,6 +110,14 @@ impl TrayHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn privilege_label_distinguishes_admin_and_standard_user() {
+        assert!(tray_privilege_label(true, Lang::Zh).contains("管理员"));
+        assert!(tray_privilege_label(false, Lang::Zh).contains("普通用户"));
+        assert!(tray_privilege_label(true, Lang::En).contains("Administrator"));
+        assert!(tray_privilege_label(false, Lang::En).contains("Standard user"));
+    }
 
     #[test]
     fn tray_icon_decodes_from_embedded_ico() {

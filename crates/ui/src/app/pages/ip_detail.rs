@@ -2,6 +2,20 @@ use super::super::*;
 use crate::design::{self, Palette, ResponseTooltipExt as _};
 use crate::ip_geo::{detail_rows, map, GeoInfo, GeoState};
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct IpDetailLayout {
+    pub width: f32,
+    pub scroll_height: f32,
+}
+
+/// 依据当前视口（主窗口或独立视口）计算详情弹窗尺寸，窗口变小时同步收缩，避免上下被裁切。
+pub(crate) fn ip_detail_layout(viewport_width: f32, viewport_height: f32) -> IpDetailLayout {
+    IpDetailLayout {
+        width: (viewport_width - 48.0).clamp(360.0, 760.0),
+        scroll_height: (viewport_height - 190.0).clamp(180.0, 560.0),
+    }
+}
+
 impl WagApp {
     pub(crate) fn ip_detail_modal(&mut self, ui: &mut egui::Ui) {
         let Some(ip) = self.ip_detail.clone() else {
@@ -19,6 +33,8 @@ impl WagApp {
         let dark = ui.visuals().dark_mode;
         let palette = design::palette(dark);
         let ctx = ui.ctx().clone();
+        let viewport = ctx.content_rect().size();
+        let layout = ip_detail_layout(viewport.x, viewport.y);
         let mut close = false;
         let mut map_view = self.ip_map_view.take();
 
@@ -40,6 +56,7 @@ impl WagApp {
                     geo.as_ref(),
                     &mut map_view,
                     &mut close,
+                    layout,
                 );
             });
         if modal.should_close() || close {
@@ -76,6 +93,7 @@ impl WagApp {
             .with_active(true);
         let mut close = false;
         let mut map_view = self.ip_map_view.take();
+        let layout = ip_detail_layout(800.0, 680.0);
         ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
             if ui.input(|i| i.viewport().close_requested()) {
                 close = true;
@@ -96,6 +114,7 @@ impl WagApp {
                         geo.as_ref(),
                         &mut map_view,
                         &mut close,
+                        layout,
                     );
                 });
         });
@@ -118,9 +137,10 @@ fn render_ip_detail_content(
     geo: Option<&GeoInfo>,
     map_view: &mut Option<(String, map::MapViewport)>,
     close: &mut bool,
+    layout: IpDetailLayout,
 ) {
     let zh = lang == Lang::Zh;
-    ui.set_width(760.0);
+    ui.set_width(layout.width);
     ui.horizontal(|ui| {
         ui.label(design::title(if zh {
             "IP 地理位置"
@@ -140,7 +160,7 @@ fn render_ip_detail_content(
     ui.add_space(10.0);
     egui::ScrollArea::vertical()
         .id_salt("wag_ip_detail_scroll")
-        .max_height(560.0)
+        .max_height(layout.scroll_height)
         .show(ui, |ui| {
             render_basic_info(ui, lang, zh, ip, ownership, geo);
             ui.add_space(12.0);
@@ -433,5 +453,30 @@ fn marker_label(geo: &GeoInfo, zh: bool) -> String {
         city.to_string()
     } else {
         format!("{city} · {country}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ip_detail_layout;
+
+    #[test]
+    fn layout_clamps_to_viewport_and_shrinks_with_window() {
+        let large = ip_detail_layout(1180.0, 760.0);
+        assert_eq!(large.width, 760.0);
+        assert_eq!(large.scroll_height, 560.0);
+
+        let small = ip_detail_layout(900.0, 600.0);
+        assert_eq!(small.width, 760.0);
+        assert!(small.scroll_height < large.scroll_height);
+        assert_eq!(small.scroll_height, 410.0);
+
+        let narrow = ip_detail_layout(560.0, 420.0);
+        assert_eq!(narrow.width, 512.0);
+        assert_eq!(narrow.scroll_height, 230.0);
+
+        let tiny = ip_detail_layout(300.0, 200.0);
+        assert_eq!(tiny.width, 360.0);
+        assert_eq!(tiny.scroll_height, 180.0);
     }
 }

@@ -295,10 +295,11 @@ impl WagApp {
                 });
                 design::panel_body(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.lan_trust_input)
-                                .hint_text(lang.pick("MAC 或 IP", "MAC or IP"))
-                                .desired_width(200.0),
+                        design::singleline_input(
+                            ui,
+                            &mut app.lan_trust_input,
+                            lang.pick("MAC 或 IP", "MAC or IP"),
+                            200.0,
                         );
                         let value = app.lan_trust_input.trim().to_string();
                         if design::button(ui, lang.pick("添加信任", "Trust")).clicked()
@@ -333,10 +334,11 @@ impl WagApp {
                 design::panel_head(ui, lang.pick("临时封禁", "Temporary block"), |_| {});
                 design::panel_body(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.lan_block_ip_input)
-                                .hint_text(lang.pick("来源 IP", "Source IP"))
-                                .desired_width(160.0),
+                        design::singleline_input(
+                            ui,
+                            &mut app.lan_block_ip_input,
+                            lang.pick("来源 IP", "Source IP"),
+                            160.0,
                         );
                         let current_category = app.lan_block_category_input.clone();
                         egui::ComboBox::from_id_salt("lan_block_category")

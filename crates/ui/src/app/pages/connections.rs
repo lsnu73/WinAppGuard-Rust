@@ -75,10 +75,11 @@ impl WagApp {
         });
         self.connection_columns = columns;
         design::panel_toolbar(ui, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.connection_search)
-                    .hint_text(lang.text(Text::SearchHint))
-                    .desired_width(280.0),
+            design::singleline_input(
+                ui,
+                &mut self.connection_search,
+                lang.text(Text::SearchHint),
+                280.0,
             );
             ui.checkbox(
                 &mut self.hide_loopback,

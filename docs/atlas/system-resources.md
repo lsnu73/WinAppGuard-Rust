@@ -17,10 +17,10 @@
 
 | 键路径 | 值名 | 作用 | 写入时机 | 卸载是否清除 |
 |---|---|---|---|---|
-| `HKLM\SYSTEM\CurrentControlSet\Services\WinAppGuardSvc` | 服务默认值 `ImagePath`、`Start`、`Type`、`ErrorControl` 及 `Description` 等 | 注册 Windows 服务，自动启动指向当前 `svc.exe` | 管理员执行 `svc.exe --install-service`，由 `CreateServiceW` 和 `ChangeServiceConfig2W` 写入 | 是，`--uninstall-service` 调 `DeleteService` 删除服务项 |
+| `HKLM\SYSTEM\CurrentControlSet\Services\WinAppGuardSvc` | 服务默认值 `ImagePath`、`Start`、`Type`、`ErrorControl` 及 `Description` 等 | 注册 Windows 服务，自动启动指向当前 `svc.exe`；描述说明核心防火墙服务用途与停止影响 | 管理员执行 `svc.exe --install-service` 由 `CreateServiceW`/`ChangeServiceConfig2W` 写入；服务启动时 `refresh_service_description` 尽力刷新描述 | 是，`--uninstall-service` 调 `DeleteService` 删除服务项 |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | 值名 `WinAppGuard`，数据为 `"<ui.exe 路径>" --autostart` | 当前用户登录后自动启动界面并收进托盘 | 设置页勾选开机自启时由 `reg add` 写入 | 否，当前需在设置页取消或手动删除；卸载服务不清理该值 |
 
-> `--uninstall-service` 默认删除 SCM 服务项、本程序 WFP 持久对象、数据目录与 Run 值；`--keep-data` 保留业务数据但仍删除受保护模式密钥/配置并移除 Run 值。安装器卸载时非静默模式会询问是否同时删除用户数据：选“是”以不带 `--keep-data` 调用，选“否”以 `--keep-data` 调用，静默卸载默认 `--keep-data`。设置页“测试数据清理”是运行中清理入口，不卸载服务。
+> `--uninstall-service` 默认删除 SCM 服务项、本程序 WFP 持久对象、数据目录与 Run 值；`--keep-data` 保留业务数据但仍删除受保护模式密钥/配置并移除 Run 值。安装器卸载时非静默模式会询问是否同时删除用户数据：选“是”以不带 `--keep-data` 调用，选“否”以 `--keep-data` 调用，静默卸载默认 `--keep-data`。设置页“导出/清理”是运行中导出备份与清理入口，不卸载服务。
 
 ## 文件与目录
 
@@ -29,8 +29,8 @@
 | `%ProgramData%\WinAppGuard\` | 服务数据根目录，含状态与日志子目录 | `StorageModule::start` 调 `ensure_service_dirs`，或 `FileLog::new` 创建日志目录 | 运行日志与后续状态文件需要保留 | 设置页测试数据清理删除生成文件但保留受保护模式与 `winappguard.db*`；其余可手动清理 |
 | `%ProgramData%\WinAppGuard\logs\` | 服务按天日志 `service-YYYYMMDD.log` | `FileLog::new("service", ...)` | 排障需要时保留 | 设置页测试数据清理删除日志目录；超过 14 天的日志由 `cleanup_old` 清理 |
 | `%LOCALAPPDATA%\WinAppGuard\` | 界面本地数据目录 | `WagApp::new` 调 `ensure_local_dirs` | 设置文件所在目录 | 设置页测试数据清理删除除 `settings.json` 外的条目；其余可手动清理 |
-| `%LOCALAPPDATA%\WinAppGuard\downloads\` | 界面下载目录：`emerging.rules.tar.gz` 为 ET Open 规则包缓存，`WinAppGuard-Setup-<version>.exe` 等为软件更新下载的安装包 | 网络检测页点击「自动下载并安装 ET Open 规则」由 `download_et_rules_with_progress` 创建/覆盖；设置页点击「下载更新」成功时由 `download_release_asset` 创建 | 否 | 设置页测试数据清理或手动清理 |
-| %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言、主题模式（auto/light/dark，兼容旧 dark）、IP 归属开关/隐私提示确认标记、关闭行为偏好 `close_action`（`minimize_to_tray`/`close`，未设置时询问），schema 外壳 JSON；旧新程序提醒/自动阻止字段仅保留反序列化兼容并固定写回 false | 用户在设置页修改、确认退出或保存界面设置时写入 | 保留用户偏好 | 否 |
+| `%LOCALAPPDATA%\WinAppGuard\downloads\` | 界面下载目录：`emerging.rules.tar.gz` 为 ET Open 规则包缓存，`WinAppGuard-Setup-<version>.exe` 等为软件更新下载的安装包 | 网络检测页点击「自动下载并安装 ET Open 规则」由 `download_et_rules_with_progress` 创建/覆盖；设置页点击「下载版本 vX」成功时由 `download_release_asset` 创建 | 否 | 设置页测试数据清理或手动清理 |
+| %LOCALAPPDATA%\WinAppGuard\settings.json | 界面语言、主题模式（auto/light/dark，兼容旧 dark）、IP 归属开关/隐私提示确认标记、关闭行为偏好 `close_action`（`minimize_to_tray`/`close`/`exit_directly`，未设置时询问）、启动权限 `run_as_admin`（默认 false），schema 外壳 JSON；旧新程序提醒/自动阻止字段仅保留反序列化兼容并固定写回 false | 用户在设置页修改、确认退出、导入配置或保存界面设置时写入 | 保留用户偏好 | 否 |
 | %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | 旧版新程序首次/最近联网记录、基线/已知与通知标记；新版本不再读写该文件 | 仅历史版本创建并遗留 | 否，可由用户手动清理或保留参考 | 设置页测试数据清理或手动清理 |
 | %LOCALAPPDATA%\WinAppGuard\ui-state.json | 预留的界面状态文件路径 | 当前代码只定义 `AppPaths::ui_state_file`，未写入 | 否（预留） | 尚未创建 |
 | %ProgramData%\WinAppGuard\rules-state.json | 规则、分组与到期时间的权威状态，schema 外壳 JSON | `RuleManager` 首次成功写规则或启动清理时由 `JsonStateFile` 创建 | 是，服务重启据此恢复规则 | 设置页测试数据清理或手动清理 |
@@ -61,7 +61,7 @@
 
 | 数据 | 存放位置 | 格式 | 备份 / 迁移方式 | 版本兼容策略 |
 |---|---|---|---|---|
-| 界面设置 | %LOCALAPPDATA%\WinAppGuard\settings.json | `{schema: 1, data: {language, themeMode/dark, new_program_mode_enabled, new_program_auto_block, ip_ownership_enabled, ip_ownership_notice_shown, close_action}}` 的 JSON 外壳 | 文件可直接复制；损坏时原文件改名为 `.corrupt-<timestamp>` 备份 | 当前 schema 1；旧无外壳 JSON 可读并标记下次重写；新字段 serde 取默认值（布尔 false、`close_action` 未设置）；高于支持版本拒绝加载且不改文件 |
+| 界面设置 | %LOCALAPPDATA%\WinAppGuard\settings.json | `{schema: 1, data: {language, themeMode/dark, new_program_mode_enabled, new_program_auto_block, ip_ownership_enabled, ip_ownership_notice_shown, close_action, run_as_admin}}` 的 JSON 外壳 | 文件可直接复制；损坏时原文件改名为 `.corrupt-<timestamp>` 备份 | 当前 schema 1；旧无外壳 JSON 可读并标记下次重写；新字段 serde 取默认值（布尔 false、`close_action` 未设置、`run_as_admin=false`）；高于支持版本拒绝加载且不改文件 |
 | 旧新程序首次联网记录 | %LOCALAPPDATA%\WinAppGuard\first-seen-programs.json | 历史 schema 1 JSON 外壳；当前版本不再读取或写入 | 历史文件可直接保留/删除，不参与联网权限判定 | 新版本不再迁移或追加；联网权限改用服务端 `rules-state.json`、`first-request-prompts.json` 与 `program-profiles.json` |
 | 规则状态 | %ProgramData%\WinAppGuard\rules-state.json | `{schema: 1, data: {rules: [...]}}` 的 JSON 外壳，含规则名/类型/值/动作/到期/范围/分组/启用 | 复制状态文件可迁移规则定义，但 WFP 过滤器需重新应用；损坏时保留 `.corrupt-*` 备份 | 当前 schema 1；未实现旧 C# WFP 过滤器自动迁移；高于支持版本拒绝加载 |
 | 审计与 DNS 历史 | %ProgramData%\WinAppGuard\winappguard.db | SQLite schema v2：`audit_events`、`dns_events`、`traffic_programs`、`traffic_adapters`、`meta`、`incidents`/`incident_nodes`/`incident_edges`；DELETE journal | 直接复制 db 文件可备份；损坏改名为 `.corrupt-*` | 审计/DNS 保留期由 audit-settings.json 控制；旧审计 JSONL 自动导入 SQLite 并写 meta 幂等标记/备份；流量累计跨重启保留直到清空 |
@@ -90,7 +90,7 @@
 
 | 名称 | 类型（服务 / 计划任务 / Run / LaunchAgent） | 作用 | 注册位置 | 卸载是否移除 |
 |---|---|---|---|---|
-| `WinAppGuardSvc` | Windows 服务，`SERVICE_WIN32_OWN_PROCESS`，自动启动 | 以服务身份运行模块宿主、WFP 引擎与控制面管道 | SCM 服务库，`--install-service` 注册 | 是，`--uninstall-service` 调 `DeleteService` |
+| `WinAppGuardSvc` | Windows 服务，`SERVICE_WIN32_OWN_PROCESS`，自动启动 | 以服务身份运行模块宿主、WFP 引擎与控制面管道；界面提供离线指引与启动服务按钮 | SCM 服务库，`--install-service` 注册；受保护模式开启时 DACL 仅 SYSTEM+所有者完全控制、管理员仅查询/启动/读，关闭时 `reset_service_default_dacl` 恢复默认 | 是，`--uninstall-service` 调 `DeleteService` |
 
 > 进程运行期使用命名互斥体做单实例：服务优先使用跨会话 `Global\WinAppGuardSvc`（无权限时退回 `Local\WinAppGuardSvc`）并以默认控制面管道是否存在做兜底探测，界面使用 `Local\WinAppGuard.UI`；进程退出即释放，不落到文件或注册表。原 C# 版服务与本服务同名，安装前需先卸载旧版。
 
@@ -100,7 +100,7 @@
 |---|---|---|---|
 | 无 TCP/UDP 监听端口 | 控制面使用本地命名管道 `\\.\pipe\WinAppGuard.Control.v5`，创建时带 `PIPE_REJECT_REMOTE_CLIENTS` 拒绝远程客户端 | 本地命名管道命名空间 | 默认常量固定；测试与运行时 `start_with_pipe` 可传入自定义管道名 |
 
-> 主动外连（默认关闭）：设置页显式开启 IP 地理位置与归属后，界面进程只连接固定 `whois.cymru.com:43`（TCP）与 `ipwho.is:443`（HTTPS）并仅发送公网 IP；网络检测页规则自动下载使用固定 `rules.emergingthreats.net:443`（HTTPS）获取 ET Open 规则包；设置页软件更新仅在用户点击“检查更新”或“下载更新”时连接 `api.github.com`（`lsnu73/WinAppGuard-Rust` 的 GitHub Releases API）与响应中的 GitHub Release 资产地址（资产可能重定向到对象存储）；服务端不发起主动 DNS 归属、规则下载或软件更新请求；离线矢量地图只读内嵌数据，不请求瓦片或静态图。
+> 主动外连（默认关闭）：设置页显式开启 IP 地理位置与归属后，界面进程只连接固定 `whois.cymru.com:43`（TCP）与 `ipwho.is:443`（HTTPS）并仅发送公网 IP；网络检测页规则自动下载使用固定 `rules.emergingthreats.net:443`（HTTPS）获取 ET Open 规则包；设置页软件更新仅在用户点击“检查更新”或“下载版本 vX”时连接 `api.github.com`（`lsnu73/WinAppGuard-Rust` 的 GitHub Releases API）与响应中的 GitHub Release 资产地址（资产可能重定向到对象存储）；服务端不发起主动 DNS 归属、规则下载或软件更新请求；离线矢量地图只读内嵌数据，不请求瓦片或静态图。
 
 ## 凭据与密钥
 

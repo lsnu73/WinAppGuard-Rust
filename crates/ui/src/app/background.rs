@@ -31,7 +31,6 @@ impl WagApp {
             self.scheduler.mark_finished(RefreshTask::Rules);
             match msg.result {
                 Ok(view) => {
-                    self.rules_revision = view.revision;
                     self.rules = view.rules;
                     self.rules_conflicts = view.conflicts;
                     self.rules_error = None;
@@ -360,12 +359,29 @@ impl WagApp {
                 }
             }
         }
+        while let Ok(result) = self.admin_relaunch_rx.try_recv() {
+            match result {
+                Ok(()) => {
+                    self.quit_after_admin_restart = true;
+                }
+                Err(err) => {
+                    let message = match self.lang {
+                        Lang::Zh => format!("以管理员身份运行失败：{err}"),
+                        Lang::En => format!("Failed to run as administrator: {err}"),
+                    };
+                    self.push_toast(false, message);
+                }
+            }
+        }
         let mut op_finished = false;
         while let Ok(msg) = self.op_rx.try_recv() {
             self.op_in_flight = false;
             self.network_rules_download = None;
             if let Some(feature) = msg.feature_toggle.as_deref() {
                 self.reset_feature_input_sync(feature);
+            }
+            if msg.protected_refresh {
+                self.refresh_protected_info();
             }
             self.push_toast(msg.success, msg.message);
             op_finished = true;
@@ -660,6 +676,7 @@ impl WagApp {
                 success,
                 message,
                 feature_toggle: None,
+                protected_refresh: false,
             }
         });
     }
@@ -695,6 +712,7 @@ impl WagApp {
                 success,
                 message,
                 feature_toggle: Some(feature_id),
+                protected_refresh: false,
             }
         });
     }
@@ -710,6 +728,280 @@ impl WagApp {
             "incidents" => self.incidents_settings_synced = false,
             _ => {}
         }
+    }
+
+    pub(crate) fn spawn_start_service(&mut self) {
+        let lang = self.lang;
+        let label = lang.pick("启动服务", "Start service").to_string();
+        self.spawn_op(move || match crate::shell_ops::start_service_elevated() {
+            Ok(()) => OpMsg {
+                success: true,
+                message: format!("{label}: OK"),
+                feature_toggle: None,
+                protected_refresh: false,
+            },
+            Err(err) => OpMsg {
+                success: false,
+                message: format!("{label}: {err}"),
+                feature_toggle: None,
+                protected_refresh: false,
+            },
+        });
+    }
+
+    pub(crate) fn refresh_protected_info(&mut self) {
+        self.protected_info = crate::init_protected_mode(&self.paths);
+        if self.protected_info.configured || protected::is_current_process_elevated() {
+            self.privilege_advice_open = false;
+        }
+    }
+
+    pub(crate) fn spawn_enable_protected_mode(&mut self) {
+        let lang = self.lang;
+        let label = lang
+            .pick("开启受保护模式", "Enable protected mode")
+            .to_string();
+        self.spawn_op(move || match crate::shell_ops::run_svc_command("--enable-protected-mode") {
+            Ok(()) => OpMsg {
+                success: true,
+                message: format!("{label}: OK"),
+                feature_toggle: None,
+                protected_refresh: true,
+            },
+            Err(err) => OpMsg {
+                success: false,
+                message: format!("{label}: {err}"),
+                feature_toggle: None,
+                protected_refresh: true,
+            },
+        });
+    }
+
+    pub(crate) fn spawn_disable_protected_mode(&mut self) {
+        let lang = self.lang;
+        let label = lang
+            .pick("关闭受保护模式", "Disable protected mode")
+            .to_string();
+        self.spawn_op(move || match crate::shell_ops::run_svc_command("--disable-protected-mode") {
+            Ok(()) => OpMsg {
+                success: true,
+                message: format!("{label}: OK"),
+                feature_toggle: None,
+                protected_refresh: true,
+            },
+            Err(err) => OpMsg {
+                success: false,
+                message: format!("{label}: {err}"),
+                feature_toggle: None,
+                protected_refresh: true,
+            },
+        });
+    }
+
+    pub(crate) fn apply_imported_ui_config(&mut self, imported: &ImportedConfig) {
+        self.lang = Lang::from_code(&imported.language);
+        self.theme_mode = imported.theme_mode;
+        self.ip_ownership_enabled = imported.ip_geolocation_enabled;
+        self.ip_ownership_confirm = false;
+        if imported.ip_geolocation_enabled {
+            self.ip_ownership_notice_shown = true;
+        }
+        self.close_action = imported.close_action;
+        self.run_as_admin_enabled = imported.run_as_admin;
+        match autostart::set_enabled(imported.autostart_enabled) {
+            Ok(()) => {
+                self.autostart_enabled = imported.autostart_enabled;
+                self.autostart_error = None;
+            }
+            Err(err) => {
+                self.autostart_error = Some(err);
+            }
+        }
+        self.save_settings();
+    }
+
+    pub(crate) fn spawn_import_configuration(&mut self, imported: ImportedConfig) {
+        let lang = self.lang;
+        let label = lang
+            .pick("导入规则与配置", "Import rules & config")
+            .to_string();
+        self.spawn_op(move || {
+            let mut notes = Vec::new();
+            let mut success = true;
+            let mut import_rules = |action: &'static str, json: Option<String>, note: &str| {
+                let Some(json) = json else {
+                    notes.push(format!("{note}: 未包含"));
+                    return;
+                };
+                match elevation::send_command(
+                    RULES_IMPORT,
+                    json!({ "action": action, "json": json }),
+                ) {
+                    Ok(resp) if resp.ok => notes.push(format!("{note}: OK")),
+                    Ok(resp) => {
+                        success = false;
+                        let detail = resp
+                            .message
+                            .or(resp.error_code)
+                            .unwrap_or_else(|| "未知错误".to_string());
+                        notes.push(format!("{note}: {detail}"));
+                    }
+                    Err(err) => {
+                        success = false;
+                        notes.push(format!("{note}: {err}"));
+                    }
+                }
+            };
+            import_rules(
+                "allow",
+                imported.rules_allow_json,
+                lang.pick("导入允许规则", "Import allow rules"),
+            );
+            import_rules(
+                "block",
+                imported.rules_block_json,
+                lang.pick("导入阻止规则", "Import block rules"),
+            );
+            drop(import_rules);
+            match elevation::send_command(
+                CONFIGURE_FIRST_REQUEST_PROMPTS,
+                json!({
+                    "enabled": imported.firewall_enabled,
+                    "allowLan": imported.firewall_allow_lan,
+                }),
+            ) {
+                Ok(resp) if resp.ok => notes.push(lang.pick("导入防火墙配置", "Import firewall config").to_string() + ": OK"),
+                Ok(resp) => {
+                    success = false;
+                    let detail = resp
+                        .message
+                        .or(resp.error_code)
+                        .unwrap_or_else(|| "未知错误".to_string());
+                    notes.push(format!(
+                        "{}: {detail}",
+                        lang.pick("导入防火墙配置", "Import firewall config")
+                    ));
+                }
+                Err(err) => {
+                    success = false;
+                    notes.push(format!(
+                        "{}: {err}",
+                        lang.pick("导入防火墙配置", "Import firewall config")
+                    ));
+                }
+            }
+            OpMsg {
+                success,
+                message: format!("{label}: {}", notes.join("；")),
+                feature_toggle: None,
+                protected_refresh: false,
+            }
+        });
+    }
+
+    pub(crate) fn spawn_export_configuration(&mut self, dest: PathBuf) {
+        let lang = self.lang;
+        let label = lang
+            .pick("导出规则与配置", "Export rules & config")
+            .to_string();
+        let language = self.lang.code().to_string();
+        let theme_mode = match self.theme_mode {
+            ThemeMode::Auto => "auto",
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+        }
+        .to_string();
+        let ip_geolocation_enabled = self.ip_ownership_enabled;
+        let close_action = match self.close_action {
+            Some(CloseAction::MinimizeToTray) => Some("minimize_to_tray".to_string()),
+            Some(CloseAction::Close) => Some("close".to_string()),
+            Some(CloseAction::ExitDirectly) => Some("exit_directly".to_string()),
+            None => None,
+        };
+        let autostart_enabled = self.autostart_enabled;
+        let run_as_admin_enabled = self.run_as_admin_enabled;
+        let fallback_firewall = self
+            .first_request_view
+            .as_ref()
+            .map(|view| (view.enabled, view.allow_lan))
+            .unwrap_or((true, false));
+        let app_version = env!("CARGO_PKG_VERSION").to_string();
+        self.spawn_op(move || {
+            let mut warnings = Vec::new();
+            let rules_allow = match fetch_query::<contracts::RuleExportResult>(
+                RULES_EXPORT,
+                json!({ "action": "allow" }),
+            ) {
+                Ok(result) => Some(result.json),
+                Err(err) => {
+                    warnings.push(format!("导出允许规则失败: {err}"));
+                    None
+                }
+            };
+            let rules_block = match fetch_query::<contracts::RuleExportResult>(
+                RULES_EXPORT,
+                json!({ "action": "block" }),
+            ) {
+                Ok(result) => Some(result.json),
+                Err(err) => {
+                    warnings.push(format!("导出阻止规则失败: {err}"));
+                    None
+                }
+            };
+            let (firewall_enabled, firewall_allow_lan) = match fetch_query::<
+                contracts::FirstRequestPromptView,
+            >(QUERY_FIRST_REQUEST_PROMPTS, Value::Null)
+            {
+                Ok(view) => (view.enabled, view.allow_lan),
+                Err(err) => {
+                    warnings.push(format!("读取防火墙配置失败，已使用当前界面缓存: {err}"));
+                    fallback_firewall
+                }
+            };
+            let exported_utc = chrono::Utc::now()
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string();
+            let snapshot = ConfigExportSnapshot {
+                language: &language,
+                theme_mode: &theme_mode,
+                ip_geolocation_enabled,
+                close_action: close_action.as_deref(),
+                autostart_enabled,
+                run_as_admin_enabled,
+                firewall_enabled,
+                firewall_allow_lan,
+                rules_allow_json: rules_allow.as_deref(),
+                rules_block_json: rules_block.as_deref(),
+                exported_utc: &exported_utc,
+                app_version: &app_version,
+                warnings,
+            };
+            let result = build_config_export_json(&snapshot).and_then(|json| {
+                if let Some(parent) = dest.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|err| format!("创建导出目录失败: {err}"))?;
+                    }
+                }
+                std::fs::write(&dest, json)
+                    .map_err(|err| format!("写入导出文件失败 {}: {err}", dest.display()))?;
+                Ok(dest)
+            });
+            match result {
+                Ok(path) => OpMsg {
+                    success: true,
+                    message: format!("{label}: {}", path.display()),
+                    feature_toggle: None,
+                    protected_refresh: false,
+                },
+                Err(err) => OpMsg {
+                    success: false,
+                    message: format!("{label}: {err}"),
+                    feature_toggle: None,
+                    protected_refresh: false,
+                },
+            }
+        });
     }
 
     pub(crate) fn spawn_cleanup_test_data(&mut self) {
@@ -791,6 +1083,7 @@ impl WagApp {
                 success,
                 message: format!("{label}: {}", notes.join("；")),
                 feature_toggle: None,
+                protected_refresh: false,
             }
         });
     }

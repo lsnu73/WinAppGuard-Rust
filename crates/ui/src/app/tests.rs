@@ -108,6 +108,7 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
             ip_ownership_enabled: false,
             ip_ownership_notice_shown: false,
             close_action: Some(CloseAction::MinimizeToTray),
+            run_as_admin: true,
         };
         let json = serde_json::to_string(&custom).unwrap();
         assert!(json.contains("\"themeMode\":\"dark\""));
@@ -119,6 +120,7 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
         assert!(parsed.new_program_auto_block);
         assert!(!parsed.ip_ownership_enabled);
         assert_eq!(parsed.close_action, Some(CloseAction::MinimizeToTray));
+        assert!(parsed.run_as_admin);
     }
 
     #[test]
@@ -127,6 +129,7 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
         assert!(!default.ip_ownership_enabled);
         assert!(!default.ip_ownership_notice_shown);
         assert_eq!(default.close_action, None);
+        assert!(!default.run_as_admin);
         let legacy: UiSettings =
             serde_json::from_str(r#"{"language":"zh","themeMode":"auto"}"#).unwrap();
         assert!(!legacy.ip_ownership_enabled);
@@ -141,6 +144,12 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
         let close_remembered: UiSettings =
             serde_json::from_str(r#"{"close_action":"close"}"#).unwrap();
         assert_eq!(close_remembered.close_action, Some(CloseAction::Close));
+        let direct: UiSettings = serde_json::from_str(
+            r#"{"close_action":"exit_directly","run_as_admin":true}"#,
+        )
+        .unwrap();
+        assert_eq!(direct.close_action, Some(CloseAction::ExitDirectly));
+        assert!(direct.run_as_admin);
     }
 
     #[test]
@@ -160,6 +169,7 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
             ip_ownership_enabled: false,
             ip_ownership_notice_shown: false,
             close_action: Some(CloseAction::Close),
+            run_as_admin: true,
         };
         store.save(&value).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
@@ -170,6 +180,7 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
         assert_eq!(loaded.value.language, value.language);
         assert_eq!(loaded.value.theme_mode, value.theme_mode);
         assert_eq!(loaded.value.close_action, Some(CloseAction::Close));
+        assert!(loaded.value.run_as_admin);
         assert_eq!(
             loaded.value.new_program_mode_enabled,
             value.new_program_mode_enabled
@@ -1934,3 +1945,194 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
         assert!(lang_tray_tooltip(Lang::En, false, true).contains("incident"));
         assert!(lang_tray_tooltip(Lang::Zh, true, true).contains("事件链"));
     }
+
+
+#[test]
+fn config_export_bundle_contains_rules_and_ui_config() {
+    let allow_rules = r#"{"Format":"WinAppGuard.Rules","Version":1,"Scope":"allow","Rules":[]}"#;
+    let block_rules = r#"{"Format":"WinAppGuard.Rules","Version":1,"Scope":"block","Rules":[]}"#;
+    let snapshot = ConfigExportSnapshot {
+        language: "zh",
+        theme_mode: "dark",
+        ip_geolocation_enabled: true,
+        close_action: Some("minimize_to_tray"),
+        autostart_enabled: true,
+        run_as_admin_enabled: true,
+        firewall_enabled: false,
+        firewall_allow_lan: true,
+        rules_allow_json: Some(allow_rules),
+        rules_block_json: Some(block_rules),
+        exported_utc: "2026-12-27T00:00:00Z",
+        app_version: "1.0.2",
+        warnings: vec!["demo warning".to_string()],
+    };
+    let json = build_config_export_json(&snapshot).unwrap();
+    let value: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["format"], "WinAppGuard.Export");
+    assert_eq!(value["version"], 1);
+    assert_eq!(value["appVersion"], "1.0.2");
+    assert_eq!(value["rules"]["allow"]["Format"], "WinAppGuard.Rules");
+    assert_eq!(value["rules"]["allow"]["Scope"], "allow");
+    assert_eq!(value["rules"]["block"]["Scope"], "block");
+    assert_eq!(value["config"]["language"], "zh");
+    assert_eq!(value["config"]["themeMode"], "dark");
+    assert_eq!(value["config"]["ipGeolocationEnabled"], true);
+    assert_eq!(value["config"]["closeAction"], "minimize_to_tray");
+    assert_eq!(value["config"]["autostartEnabled"], true);
+    assert_eq!(value["config"]["runAsAdmin"], true);
+    assert_eq!(value["config"]["firewall"]["enabled"], false);
+    assert_eq!(value["config"]["firewall"]["allowLan"], true);
+    assert_eq!(value["warnings"][0], "demo warning");
+
+    let offline = ConfigExportSnapshot {
+        rules_allow_json: None,
+        rules_block_json: None,
+        close_action: None,
+        warnings: Vec::new(),
+        ..snapshot
+    };
+    let offline_json = build_config_export_json(&offline).unwrap();
+    let offline_value: Value = serde_json::from_str(&offline_json).unwrap();
+    assert!(offline_value["rules"]["allow"].is_null());
+    assert!(offline_value["rules"]["block"].is_null());
+    assert!(offline_value["config"]["closeAction"].is_null());
+}
+
+#[test]
+fn config_export_file_name_and_extension_are_sanitized() {
+    assert_eq!(
+        config_export_file_name("20261227-123456"),
+        "winappguard-export-20261227-123456.json"
+    );
+    assert_eq!(
+        config_export_file_name("2026/12/27 12:34"),
+        "winappguard-export-2026-12-27-12-34.json"
+    );
+    assert_eq!(
+        ensure_json_extension(Path::new(r"C:\Exports\rules")),
+        Path::new(r"C:\Exports\rules.json")
+    );
+    assert_eq!(
+        ensure_json_extension(Path::new(r"C:\Exports\rules.JSON")),
+        Path::new(r"C:\Exports\rules.JSON")
+    );
+}
+
+#[test]
+fn config_import_parses_export_and_rejects_invalid_documents() {
+    let allow_rules = r#"{"Format":"WinAppGuard.Rules","Version":1,"Scope":"allow","Rules":[]}"#;
+    let block_rules = r#"{"Format":"WinAppGuard.Rules","Version":1,"Scope":"block","Rules":[]}"#;
+    let snapshot = ConfigExportSnapshot {
+        language: "en",
+        theme_mode: "light",
+        ip_geolocation_enabled: true,
+        close_action: Some("close"),
+        autostart_enabled: true,
+        run_as_admin_enabled: true,
+        firewall_enabled: false,
+        firewall_allow_lan: true,
+        rules_allow_json: Some(allow_rules),
+        rules_block_json: Some(block_rules),
+        exported_utc: "2026-12-27T00:00:00Z",
+        app_version: "1.0.2",
+        warnings: Vec::new(),
+    };
+    let json = build_config_export_json(&snapshot).unwrap();
+    let imported = parse_config_export(&json).unwrap();
+    assert_eq!(imported.language, "en");
+    assert_eq!(imported.theme_mode, ThemeMode::Light);
+    assert!(imported.ip_geolocation_enabled);
+    assert_eq!(imported.close_action, Some(CloseAction::Close));
+    assert!(imported.autostart_enabled);
+    assert!(imported.run_as_admin);
+    assert!(!imported.firewall_enabled);
+    assert!(imported.firewall_allow_lan);
+    let allow_json = imported.rules_allow_json.unwrap();
+    assert!(allow_json.contains("WinAppGuard.Rules"));
+    assert!(allow_json.contains("\"Scope\":\"allow\""));
+    let block_json = imported.rules_block_json.unwrap();
+    assert!(block_json.contains("\"Scope\":\"block\""));
+
+    assert!(parse_config_export("not json").is_err());
+    assert!(parse_config_export(r#"{"format":"Other","version":1,"config":{}}"#).is_err());
+    assert!(parse_config_export(r#"{"format":"WinAppGuard.Export","version":2,"config":{}}"#).is_err());
+    assert!(parse_config_export(r#"{"format":"WinAppGuard.Export","version":1}"#).is_err());
+    let bad_rules = r#"{"format":"WinAppGuard.Export","version":1,"config":{},"rules":{"allow":{"Format":"Bad"}}}"#;
+    assert!(parse_config_export(bad_rules).is_err());
+}
+
+#[test]
+fn settings_helpers_keep_privacy_and_recovery_guidance() {
+    let zh = ip_privacy_notice(Lang::Zh);
+    assert!(zh.contains("ipwho.is:443"));
+    assert!(zh.contains("whois.cymru.com:43"));
+    assert!(zh.contains("默认关闭"));
+    let en = ip_privacy_notice(Lang::En);
+    assert!(en.contains("ipwho.is:443"));
+    assert!(en.contains("Off by default"));
+    let help_zh = service_offline_help(Lang::Zh);
+    assert!(help_zh.contains("WinAppGuardSvc"));
+    assert!(help_zh.contains("启动服务"));
+    let help_en = service_offline_help(Lang::En);
+    assert!(help_en.contains("Start service"));
+    assert!(help_en.contains("WinAppGuardSvc"));
+}
+
+#[test]
+fn load_rule_editor_maps_program_and_ip_rules_into_policy_fields() {
+    let program = RuleDto {
+        name: "AppGuard_Block_Demo".to_string(),
+        kind: "program".to_string(),
+        value: r"C:\Apps\Demo.exe".to_string(),
+        action: "block".to_string(),
+        scope: String::new(),
+        group: "G".to_string(),
+        enabled: true,
+        remote_ip: Some("203.0.113.9".to_string()),
+        comment: "备注".to_string(),
+        ..Default::default()
+    };
+    let mut editor = RuleEditorState::default();
+    load_rule_editor(&mut editor, &program);
+    assert_eq!(editor.replace_name.as_deref(), Some("AppGuard_Block_Demo"));
+    assert_eq!(editor.action, "block");
+    assert_eq!(editor.direction, "outbound");
+    assert!(!editor.all_programs);
+    assert_eq!(editor.programs, vec![r"C:\Apps\Demo.exe".to_string()]);
+    assert_eq!(editor.remote_ips, vec!["203.0.113.9".to_string()]);
+    assert_eq!(editor.group, "G");
+    assert_eq!(editor.comment, "备注");
+
+    let scoped = RuleDto {
+        kind: "program".to_string(),
+        value: r"C:\Apps\Scoped.exe".to_string(),
+        action: "allow".to_string(),
+        scope: "tcp-443-443".to_string(),
+        enabled: true,
+        ..Default::default()
+    };
+    load_rule_editor(&mut editor, &scoped);
+    assert_eq!(editor.action, "allow");
+    assert_eq!(
+        editor.port_rows,
+        vec![RulePortRow {
+            protocol: "tcp".to_string(),
+            from: "443".to_string(),
+            to: String::new(),
+        }]
+    );
+
+    let ip = RuleDto {
+        name: "AppGuard_BlockIp_1".to_string(),
+        kind: "ip".to_string(),
+        value: "198.51.100.7".to_string(),
+        action: "block".to_string(),
+        enabled: true,
+        ..Default::default()
+    };
+    load_rule_editor(&mut editor, &ip);
+    assert!(editor.all_programs);
+    assert!(editor.programs.is_empty());
+    assert_eq!(editor.remote_ips, vec!["198.51.100.7".to_string()]);
+    assert_eq!(editor.action, "block");
+}

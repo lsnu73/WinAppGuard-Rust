@@ -321,6 +321,92 @@ pub fn danger_button(ui: &mut Ui, text: impl Into<String>) -> Response {
     )
 }
 
+/// 单行输入框：右侧在非空时内嵌清空按钮。
+pub fn singleline_input(ui: &mut Ui, value: &mut String, hint: &'static str, width: f32) -> Response {
+    text_input_inner(ui, value, hint, width, None, None)
+}
+
+/// 带字符上限的单行输入框。
+pub fn singleline_input_limit(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &'static str,
+    width: f32,
+    char_limit: usize,
+) -> Response {
+    text_input_inner(ui, value, hint, width, None, Some(char_limit))
+}
+
+/// 多行输入框：右侧在非空时内嵌清空按钮。
+pub fn multiline_input(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &'static str,
+    width: f32,
+    rows: usize,
+    char_limit: Option<usize>,
+) -> Response {
+    text_input_inner(ui, value, hint, width, Some(rows), char_limit)
+}
+
+fn text_input_inner(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &'static str,
+    width: f32,
+    rows: Option<usize>,
+    char_limit: Option<usize>,
+) -> Response {
+    let p = pal(ui);
+    let has_text = !value.is_empty();
+    let margin = Margin {
+        left: 12,
+        right: if has_text { 28 } else { 12 },
+        top: 4,
+        bottom: 4,
+    };
+    let mut edit = match rows {
+        Some(rows) => egui::TextEdit::multiline(value).desired_rows(rows),
+        None => egui::TextEdit::singleline(value),
+    };
+    edit = edit.hint_text(hint).margin(margin).desired_width(width);
+    if let Some(limit) = char_limit {
+        edit = edit.char_limit(limit);
+    }
+    let mut response = ui.add(edit);
+    if has_text {
+        let center = if rows.is_some() {
+            egui::pos2(response.rect.right() - 13.0, response.rect.top() + 14.0)
+        } else {
+            egui::pos2(response.rect.right() - 13.0, response.rect.center().y)
+        };
+        let btn_rect = Rect::from_center_size(center, Vec2::splat(18.0));
+        let clear = ui.interact(btn_rect, response.id.with("clear"), Sense::click());
+        let clear = clear.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hovered = clear.hovered();
+        let fg = if hovered { p.text } else { p.text2 };
+        let border = if hovered { p.text2 } else { p.border_strong };
+        let painter = ui.painter();
+        if hovered {
+            painter.circle_filled(center, 8.0, p.hover);
+        }
+        painter.circle_stroke(center, 8.0, Stroke::new(1.0, border));
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            "×",
+            egui::FontId::proportional(12.0),
+            fg,
+        );
+        if clear.clicked() {
+            value.clear();
+            response.mark_changed();
+            response.request_focus();
+        }
+    }
+    response
+}
+
 /// 危险操作气泡确认：点击触发按钮后在按钮下方弹出，返回 true 表示用户确认。
 pub fn confirm_popup(
     ui: &mut Ui,
@@ -369,6 +455,46 @@ pub fn confirm_popup_state(
     }
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     (confirmed, open)
+}
+
+/// 由外部布尔状态控制开合的气泡确认，返回 true 表示用户确认。
+///
+/// 适合复选框/单选框点击后先弹出确认、确认前不落盘的状态。
+pub fn confirm_popup_open(
+    ui: &mut Ui,
+    anchor_response: &Response,
+    id_salt: &str,
+    open: &mut bool,
+    message: &str,
+    confirm_label: &str,
+    cancel_label: &str,
+) -> bool {
+    let popup_id = ui.make_persistent_id(("wag_confirm_popup_open", id_salt));
+    let mut confirmed = false;
+    let mut cancelled = false;
+    let _ = egui::Popup::from_response(anchor_response)
+        .id(popup_id)
+        .open_bool(open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .align(egui::RectAlign::BOTTOM_END)
+        .gap(6.0)
+        .show(|ui| {
+            ui.set_max_width(360.0);
+            ui.add(egui::Label::new(label(message)).wrap());
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if primary_button(ui, confirm_label).clicked() {
+                    confirmed = true;
+                }
+                if button(ui, cancel_label).clicked() {
+                    cancelled = true;
+                }
+            });
+        });
+    if confirmed || cancelled {
+        *open = false;
+    }
+    confirmed
 }
 
 /* ============ 导航 / 子页签 / 分段 ============ */

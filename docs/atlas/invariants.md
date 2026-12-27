@@ -207,3 +207,9 @@
   - 强制点：`crates/contracts/src/iprange.rs:parse_ip_range_entry`、`crates/rules/src/model.rs:Rule::new_policy`、`crates/rules/src/conflicts.rs:detect_conflicts`、`crates/svc/src/rules.rs:policy_rule_specs`、`crates/svc/src/rules/manager.rs:RuleManager::save_policy`。
   - 代码索引：见 [features/规则管理与严格模式/规则管理与严格模式.md](features/规则管理与严格模式/规则管理与严格模式.md)
   - 修订缘由：新增通用策略规则、方向限制、多 IP/端口与冲突提示后固化边界。
+
+- **INV-035** 导出导入规则与配置必须使用 `WinAppGuard.Export` v1 封装并校验 `format` 与 `version`；导出内容不得包含受保护模式配置、所有者私钥或数据库文件；规则导入与防火墙配置修改必须经提权写命令 `write.rules.import` 与 `write.first-request-prompt.configure` 执行，界面偏好由用户在打开文件后本地校验应用。
+  - 违反代价：导出密钥或数据库会让备份文件泄露所有者身份与历史数据；不校验格式/版本会把任意 JSON 当成规则或配置执行；绕过提权命令会破坏服务端权限边界与规则状态权威性。
+  - 强制点：`crates/ui/src/app/labels.rs:build_config_export_json` 仅写入规则文档与白名单配置字段；`crates/ui/src/app/labels.rs:parse_config_export` 校验 `format`/`version` 与规则文档格式；`crates/ui/src/app/background.rs:spawn_import_configuration` 经 `elevation::send_command` 调用 `write.rules.import` 与 `write.first-request-prompt.configure`。
+  - 代码索引：见 [features/测试数据清理/测试数据清理.md](features/测试数据清理/测试数据清理.md)
+  - 修订缘由：用户要求“导出/清理”面板支持自选目录导出并新增导入规则与配置。

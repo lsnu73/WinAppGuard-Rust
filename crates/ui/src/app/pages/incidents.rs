@@ -216,10 +216,11 @@ impl WagApp {
                             );
                         }
                     });
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.incidents_search)
-                        .hint_text(lang.pick("按标题搜索", "Search title"))
-                        .desired_width(200.0),
+                design::singleline_input(
+                    ui,
+                    &mut self.incidents_search,
+                    lang.pick("按标题搜索", "Search title"),
+                    200.0,
                 );
             });
             if let Some(view) = &view {
@@ -414,11 +415,11 @@ impl WagApp {
                                             }
                                         });
                                     ui.label(lang.pick("理由", "Reason"));
-                                    ui.add(
-                                        egui::TextEdit::singleline(
-                                            &mut self.incident_verdict_reason_input,
-                                        )
-                                        .desired_width(240.0),
+                                    design::singleline_input(
+                                        ui,
+                                        &mut self.incident_verdict_reason_input,
+                                        "",
+                                        240.0,
                                     );
                                     if design::button(ui, lang.pick("提交裁决", "Submit verdict"))
                                         .clicked()

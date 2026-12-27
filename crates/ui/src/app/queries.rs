@@ -710,11 +710,13 @@ impl WagApp {
                     success: true,
                     message: format!("{label}: OK"),
                     feature_toggle: None,
+                    protected_refresh: false,
                 },
                 Err(err) => OpMsg {
                     success: false,
                     message: format!("{label}: {err}"),
                     feature_toggle: None,
+                    protected_refresh: false,
                 },
             }
         });

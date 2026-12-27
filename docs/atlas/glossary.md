@@ -36,7 +36,8 @@
 | 入站临时封禁 | 「反扫描封禁」「Antiscan block」 | `crates/svc/src/antiscan.rs:AntiScanService` | 在动态 WFP 会话内针对入站源 IP 写入非持久阻止并按 TTL 清理的服务 | 持久 IP 黑名单规则 |
 | 局域网安全分析器 | 「LAN analyzer」「局域网探针」 | `crates/lan/src/analyzer.rs:LanAnalyzer` | 解析局域网帧并输出设备表与 ARP/DHCP/IPv6/DNS/名称解析告警草稿的纯领域组件 | 主动扫描工具 |
 | 分类安全视图 | 「SecurityView」「IPv6/DNS/名称解析安全页」 | `crates/contracts/src/security.rs:SecurityView` | 局域网服务按事件类别过滤后的安全页面数据结构 | 完整 LAN 设备视图 |
-| 受保护模式 | 「所有者签名」「protected-mode」 | `crates/protected/src/store.rs:ProtectedStore` | 所有者 SID+ECDSA P-256+DPAPI+一次性 nonce 验签与所有者 ACL 的安全边界 | 普通模式提权映射 |
+| 受保护模式 | 「所有者签名」「protected-mode」 | `crates/protected/src/store.rs:ProtectedStore` | 所有者 SID+ECDSA P-256+DPAPI+一次性 nonce 验签与所有者 ACL 的安全边界；设置页按钮经 `svc.exe --enable-protected-mode`/`--disable-protected-mode` 开关 | 普通模式提权映射 |
+| 启动权限 | 「以后启动时以管理员身份运行」「以后都以管理员运行」「run_as_admin」 | `crates/ui/src/app.rs:run_as_admin_enabled` | 设置页持久化的启动策略，开启后下次普通图形启动才请求 UAC 提权重启；默认关闭并显示非强制权限提醒 | 受保护模式；单次 UAC 提权 |
 | 事件链 | 「Incident」「Story」 | `crates/incidents/src/engine.rs:IncidentEngine` | 由进程/流/DNS/告警/阻断聚合出的多步 Story、节点、边与裁决 | 单条 IDS/Suricata 告警 |
 | 遥测总线 | 「TelemetryBus」「事件总线」 | `crates/incidents/src/bus.rs:TelemetryBus` | 面向事件链引擎的有界 priority/bulk 双队列，满时丢弃并计数 | mpsc 通道 |
 | IDS | 「Flow IDS」「行为检测」 | `crates/ids/src/analyzer.rs:IdsAnalyzer` | 基于 flow/DNS 滑动窗口的 beaconing/scan/lateral/dns/IOC 告警分析器 | Suricata 网络检测 |
@@ -70,6 +71,6 @@
 | 虚拟网卡过滤 | 「virtual adapter filter」 | `crates/lan/src/environment.rs:is_virtual_adapter` | 按名称/描述关键词排除虚拟适配器（VPN 保留），用于局域网抓包与主动扫描 | 流量统计网卡选择 |
 | 主动扫描 | 「Scan now」 | `crates/lan/src/scan.rs:scan_lan` | 按适配器掩码有界枚举（<=1024）并 ICMP 探测+读 ARP 表，服务后台单飞执行可停止 | 被动抓包设备发现 |
 | 网关/DHCP 快照 | 「gateways」「dhcp_servers」 | `crates/lan/src/environment.rs:snapshot_environment` | 只读枚举适配器网关、DHCP 服务器、DNS 与租期并在界面展示 | 修改系统网络配置 |
-| 测试数据清理 | 「删除软件产生的数据」「清理防火墙测试数据」 | `crates/ui/src/app/background.rs:spawn_cleanup_test_data` | 设置页经提权命令清空服务模块数据并删除本地生成数据，保留界面设置、受保护模式密钥与数据库文件 | 卸载服务；受保护模式密钥删除 |
-| 软件更新 | 「更新功能」「检查更新」「下载更新」 | `crates/ui/src/update.rs:fetch_latest_release` | 设置页手动检查 GitHub Release 新版本、下载安装包并在下载完成后自动启动安装程序与退出旧界面的能力 | 静默升级；服务在线状态 |
+| 测试数据清理 | 「导出/清理」「删除软件产生的数据」「清理防火墙测试数据」「导出规则与配置」「导入规则与配置」 | `crates/ui/src/app/background.rs:spawn_cleanup_test_data`、`crates/ui/src/app/background.rs:spawn_export_configuration`、`crates/ui/src/app/background.rs:spawn_import_configuration` | 设置页“导出/清理”面板：导出规则与配置到用户选择路径、导入并应用配置、经提权命令清空服务模块数据并删除本地生成数据，保留界面设置、受保护模式密钥与数据库文件 | 卸载服务；受保护模式密钥删除；普通规则导出 |
+| 软件更新 | 「更新功能」「检查更新」「下载版本」「下载更新」 | `crates/ui/src/update.rs:fetch_latest_release` | 设置页手动检查 GitHub Release 新版本、按 Markdown 渲染版本说明、下载安装包并在下载完成后自动启动安装程序与退出旧界面的能力 | 静默升级；服务在线状态 |
 | 版本发布脚本 | 「版本控制脚本」「release-version」 | `scripts/release-version.mjs:runCli` | 更新 Cargo 工作区版本、校验一致性并按需提交与打 tag 的维护脚本 | GitHub Release 工作流；cargo publish |

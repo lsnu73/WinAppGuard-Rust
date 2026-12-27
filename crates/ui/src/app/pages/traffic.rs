@@ -429,13 +429,14 @@ impl WagApp {
                     ui.set_min_height(36.0);
                     ui.add_space(14.0);
                     ui.label(design::title(lang.pick("程序流量", "Program traffic")));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut new_search)
-                            .hint_text(lang.pick(
-                                "按程序名、路径或 PID 过滤",
-                                "Filter by program, path or PID",
-                            ))
-                            .desired_width(240.0),
+                    design::singleline_input(
+                        ui,
+                        &mut new_search,
+                        lang.pick(
+                            "按程序名、路径或 PID 过滤",
+                            "Filter by program, path or PID",
+                        ),
+                        240.0,
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(14.0);

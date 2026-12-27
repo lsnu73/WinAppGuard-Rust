@@ -175,6 +175,293 @@ pub(crate) struct ReleaseInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MarkdownInline {
+    Text(String),
+    Strong(String),
+    Emphasis(String),
+    Strike(String),
+    Code(String),
+    Link { text: String, url: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MarkdownBlock {
+    Heading {
+        level: u8,
+        inlines: Vec<MarkdownInline>,
+    },
+    Paragraph(Vec<MarkdownInline>),
+    Bullet(Vec<MarkdownInline>),
+    Numbered {
+        number: u32,
+        inlines: Vec<MarkdownInline>,
+    },
+    CodeBlock(String),
+    Rule,
+}
+
+fn push_inline_text(out: &mut Vec<MarkdownInline>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(MarkdownInline::Text(existing)) = out.last_mut() {
+        existing.push_str(text);
+    } else {
+        out.push(MarkdownInline::Text(text.to_string()));
+    }
+}
+
+fn find_closing_marker(input: &str, marker: &str) -> Option<usize> {
+    input.find(marker)
+}
+
+pub(crate) fn parse_markdown_inline(input: &str) -> Vec<MarkdownInline> {
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    let mut text_start = 0usize;
+    let bytes = input.as_bytes();
+    while index < bytes.len() {
+        if bytes[index] == b'\\' && index + 1 < bytes.len() {
+            let next = input[index + 1..].chars().next().unwrap_or_default();
+            if next.is_ascii_punctuation() {
+                push_inline_text(&mut out, &input[text_start..index]);
+                let mut buf = [0u8; 4];
+                push_inline_text(&mut out, next.encode_utf8(&mut buf));
+                index += 1 + next.len_utf8();
+                text_start = index;
+                continue;
+            }
+        }
+        if bytes[index] == b'`' {
+            let run = bytes[index..].iter().take_while(|b| **b == b'`').count();
+            let marker = "`".repeat(run);
+            let after = index + run;
+            if let Some(rel) = find_closing_marker(&input[after..], &marker) {
+                push_inline_text(&mut out, &input[text_start..index]);
+                let content = input[after..after + rel].trim();
+                out.push(MarkdownInline::Code(content.to_string()));
+                index = after + rel + run;
+                text_start = index;
+                continue;
+            }
+        }
+        if input[index..].starts_with("**") || input[index..].starts_with("__") {
+            let marker = &input[index..index + 2];
+            let after = index + 2;
+            if let Some(rel) = find_closing_marker(&input[after..], marker) {
+                let content = &input[after..after + rel];
+                if !content.trim().is_empty() {
+                    push_inline_text(&mut out, &input[text_start..index]);
+                    out.push(MarkdownInline::Strong(content.trim().to_string()));
+                    index = after + rel + 2;
+                    text_start = index;
+                    continue;
+                }
+            }
+        }
+        if input[index..].starts_with("~~") {
+            let after = index + 2;
+            if let Some(rel) = find_closing_marker(&input[after..], "~~") {
+                let content = &input[after..after + rel];
+                if !content.trim().is_empty() {
+                    push_inline_text(&mut out, &input[text_start..index]);
+                    out.push(MarkdownInline::Strike(content.trim().to_string()));
+                    index = after + rel + 2;
+                    text_start = index;
+                    continue;
+                }
+            }
+        }
+        if bytes[index] == b'*' || bytes[index] == b'_' {
+            let marker = bytes[index] as char;
+            let prev_alnum = index > 0
+                && bytes[index - 1].is_ascii_alphanumeric();
+            let next_is_space = bytes
+                .get(index + 1)
+                .is_none_or(|b| b.is_ascii_whitespace());
+            if marker == '*' || !prev_alnum {
+                if !next_is_space {
+                    let after = index + 1;
+                    if let Some(rel) = input[after..].find(marker) {
+                        let content = &input[after..after + rel];
+                        if !content.trim().is_empty()
+                            && !content.starts_with(char::is_whitespace)
+                            && !content.ends_with(char::is_whitespace)
+                        {
+                            push_inline_text(&mut out, &input[text_start..index]);
+                            out.push(MarkdownInline::Emphasis(content.to_string()));
+                            index = after + rel + 1;
+                            text_start = index;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        if bytes[index] == b'[' {
+            if let Some(label_end) = input[index + 1..].find("](") {
+                let label_end = index + 1 + label_end;
+                if let Some(url_end_rel) = input[label_end + 2..].find(')') {
+                    let url_end = label_end + 2 + url_end_rel;
+                    let label = &input[index + 1..label_end];
+                    let url = input[label_end + 2..url_end].trim();
+                    if !url.is_empty() {
+                        push_inline_text(&mut out, &input[text_start..index]);
+                        out.push(MarkdownInline::Link {
+                            text: label.to_string(),
+                            url: url.to_string(),
+                        });
+                        index = url_end + 1;
+                        text_start = index;
+                        continue;
+                    }
+                }
+            }
+        }
+        if bytes[index] == b'<' {
+            if let Some(end_rel) = input[index + 1..].find('>') {
+                let end = index + 1 + end_rel;
+                let inner = input[index + 1..end].trim();
+                if inner.starts_with("https://") || inner.starts_with("http://") {
+                    push_inline_text(&mut out, &input[text_start..index]);
+                    out.push(MarkdownInline::Link {
+                        text: inner.to_string(),
+                        url: inner.to_string(),
+                    });
+                    index = end + 1;
+                    text_start = index;
+                    continue;
+                }
+            }
+        }
+        let ch_len = input[index..].chars().next().map(char::len_utf8).unwrap_or(1);
+        index += ch_len;
+    }
+    push_inline_text(&mut out, &input[text_start..]);
+    out
+}
+
+fn heading_parts(line: &str) -> Option<(u8, &str)> {
+    let hashes = line.bytes().take_while(|b| *b == b'#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = &line[hashes..];
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = rest.trim().trim_end_matches('#').trim();
+    Some((hashes as u8, rest))
+}
+
+fn is_markdown_rule(line: &str) -> bool {
+    let compact: Vec<char> = line.chars().filter(|ch| !ch.is_whitespace()).collect();
+    compact.len() >= 3
+        && matches!(compact[0], '-' | '*' | '_')
+        && compact.iter().all(|ch| *ch == compact[0])
+}
+
+fn bullet_text(line: &str) -> Option<&str> {
+    for marker in ["- ", "* ", "+ "] {
+        if let Some(rest) = line.strip_prefix(marker) {
+            return Some(rest.trim());
+        }
+    }
+    None
+}
+
+fn numbered_text(line: &str) -> Option<(u32, &str)> {
+    let digits_end = line.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_end == 0 {
+        return None;
+    }
+    let rest = line[digits_end..].strip_prefix('.').or_else(|| line[digits_end..].strip_prefix(')'))?;
+    let rest = rest.strip_prefix(char::is_whitespace)?;
+    let number = line[..digits_end].parse::<u32>().ok()?;
+    Some((number, rest.trim()))
+}
+
+pub(crate) fn parse_markdown(markdown: &str) -> Vec<MarkdownBlock> {
+    let normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = normalized.lines().collect();
+    let mut blocks = Vec::new();
+    let mut paragraph: Vec<&str> = Vec::new();
+    let flush_paragraph = |paragraph: &mut Vec<&str>, blocks: &mut Vec<MarkdownBlock>| {
+        if paragraph.is_empty() {
+            return;
+        }
+        let joined = paragraph.join("\n");
+        paragraph.clear();
+        blocks.push(MarkdownBlock::Paragraph(parse_markdown_inline(&joined)));
+    };
+    let mut index = 0usize;
+    while index < lines.len() {
+        let raw = lines[index];
+        let line = raw.trim();
+        if line.starts_with("```") || line.starts_with("~~~") {
+            flush_paragraph(&mut paragraph, &mut blocks);
+            let fence = if line.starts_with("```") { "```" } else { "~~~" };
+            index += 1;
+            let mut code_lines = Vec::new();
+            while index < lines.len() && !lines[index].trim().starts_with(fence) {
+                code_lines.push(lines[index]);
+                index += 1;
+            }
+            if index < lines.len() {
+                index += 1;
+            }
+            blocks.push(MarkdownBlock::CodeBlock(code_lines.join("\n")));
+            continue;
+        }
+        if line.is_empty() {
+            flush_paragraph(&mut paragraph, &mut blocks);
+            index += 1;
+            continue;
+        }
+        if let Some((level, rest)) = heading_parts(line) {
+            flush_paragraph(&mut paragraph, &mut blocks);
+            blocks.push(MarkdownBlock::Heading {
+                level,
+                inlines: parse_markdown_inline(rest),
+            });
+            index += 1;
+            continue;
+        }
+        if is_markdown_rule(line) {
+            flush_paragraph(&mut paragraph, &mut blocks);
+            blocks.push(MarkdownBlock::Rule);
+            index += 1;
+            continue;
+        }
+        if let Some(rest) = bullet_text(line) {
+            flush_paragraph(&mut paragraph, &mut blocks);
+            blocks.push(MarkdownBlock::Bullet(parse_markdown_inline(rest)));
+            index += 1;
+            continue;
+        }
+        if let Some((number, rest)) = numbered_text(line) {
+            flush_paragraph(&mut paragraph, &mut blocks);
+            blocks.push(MarkdownBlock::Numbered {
+                number,
+                inlines: parse_markdown_inline(rest),
+            });
+            index += 1;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('>') {
+            flush_paragraph(&mut paragraph, &mut blocks);
+            blocks.push(MarkdownBlock::Paragraph(parse_markdown_inline(rest.trim())));
+            index += 1;
+            continue;
+        }
+        paragraph.push(line);
+        index += 1;
+    }
+    flush_paragraph(&mut paragraph, &mut blocks);
+    blocks
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UpdateErrorKind {
     UnsupportedPlatform,
     Timeout,
@@ -449,8 +736,15 @@ pub(crate) fn up_to_date_message(lang: Lang, version: &str) -> String {
 
 pub(crate) fn new_version_message(lang: Lang, version: &str) -> String {
     match lang {
-        Lang::Zh => format!("发现新版本 v{version}"),
+        Lang::Zh => format!("新版本 v{version} 可用"),
         Lang::En => format!("New version v{version} is available"),
+    }
+}
+
+pub(crate) fn download_version_button_label(lang: Lang, version: &str) -> String {
+    match lang {
+        Lang::Zh => format!("下载版本 v{version}"),
+        Lang::En => format!("Download version v{version}"),
     }
 }
 
@@ -845,7 +1139,15 @@ mod tests {
             ),
             "检查更新失败：服务器返回的数据无法解析"
         );
-        assert_eq!(new_version_message(Lang::Zh, "0.2.0"), "发现新版本 v0.2.0");
+        assert_eq!(new_version_message(Lang::Zh, "0.2.0"), "新版本 v0.2.0 可用");
+        assert_eq!(
+            download_version_button_label(Lang::Zh, "0.2.0"),
+            "下载版本 v0.2.0"
+        );
+        assert_eq!(
+            download_version_button_label(Lang::En, "0.2.0"),
+            "Download version v0.2.0"
+        );
         assert_eq!(
             up_to_date_message(Lang::En, "0.1.0"),
             "You are on the latest version v0.1.0"
@@ -862,5 +1164,84 @@ mod tests {
             installer_launch_error_message(Lang::En, "已取消管理员授权"),
             "Failed to launch installer: 已取消管理员授权"
         );
+    }
+
+    #[test]
+    fn markdown_inline_parses_bold_italic_code_links_and_strike() {
+        let inlines = parse_markdown_inline(
+            "修复 **重要** 问题，支持 `code`、*斜体*、~~删除~~ 与 [链接](https://example.com) 和 <https://a.test>",
+        );
+        assert!(inlines.contains(&MarkdownInline::Strong("重要".to_string())));
+        assert!(inlines.contains(&MarkdownInline::Code("code".to_string())));
+        assert!(inlines.contains(&MarkdownInline::Emphasis("斜体".to_string())));
+        assert!(inlines.contains(&MarkdownInline::Strike("删除".to_string())));
+        assert!(inlines.contains(&MarkdownInline::Link {
+            text: "链接".to_string(),
+            url: "https://example.com".to_string(),
+        }));
+        assert!(inlines.contains(&MarkdownInline::Link {
+            text: "https://a.test".to_string(),
+            url: "https://a.test".to_string(),
+        }));
+        assert_eq!(
+            parse_markdown_inline("普通文本"),
+            vec![MarkdownInline::Text("普通文本".to_string())]
+        );
+        // 转义字符保持原样，snake_case 不被误判为斜体
+        let plain = parse_markdown_inline("snake_case and \\*star\\*");
+        assert_eq!(
+            plain,
+            vec![MarkdownInline::Text(
+                "snake_case and *star*".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn markdown_blocks_parse_headings_lists_code_and_rules() {
+        let markdown = "## 更新内容\r\n- 修复 **A**\r\n- 新增 `B`\r\n\r\n1. 第一步\r\n2. 第二步\r\n\r\n```\r\nline1\r\nline2\r\n```\r\n\r\n---\r\n结尾段落";
+        let blocks = parse_markdown(markdown);
+        assert_eq!(
+            blocks[0],
+            MarkdownBlock::Heading {
+                level: 2,
+                inlines: vec![MarkdownInline::Text("更新内容".to_string())],
+            }
+        );
+        assert_eq!(
+            blocks[1],
+            MarkdownBlock::Bullet(vec![
+                MarkdownInline::Text("修复 ".to_string()),
+                MarkdownInline::Strong("A".to_string()),
+            ])
+        );
+        assert_eq!(
+            blocks[2],
+            MarkdownBlock::Bullet(vec![
+                MarkdownInline::Text("新增 ".to_string()),
+                MarkdownInline::Code("B".to_string()),
+            ])
+        );
+        assert_eq!(
+            blocks[3],
+            MarkdownBlock::Numbered {
+                number: 1,
+                inlines: vec![MarkdownInline::Text("第一步".to_string())],
+            }
+        );
+        assert_eq!(
+            blocks[4],
+            MarkdownBlock::Numbered {
+                number: 2,
+                inlines: vec![MarkdownInline::Text("第二步".to_string())],
+            }
+        );
+        assert_eq!(blocks[5], MarkdownBlock::CodeBlock("line1\nline2".to_string()));
+        assert_eq!(blocks[6], MarkdownBlock::Rule);
+        assert_eq!(
+            blocks[7],
+            MarkdownBlock::Paragraph(vec![MarkdownInline::Text("结尾段落".to_string())])
+        );
+        assert!(parse_markdown("   \n\n").is_empty());
     }
 }
