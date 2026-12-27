@@ -22,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.2"
+version = "1.1.0"
 edition = "2021"
 license = "GPL-2.0"
 repository = "https://github.com/lovercyh/WinAppGuard-Rust"
