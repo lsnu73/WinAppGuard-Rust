@@ -786,7 +786,11 @@ impl WagApp {
                             ui.label(rule_direction_label(direction, lang));
                         }
                         4 => {
-                            design::hover_label(ui, rule_programs_display(rule, lang));
+                            design::label_with_tooltip(
+                                ui,
+                                rule_programs_display(rule, lang),
+                                rule_programs_tooltip(rule, lang),
+                            );
                         }
                         5 => {
                             design::hover_label(ui, rule_ips_display(rule, lang));
