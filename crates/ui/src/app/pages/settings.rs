@@ -32,6 +32,29 @@ impl WagApp {
                         });
                     });
                     let lang = app.lang;
+                    grid.item_tooltip(
+                        lang.pick("关闭窗口时", "When closing the window"),
+                        lang.pick(
+                            "控制点击窗口关闭按钮时的行为，可覆盖关闭弹窗中勾选“记住我的选择/以后不再提示”后保存的设置。",
+                            "Controls what happens when the window close button is clicked, overriding a choice saved by \"Remember my choice\" or \"Don't ask again\" in the close dialogs.",
+                        ),
+                        |ui| {
+                            let mut close_action = app.close_action;
+                            ui.horizontal_wrapped(|ui| {
+                                for choice in CLOSE_ACTION_CHOICES {
+                                    ui.radio_value(
+                                        &mut close_action,
+                                        choice,
+                                        close_action_choice_label(choice, lang),
+                                    );
+                                }
+                            });
+                            if close_action != app.close_action {
+                                app.close_action = close_action;
+                                app.save_settings();
+                            }
+                        },
+                    );
                     grid.item(lang.pick("开机自启", "Start with Windows"), None, |ui| {
                             ui.vertical(|ui| {
                                 let mut autostart_enabled = app.autostart_enabled;
