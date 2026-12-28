@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "antiscan"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde",
  "windows-sys 0.61.2",
@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "configguard"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "serde",
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "contracts"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64",
  "serde",
@@ -359,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "corelib"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "serde",
@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "dnsmon"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "contracts",
  "serde",
@@ -1054,7 +1054,7 @@ checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "history"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "contracts",
@@ -1090,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "ids"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "contracts",
  "serde",
@@ -1114,7 +1114,7 @@ dependencies = [
 
 [[package]]
 name = "incidents"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "contracts",
  "serde",
@@ -1255,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "lan"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde",
  "windows-sys 0.61.2",
@@ -1453,7 +1453,7 @@ dependencies = [
 
 [[package]]
 name = "netdetect"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "contracts",
  "flate2",
@@ -1470,7 +1470,7 @@ checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
 name = "npcap"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -1996,7 +1996,7 @@ dependencies = [
 
 [[package]]
 name = "processmon"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "contracts",
  "serde",
@@ -2013,7 +2013,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "protected"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64",
  "contracts",
@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "rules"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "contracts",
@@ -2426,7 +2426,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "svc"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "antiscan",
  "base64",
@@ -2631,7 +2631,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "traffic"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "contracts",
  "corelib",
@@ -2666,7 +2666,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ui"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "contracts",
@@ -2992,7 +2992,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "wfp"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "sha2",
  "thiserror 2.0.21",
