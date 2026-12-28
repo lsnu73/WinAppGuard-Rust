@@ -1,4 +1,5 @@
 use super::*;
+use contracts::IdsStatusDto;
 
 pub(crate) fn module_chinese_name(name: &str) -> &'static str {
     match name {
@@ -83,6 +84,22 @@ pub(crate) fn rule_kind_label(kind: &str, lang: Lang) -> &'static str {
         "ip" => "IP",
         "policy" => lang.pick("策略", "Policy"),
         _ => lang.pick("其他", "Other"),
+    }
+}
+
+pub(crate) const CLOSE_ACTION_CHOICES: [Option<CloseAction>; 4] = [
+    None,
+    Some(CloseAction::MinimizeToTray),
+    Some(CloseAction::Close),
+    Some(CloseAction::ExitDirectly),
+];
+
+pub(crate) fn close_action_choice_label(action: Option<CloseAction>, lang: Lang) -> &'static str {
+    match action {
+        None => lang.pick("每次询问", "Ask each time"),
+        Some(CloseAction::MinimizeToTray) => lang.pick("最小化到托盘", "Minimize to tray"),
+        Some(CloseAction::Close) => lang.pick("退出程序（保留确认）", "Exit (confirm first)"),
+        Some(CloseAction::ExitDirectly) => lang.pick("退出程序（不再提示）", "Exit directly"),
     }
 }
 
@@ -295,6 +312,30 @@ pub(crate) fn rule_programs_display(rule: &RuleDto, lang: Lang) -> String {
             }
         }
         "program" => program_display_name(&rule.value),
+        "ip" => lang.pick("所有软件", "All programs").to_string(),
+        _ => rule.value.clone(),
+    }
+}
+
+pub(crate) fn rule_programs_tooltip(rule: &RuleDto, lang: Lang) -> String {
+    match rule.kind.trim().to_ascii_lowercase().as_str() {
+        "policy" => {
+            if rule.all_programs {
+                lang.pick("所有软件", "All programs").to_string()
+            } else if rule.programs.is_empty() {
+                "—".to_string()
+            } else {
+                rule.programs.join("\n")
+            }
+        }
+        "program" => {
+            let value = rule.value.trim();
+            if value.is_empty() {
+                "—".to_string()
+            } else {
+                value.to_string()
+            }
+        }
         "ip" => lang.pick("所有软件", "All programs").to_string(),
         _ => rule.value.clone(),
     }
@@ -587,6 +628,32 @@ pub(crate) fn ids_sensitivity_label(value: &str, lang: Lang) -> &'static str {
         lang.pick("保守", "Conservative")
     } else {
         lang.pick("标准", "Standard")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IocPanelState {
+    Hidden,
+    IdsDisabled,
+    RuleDisabled,
+    MissingFile,
+    NoEntries,
+}
+
+pub(crate) fn ioc_panel_state(status: &IdsStatusDto) -> IocPanelState {
+    if status.ioc_loaded {
+        return IocPanelState::Hidden;
+    }
+    if !status.enabled {
+        return IocPanelState::IdsDisabled;
+    }
+    if !status.ioc_enabled {
+        return IocPanelState::RuleDisabled;
+    }
+    if status.ioc_file_exists {
+        IocPanelState::NoEntries
+    } else {
+        IocPanelState::MissingFile
     }
 }
 

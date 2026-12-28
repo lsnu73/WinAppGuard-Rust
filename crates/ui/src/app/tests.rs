@@ -1,4 +1,4 @@
-use contracts::RuleDto;
+use contracts::{IdsStatusDto, RuleDto};
 
 #[cfg(test)]
 fn collect_groups(rules: &[RuleDto]) -> Vec<String> {
@@ -1287,6 +1287,59 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
     }
 
     #[test]
+    fn ioc_panel_state_does_not_report_parse_failure_when_ids_disabled() {
+        let mut status = IdsStatusDto {
+            enabled: true,
+            ioc_enabled: true,
+            ioc_loaded: false,
+            ioc_file_exists: true,
+            ..Default::default()
+        };
+        assert_eq!(ioc_panel_state(&status), IocPanelState::NoEntries);
+        status.ioc_file_exists = false;
+        assert_eq!(ioc_panel_state(&status), IocPanelState::MissingFile);
+        status.ioc_loaded = true;
+        assert_eq!(ioc_panel_state(&status), IocPanelState::Hidden);
+
+        let disabled = IdsStatusDto {
+            enabled: false,
+            ioc_enabled: true,
+            ioc_loaded: false,
+            ioc_file_exists: true,
+            ..Default::default()
+        };
+        assert_eq!(ioc_panel_state(&disabled), IocPanelState::IdsDisabled);
+
+        let rule_off = IdsStatusDto {
+            enabled: true,
+            ioc_enabled: false,
+            ioc_loaded: false,
+            ioc_file_exists: true,
+            ..Default::default()
+        };
+        assert_eq!(ioc_panel_state(&rule_off), IocPanelState::RuleDisabled);
+    }
+
+    #[test]
+    fn close_action_choices_have_labels_for_every_saved_state() {
+        assert_eq!(CLOSE_ACTION_CHOICES.len(), 4);
+        for lang in Lang::ALL {
+            for choice in CLOSE_ACTION_CHOICES {
+                assert!(!close_action_choice_label(choice, lang).is_empty());
+            }
+        }
+        assert_eq!(
+            close_action_choice_label(Some(CloseAction::MinimizeToTray), Lang::Zh),
+            "最小化到托盘"
+        );
+        assert_eq!(
+            close_action_choice_label(Some(CloseAction::ExitDirectly), Lang::En),
+            "Exit directly"
+        );
+        assert_eq!(close_action_choice_label(None, Lang::Zh), "每次询问");
+    }
+
+    #[test]
     fn antiscan_labels_are_chinese_meaningful_and_status_is_single_item() {
         assert_eq!(antiscan_sensitivity_label("standard", Lang::Zh), "标准");
         assert_eq!(antiscan_sensitivity_label("conservative", Lang::Zh), "保守");
@@ -1616,6 +1669,52 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
         assert_eq!(find("协议 / 端口"), "TCP 443");
         assert_eq!(find("分组"), "Web");
         assert_eq!(find("状态"), "启用");
+
+        let policy = RuleDto {
+            kind: "policy".to_string(),
+            programs: vec![
+                r"C:\Apps\Browser.exe".to_string(),
+                r"C:\Program Files\Mail\mail.exe".to_string(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            rule_programs_display(&policy, Lang::Zh),
+            "Browser.exe, mail.exe"
+        );
+        assert_eq!(
+            rule_programs_tooltip(&policy, Lang::Zh),
+            "C:\\Apps\\Browser.exe\nC:\\Program Files\\Mail\\mail.exe"
+        );
+        let program = RuleDto {
+            kind: "program".to_string(),
+            value: r"C:\Program Files\Demo\demo.exe".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(rule_programs_display(&program, Lang::Zh), "demo.exe");
+        assert_eq!(
+            rule_programs_tooltip(&program, Lang::Zh),
+            r"C:\Program Files\Demo\demo.exe"
+        );
+        let all = RuleDto {
+            kind: "policy".to_string(),
+            all_programs: true,
+            programs: vec![r"C:\Ignored.exe".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(rule_programs_tooltip(&all, Lang::Zh), "所有软件");
+        assert_eq!(rule_programs_tooltip(&all, Lang::En), "All programs");
+        let empty_policy = RuleDto {
+            kind: "policy".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(rule_programs_tooltip(&empty_policy, Lang::Zh), "—");
+        let ip_rule = RuleDto {
+            kind: "ip".to_string(),
+            value: "203.0.113.9".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(rule_programs_tooltip(&ip_rule, Lang::En), "All programs");
     }
 
     fn sample_network_alert(id: &str, confidence: i32, category: &str) -> NetworkAlertDto {

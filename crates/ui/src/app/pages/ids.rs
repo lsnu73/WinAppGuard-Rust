@@ -138,7 +138,11 @@ impl WagApp {
 
         if let Some(view) = view.as_ref() {
             let status = &view.status;
-            if !status.ioc_loaded && status.ioc_enabled {
+            let ioc_state = ioc_panel_state(status);
+            if matches!(
+                ioc_state,
+                IocPanelState::MissingFile | IocPanelState::NoEntries
+            ) {
                 let mut open_threatfox = false;
                 let mut pick_ioc = false;
                 design::panel(ui, |ui| {
@@ -148,7 +152,7 @@ impl WagApp {
                         |_| {},
                     );
                     design::panel_body(ui, |ui| {
-                        let reason = if status.ioc_file_exists {
+                        let reason = if matches!(ioc_state, IocPanelState::NoEntries) {
                             lang.pick(
                                 "IOC 文件存在但未解析出可用条目，请检查文件格式或调整最低置信度后重试。",
                                 "The IOC file exists but no usable entries were parsed; check the file format or adjust the minimum confidence.",
@@ -240,14 +244,21 @@ impl WagApp {
                         });
                     }
                 }
-            } else if !status.ioc_loaded && !status.ioc_enabled {
-                ui.label(
-                    design::muted(lang.pick(
+            } else if matches!(
+                ioc_state,
+                IocPanelState::IdsDisabled | IocPanelState::RuleDisabled
+            ) {
+                let message = match ioc_state {
+                    IocPanelState::IdsDisabled => lang.pick(
+                        "IDS 尚未启用，因此不会加载 IOC 数据。",
+                        "IDS is not enabled, so IOC data is not loaded.",
+                    ),
+                    _ => lang.pick(
                         "IOC 检测规则当前未勾选，因此不会加载 IOC 数据。",
                         "The IOC detection rule is unchecked, so IOC data is not loaded.",
-                    ))
-                    .color(design::pal(ui).text3),
-                );
+                    ),
+                };
+                ui.label(design::muted(message).color(design::pal(ui).text3));
                 ui.add_space(8.0);
             }
         }
