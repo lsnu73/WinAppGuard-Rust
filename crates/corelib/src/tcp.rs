@@ -375,6 +375,49 @@ pub fn close_tcp_connections_for_paths(paths: &[String]) -> usize {
     closed
 }
 
+/// 强制断开满足条件的当前 IPv4 TCP 连接（DELETE_TCB）。
+/// Windows 公共 API 仅支持 IPv4，IPv6 连接保持原状。
+pub fn close_tcp_connections_matching<F>(mut predicate: F) -> usize
+where
+    F: FnMut(&TcpConnection) -> bool,
+{
+    let mut cache = ProcessPathCache::new();
+    let mut closed = 0usize;
+    if let Ok(RawTable::V4(rows)) = query_table(AF_INET as u32, TCP_TABLE_OWNER_PID_ALL) {
+        for row in rows {
+            if row.dwState == MIB_TCP_STATE_LISTEN || row.dwState == MIB_TCP_STATE_CLOSED {
+                continue;
+            }
+            let conn = TcpConnection {
+                ipv6: false,
+                local: sockaddr_v4(row.dwLocalAddr, row.dwLocalPort),
+                remote: sockaddr_v4(row.dwRemoteAddr, row.dwRemotePort),
+                state: TcpState::from_raw(row.dwState),
+                pid: row.dwOwningPid,
+                process: cache.resolve(row.dwOwningPid),
+            };
+            if !predicate(&conn) {
+                continue;
+            }
+            let entry = MIB_TCPROW_LH {
+                Anonymous: MIB_TCPROW_LH_0 {
+                    dwState: MIB_TCP_STATE_DELETE_TCB,
+                },
+                dwLocalAddr: row.dwLocalAddr,
+                dwLocalPort: row.dwLocalPort,
+                dwRemoteAddr: row.dwRemoteAddr,
+                dwRemotePort: row.dwRemotePort,
+            };
+            // SAFETY: entry 结构布局与 MIB_TCPROW 一致。
+            let rc = unsafe { SetTcpEntry(&entry) };
+            if rc == 0 {
+                closed += 1;
+            }
+        }
+    }
+    closed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

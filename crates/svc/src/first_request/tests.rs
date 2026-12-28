@@ -528,3 +528,68 @@ use super::*;
         module.stop();
         let _ = std::fs::remove_dir_all(base);
     }
+
+    fn tcp_conn(
+        local: &str,
+        remote: &str,
+        state: corelib::TcpState,
+        path: &str,
+    ) -> corelib::TcpConnection {
+        corelib::TcpConnection {
+            ipv6: local.starts_with('['),
+            local: local.parse().unwrap(),
+            remote: remote.parse().unwrap(),
+            state,
+            pid: 42,
+            process: corelib::ProcessIdentity {
+                pid: 42,
+                path: path.to_string(),
+                process_name: if path.is_empty() {
+                    String::new()
+                } else {
+                    "app.exe".to_string()
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn lan_termination_candidate_covers_only_ipv4_lan_remote_connections() {
+        let exe = r"C:\Apps\app.exe";
+        assert!(is_lan_connection_candidate(&tcp_conn(
+            "10.72.70.57:18236",
+            "10.72.70.102:33044",
+            corelib::TcpState::Established,
+            exe,
+        )));
+        assert!(is_lan_connection_candidate(&tcp_conn(
+            "192.168.1.2:50000",
+            "127.0.0.1:8080",
+            corelib::TcpState::Established,
+            exe,
+        )));
+        assert!(!is_lan_connection_candidate(&tcp_conn(
+            "10.72.70.57:18236",
+            "203.0.113.9:443",
+            corelib::TcpState::Established,
+            exe,
+        )));
+        assert!(!is_lan_connection_candidate(&tcp_conn(
+            "[fe80::1]:50000",
+            "[fe80::2]:443",
+            corelib::TcpState::Established,
+            exe,
+        )));
+        assert!(!is_lan_connection_candidate(&tcp_conn(
+            "10.72.70.57:18236",
+            "10.72.70.102:33044",
+            corelib::TcpState::Listen,
+            exe,
+        )));
+        assert!(!is_lan_connection_candidate(&tcp_conn(
+            "10.72.70.57:18236",
+            "10.72.70.102:33044",
+            corelib::TcpState::Established,
+            "",
+        )));
+    }

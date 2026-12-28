@@ -6,7 +6,7 @@ use contracts::{
     FirstRequestPromptConfigureRequest, FirstRequestPromptDecisionRequest, FirstRequestPromptDto,
     FirstRequestPromptView,
 };
-use corelib::{clock, AppPaths, FileLog, JsonStateFile};
+use corelib::{clock, AppPaths, FileLog, JsonStateFile, TcpConnection, TcpState};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -207,6 +207,24 @@ impl FirstRequestGuardService {
         Ok(())
     }
 
+    fn terminate_lan_connections(&self) -> usize {
+        let allowed = self.allowed_paths();
+        let rules = self.rules.clone();
+        corelib::close_tcp_connections_matching(|conn| {
+            if !is_lan_connection_candidate(conn) {
+                return false;
+            }
+            let path = conn.process.path.as_str();
+            if allowed
+                .iter()
+                .any(|candidate| rules::paths_equal(candidate, path))
+            {
+                return false;
+            }
+            !rules.allows_program_any(path)
+        })
+    }
+
     fn stop_runtime(&self) {
         self.active.store(false, Ordering::SeqCst);
         self.rules.set_firewall_active(false);
@@ -268,6 +286,15 @@ impl FirstRequestGuardService {
                 "WAG-FIRSTREQ-008",
                 format!("防火墙启用时已断开已禁止程序的现有连接 {closed} 条"),
             );
+        }
+        if !allow_lan {
+            let closed_lan = self.terminate_lan_connections();
+            if closed_lan > 0 {
+                self.log.info(
+                    "WAG-FIRSTREQ-009",
+                    format!("未允许局域网流量时已断开现有局域网连接 {closed_lan} 条"),
+                );
+            }
         }
 
         let weak = self.self_ref.get().cloned().unwrap_or_else(Weak::new);
@@ -363,6 +390,7 @@ impl FirstRequestGuardService {
         let mut need_start = false;
         let mut need_stop = false;
         let mut need_refresh = false;
+        let mut lan_disabled = false;
         {
             let mut state = self.lock_state();
             if let Some(enabled) = request.enabled {
@@ -383,6 +411,9 @@ impl FirstRequestGuardService {
                     state.allow_lan = allow_lan;
                     changed = true;
                     need_refresh = true;
+                    if !allow_lan {
+                        lan_disabled = true;
+                    }
                 }
             }
             if request.reset_baseline == Some(true) {
@@ -401,6 +432,15 @@ impl FirstRequestGuardService {
         } else if need_refresh && self.active.load(Ordering::SeqCst) {
             if let Err(err) = self.refresh_session() {
                 self.set_last_error(Some(format!("刷新白名单防火墙会话失败: {err}")));
+            }
+        }
+        if lan_disabled && !need_start && self.active.load(Ordering::SeqCst) {
+            let closed_lan = self.terminate_lan_connections();
+            if closed_lan > 0 {
+                self.log.info(
+                    "WAG-FIRSTREQ-009",
+                    format!("关闭局域网放行后已断开现有局域网连接 {closed_lan} 条"),
+                );
             }
         }
         self.persist();
@@ -666,6 +706,13 @@ fn is_promptable_process_path(path: &str) -> bool {
         && Path::new(trimmed)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+}
+
+fn is_lan_connection_candidate(conn: &TcpConnection) -> bool {
+    !conn.ipv6
+        && !matches!(conn.state, TcpState::Listen | TcpState::Closed)
+        && !conn.process.path.trim().is_empty()
+        && is_lan_address(&conn.remote.ip().to_string())
 }
 
 fn dedup_paths(paths: Vec<String>) -> Vec<String> {
