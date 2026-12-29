@@ -2,8 +2,9 @@ use super::*;
     use std::sync::atomic::AtomicU32;
 
     fn eve_line(sig_id: i64, sig: &str, remote: &str) -> String {
+        let timestamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
         format!(
-            r#"{{"event_type":"alert","src_ip":"192.0.2.10","src_port":50000,"dest_ip":"{remote}","dest_port":443,"proto":"TCP","app_proto":"tls","timestamp":"2026-11-28T13:05:07Z","flow_id":99,"alert":{{"action":"allowed","gid":1,"signature_id":{sig_id},"rev":1,"signature":"{sig}","category":"Potential Malware","severity":1}}}}"#
+            r#"{{"event_type":"alert","src_ip":"192.0.2.10","src_port":50000,"dest_ip":"{remote}","dest_port":443,"proto":"TCP","app_proto":"tls","timestamp":"{timestamp}","flow_id":99,"alert":{{"action":"allowed","gid":1,"signature_id":{sig_id},"rev":1,"signature":"{sig}","category":"Potential Malware","severity":1}}}}"#
         )
     }
 
@@ -139,7 +140,7 @@ use super::*;
     #[test]
     fn ingest_eve_line_classifies_cooldown_ack_and_clear() {
         let (base, _shared, service) = service_with_shared("ingest");
-        let now = 1_795_871_107_000;
+        let now = clock::now_unix_ms();
         let line = eve_line(2001, "ET MALWARE CoinMiner CnC Beacon", "203.0.113.50");
         let alert = service
             .ingest_eve_line_for_test(&line, now)
@@ -278,7 +279,7 @@ use super::*;
     #[test]
     fn block_release_release_all_update_alert_block_state() {
         let (base, _shared, service) = service_with_shared("block");
-        let now = 1_795_871_107_000;
+        let now = clock::now_unix_ms();
         let line = eve_line(4001, "ET MALWARE Test", "203.0.113.88");
         let alert = service
             .ingest_eve_line_for_test(&line, now)
