@@ -404,6 +404,11 @@ impl LanAnalyzer {
 
 mod protocols;
 
+/// 将旧格式的 DNS 安全事件摘要转换为统一的“对象/异常/预期/实际/疑似”结构。
+pub fn normalize_legacy_dns_summary(summary: &str) -> String {
+    protocols::normalize_legacy_dns_summary(summary).unwrap_or_else(|| summary.to_string())
+}
+
 fn draft(
     category: &str,
     severity: &str,

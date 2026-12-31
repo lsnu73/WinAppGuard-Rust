@@ -857,7 +857,7 @@ fn dns_security_and_trusted() {
     assert_eq!(events[0].severity, "high");
     assert!(events[0]
         .summary
-        .contains("非信任 DNS 服务器应答/疑似 DNS 劫持"));
+        .contains("【DNS 服务器 192.168.1.53】非信任应答：预期【基线 192.168.1.1】，实际【192.168.1.53 应答】，疑似【DNS 劫持】"));
     assert!(analyzer.observe_frame(&rogue, 3_000).is_empty());
 
     // Same query name mapping to a different answer on the baseline server.
@@ -866,7 +866,9 @@ fn dns_security_and_trusted() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].category, "dns");
     assert_eq!(events[0].severity, "high");
-    assert!(events[0].summary.contains("DNS 解析结果变化"));
+    assert!(events[0]
+        .summary
+        .contains("【域名 example.com】解析结果变化：预期【93.184.216.34】，实际【5.6.7.8】，疑似【DNS 劫持】"));
     assert!(analyzer.observe_frame(&changed, 5_000).is_empty());
     let changed2 = dns_response_frame(dns_mac, "192.168.1.1", 53, &dns_a(q, "9.9.9.9"));
     assert!(analyzer.observe_frame(&changed2, 6_000).is_empty());
@@ -894,7 +896,8 @@ fn dns_security_and_trusted() {
     let events = trusted.observe_frame(&bad, 2_000);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].severity, "high");
-    assert!(events[0].summary.contains("非信任 DNS 服务器"));
+    assert!(events[0].summary.contains("非信任应答"));
+    assert!(events[0].summary.contains("预期【基线 192.168.1.1】"));
 
     // IPv6 DNS works the same way.
     let v6_response = dns_response_payload(

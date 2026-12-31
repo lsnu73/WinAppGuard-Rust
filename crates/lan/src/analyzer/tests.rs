@@ -219,3 +219,45 @@ use super::*;
         );
         assert!(analyzer.arp_bindings.is_empty());
     }
+
+    #[test]
+    fn dns_event_summaries_use_structured_format() {
+        assert_eq!(
+            super::protocols::dns_untrusted_server_summary("192.168.1.53", "192.168.1.1"),
+            "【DNS 服务器 192.168.1.53】非信任应答：预期【基线 192.168.1.1】，实际【192.168.1.53 应答】，疑似【DNS 劫持】"
+        );
+        assert_eq!(
+            super::protocols::dns_untrusted_server_summary("192.168.2.2", "无"),
+            "【DNS 服务器 192.168.2.2】非信任应答：预期【无基线】，实际【192.168.2.2 应答】，疑似【DNS 劫持】"
+        );
+        assert_eq!(
+            super::protocols::dns_answer_change_summary(
+                "example.com",
+                "93.184.216.34",
+                "5.6.7.8"
+            ),
+            "【域名 example.com】解析结果变化：预期【93.184.216.34】，实际【5.6.7.8】，疑似【DNS 劫持】"
+        );
+    }
+
+    #[test]
+    fn legacy_dns_summaries_are_normalized_to_structured_format() {
+        assert_eq!(
+            super::normalize_legacy_dns_summary(
+                "非信任 DNS 服务器应答/疑似 DNS 劫持: 2408:844d:910:635f::75 (基线 10.72.70.102)"
+            ),
+            "【DNS 服务器 2408:844d:910:635f::75】非信任应答：预期【基线 10.72.70.102】，实际【2408:844d:910:635f::75 应答】，疑似【DNS 劫持】"
+        );
+        assert_eq!(
+            super::normalize_legacy_dns_summary(
+                "DNS 解析结果变化/疑似 DNS 劫持: example.com 原 1.1.1.1 现 2.2.2.2"
+            ),
+            "【域名 example.com】解析结果变化：预期【1.1.1.1】，实际【2.2.2.2】，疑似【DNS 劫持】"
+        );
+        let unchanged = "【域名 example.com】解析结果变化：预期【1.1.1.1】，实际【2.2.2.2】，疑似【DNS 劫持】";
+        assert_eq!(super::normalize_legacy_dns_summary(unchanged), unchanged);
+        assert_eq!(
+            super::normalize_legacy_dns_summary("无法解析的旧摘要"),
+            "无法解析的旧摘要"
+        );
+    }

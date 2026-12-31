@@ -560,7 +560,7 @@ pub(super) fn handle_arp(
                     "high",
                     src_ip,
                     src_mac,
-                    format!("非信任 DNS 服务器应答/疑似 DNS 劫持: {src_ip} (基线 {base})"),
+                    dns_untrusted_server_summary(src_ip, &base),
                 ));
             }
             return;
@@ -594,7 +594,7 @@ pub(super) fn handle_arp(
                         "high",
                         src_ip,
                         src_mac,
-                        format!("DNS 解析结果变化/疑似 DNS 劫持: {qname} 原 {old} 现 {new}"),
+                        dns_answer_change_summary(&qname, &old, &new),
                     ));
                     self.insert_dns_answers(qname, answers, now_ms);
                 } else if let Some(entry) = self.dns_name_answers.get_mut(&qname) {
@@ -753,4 +753,38 @@ pub(super) fn handle_arp(
             }
         }
     }
+}
+
+pub(super) fn dns_untrusted_server_summary(src_ip: &str, baseline: &str) -> String {
+    let baseline = baseline.trim();
+    let expected = if baseline.is_empty() || baseline == "无" {
+        "无基线".to_string()
+    } else {
+        format!("基线 {baseline}")
+    };
+    format!(
+        "【DNS 服务器 {src_ip}】非信任应答：预期【{expected}】，实际【{src_ip} 应答】，疑似【DNS 劫持】"
+    )
+}
+
+pub(super) fn dns_answer_change_summary(qname: &str, old: &str, new: &str) -> String {
+    format!("【域名 {qname}】解析结果变化：预期【{old}】，实际【{new}】，疑似【DNS 劫持】")
+}
+
+pub(super) fn normalize_legacy_dns_summary(summary: &str) -> Option<String> {
+    if let Some(rest) = summary.strip_prefix("非信任 DNS 服务器应答/疑似 DNS 劫持: ") {
+        let (ip, baseline) = rest.split_once(" (基线 ")?;
+        let baseline = baseline.strip_suffix(')')?;
+        return Some(dns_untrusted_server_summary(ip.trim(), baseline.trim()));
+    }
+    if let Some(rest) = summary.strip_prefix("DNS 解析结果变化/疑似 DNS 劫持: ") {
+        let (qname, answers) = rest.split_once(" 原 ")?;
+        let (old, new) = answers.split_once(" 现 ")?;
+        return Some(dns_answer_change_summary(
+            qname.trim(),
+            old.trim(),
+            new.trim(),
+        ));
+    }
+    None
 }

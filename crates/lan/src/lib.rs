@@ -15,7 +15,7 @@ mod scan;
 mod util;
 mod vendor;
 
-pub use analyzer::{LanAnalyzer, LanDevice, LanEventDraft};
+pub use analyzer::{normalize_legacy_dns_summary, LanAnalyzer, LanDevice, LanEventDraft};
 pub use environment::{
     enumerate_adapters, is_virtual_adapter, map_environment, prefix_to_mask, scan_adapters,
     scan_adapters_from, snapshot_environment, AdapterSnapshot, AdapterUnicast, DhcpServerInfo,

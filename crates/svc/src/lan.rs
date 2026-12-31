@@ -333,6 +333,11 @@ impl LanService {
             let excess = events.len() - MAX_EVENTS;
             events.drain(..excess);
         }
+        for event in &mut events {
+            if canonical_category(&event.category) == "dns" {
+                event.summary = lan::normalize_legacy_dns_summary(&event.summary);
+            }
+        }
         let blocks = state.blocks;
         let devices: Vec<LanDevice> = state.devices.iter().map(dto_to_device).collect();
         let last_persisted = if loaded_from_file {
