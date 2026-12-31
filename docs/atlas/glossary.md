@@ -1,6 +1,6 @@
 # 术语表
 
-- 最后校验：2026-12-22
+- 最后校验：2026-12-31
 
 > 唯一作用「词 → 代码位置」；一行一实体；别名列收用户原话；锚不到代码的概念进 `README.md`「核心术语」。
 
@@ -18,6 +18,7 @@
 | 新程序隔离 | 「guard 命令」「新程序拦截」 | `crates/contracts/src/commands.rs:GUARD_NEW_PROGRAM_BLOCK` | 所有者临时 WFP 等级的新程序动态阻止/释放命令，当前由提权客户端执行 | 普通 Write 策略命令 |
 | 联网权限 | 「被禁止联网的应用」「程序画像」「联网管控」 | `crates/svc/src/process.rs:build_network_permissions` | 按应用聚合规则、首次请求历史与程序画像，展示被禁止/待审批/已允许状态并支持右键管理白名单 | 网络连接；首次联网拦截询问；白名单防火墙 |
 | 新程序隔离 | 「guard block」「临时拦截」「新程序临时阻止」 | `crates/svc/src/new_programs.rs:NewProgramGuardService` | 服务端在动态 WFP 会话内为新程序添加非持久阻止过滤器并随停止撤销 | 持久程序规则；联网权限页 |
+| 无效进程事件 | 「无效进程」「找不到进程的规则」 | `crates/contracts/src/rules.rs:rule_invalid_program_paths` | 规则引用的程序文件已不存在时产生的事件，在规则页“事件”列与事件详情中展示并可删除对应路径或规则 | 规则冲突 |
 | 规则书 | 「规则列表」「rule book」 | `crates/rules/src/model.rs:RuleBook` | 内存规则集合与程序/文件夹/IP 增删、分组、清理操作 | WFP 过滤器 |
 | 规则作用范围 | 「协议端口限制」「scope」 | `crates/rules/src/scope.rs:RuleScope` | 规则限定的协议与远端端口范围，可为空表示任意 | 规则有效期 |
 | 严格模式 | 「只放行白名单」「strict mode」 | `crates/wfp/src/strict.rs:StrictSession` | 动态 WFP 会话内放行白名单并阻止其它出站连接的模式 | 临时锁网 |

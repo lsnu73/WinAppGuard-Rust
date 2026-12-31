@@ -2235,3 +2235,20 @@ fn load_rule_editor_maps_program_and_ip_rules_into_policy_fields() {
     assert_eq!(editor.remote_ips, vec!["198.51.100.7".to_string()]);
     assert_eq!(editor.action, "block");
 }
+
+#[test]
+fn rule_event_names_list_specific_events_in_both_languages() {
+    assert_eq!(
+        rule_event_names(true, false, Lang::Zh),
+        vec!["规则冲突"]
+    );
+    assert_eq!(
+        rule_event_names(false, true, Lang::En),
+        vec!["Invalid process"]
+    );
+    assert_eq!(
+        rule_event_names(true, true, Lang::Zh),
+        vec!["规则冲突", "无效进程"]
+    );
+    assert!(rule_event_names(false, false, Lang::Zh).is_empty());
+}

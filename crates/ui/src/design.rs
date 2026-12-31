@@ -750,6 +750,42 @@ pub fn chip(ui: &mut Ui, text: &str, tone: Tone) -> Response {
     response
 }
 
+/// 可点击标签：外观与 `chip` 一致的标签，点击事件由返回的 Response 提供。
+pub fn chip_button(ui: &mut Ui, text: &str, tone: Tone) -> Response {
+    let p = pal(ui);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        egui::FontId::proportional(11.0),
+        tone.fg(&p),
+    );
+    let width = 8.0 + 6.0 + 5.0 + galley.size().x + 8.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(3), tone.bg(&p));
+    if response.hovered() {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(3),
+            Stroke::new(1.0, tone.fg(&p)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    painter.circle_filled(
+        egui::pos2(rect.left() + 8.0 + 3.0, rect.center().y),
+        3.0,
+        tone.fg(&p),
+    );
+    painter.galley(
+        egui::pos2(
+            rect.left() + 8.0 + 6.0 + 5.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        tone.fg(&p),
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 pub fn empty(ui: &mut Ui, text: &str) {
     let p = pal(ui);
     ui.allocate_ui_with_layout(

@@ -889,6 +889,86 @@ pub fn new(paths: &AppPaths, log: FileLog, backend: Arc<dyn FirewallBackend>) ->
         Ok(result)
     }
 
+    fn apply_invalid_prune(
+        &self,
+        core: &mut RuleCore,
+        working: RuleBook,
+        outcome: rules::InvalidProgramPrune,
+        log_message: &str,
+    ) -> Result<RuleWriteResult, RuleError> {
+        if outcome.is_empty() {
+            return Ok(RuleWriteResult {
+                affected: 0,
+                skipped: 0,
+                failed: 0,
+                message: None,
+            });
+        }
+        let mut allow_changed = false;
+        for (old, new) in &outcome.updated_rules {
+            if old.action == RuleAction::Allow || new.action == RuleAction::Allow {
+                allow_changed = true;
+            }
+            if old.enabled {
+                self.backend.remove_rule(old).map_err(RuleError::Backend)?;
+                if let Err(err) = self.backend.apply_rule(new) {
+                    let _ = self.backend.apply_rule(old);
+                    return Err(RuleError::Backend(err));
+                }
+            }
+        }
+        for rule in &outcome.removed_rules {
+            if rule.action == RuleAction::Allow {
+                allow_changed = true;
+            }
+            self.backend.remove_rule(rule).map_err(RuleError::Backend)?;
+        }
+        let affected = outcome.removed_rules.len() + outcome.updated_rules.len();
+        self.commit(core, working)?;
+        if allow_changed {
+            self.refresh_strict_locked(core);
+        }
+        self.log.info("WAG-RULE-014", log_message);
+        Ok(RuleWriteResult {
+            affected,
+            skipped: 0,
+            failed: 0,
+            message: None,
+        })
+    }
+
+    /// 删除引用已不存在程序文件的规则：程序规则整条删除，策略规则仅移除无效程序。
+    pub fn delete_invalid_programs(&self) -> Result<RuleWriteResult, RuleError> {
+        let mut core = self.lock();
+        let mut working = core.book.clone();
+        let outcome = working.prune_invalid_programs(program_path_exists_and_is_exe);
+        let affected = outcome.removed_rules.len() + outcome.updated_rules.len();
+        self.apply_invalid_prune(
+            &mut core,
+            working,
+            outcome,
+            &format!("已清理无效进程规则 {affected} 条"),
+        )
+    }
+
+    /// 从指定规则中删除一个无效程序路径。
+    pub fn delete_invalid_program(
+        &self,
+        rule_name: &str,
+        path: &str,
+    ) -> Result<RuleWriteResult, RuleError> {
+        let mut core = self.lock();
+        let mut working = core.book.clone();
+        let outcome =
+            working.remove_invalid_program_path(rule_name, path, program_path_exists_and_is_exe)?;
+        self.apply_invalid_prune(
+            &mut core,
+            working,
+            outcome,
+            &format!("已删除无效进程路径: {rule_name} -> {}", path.trim()),
+        )
+    }
+
     pub fn set_group(&self, name: &str, group: &str) -> Result<RuleWriteResult, RuleError> {
         let mut core = self.lock();
         let mut working = core.book.clone();

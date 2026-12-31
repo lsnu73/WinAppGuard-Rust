@@ -46,6 +46,33 @@ pub struct RuleDto {
     pub comment: String,
 }
 
+
+/// 返回规则中引用但已不存在（或非 .exe）的程序路径。
+/// `path_exists` 由调用方注入，便于纯函数测试。
+pub fn rule_invalid_program_paths(
+    rule: &RuleDto,
+    path_exists: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let valid = |path: &str| !path.trim().is_empty() && path_exists(path.trim());
+    match rule.kind.trim().to_ascii_lowercase().as_str() {
+        "program" => {
+            if valid(&rule.value) {
+                Vec::new()
+            } else {
+                vec![rule.value.trim().to_string()]
+            }
+        }
+        "policy" if !rule.all_programs => rule
+            .programs
+            .iter()
+            .map(|path| path.trim())
+            .filter(|path| !path.is_empty() && !path_exists(path))
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleConflictDto {
@@ -99,6 +126,15 @@ pub struct RuleAddRequest {
 pub struct RuleDeleteRequest {
     #[serde(default)]
     pub rule_name: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleDeleteInvalidProgramRequest {
+    #[serde(default)]
+    pub rule_name: String,
+    #[serde(default)]
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -228,4 +264,46 @@ pub struct StrictStatusResult {
     pub lockdown_active: bool,
     pub lockdown_remaining_seconds: u64,
     pub message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(kind: &str, value: &str, programs: &[&str], all_programs: bool) -> RuleDto {
+        RuleDto {
+            kind: kind.to_string(),
+            value: value.to_string(),
+            programs: programs.iter().map(|p| p.to_string()).collect(),
+            all_programs,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn invalid_program_paths_detects_program_and_policy_entries() {
+        let exists = |path: &str| path.ends_with("/valid.exe");
+        let program = rule("program", "C:/missing.exe", &[], false);
+        assert_eq!(
+            rule_invalid_program_paths(&program, exists),
+            vec!["C:/missing.exe".to_string()]
+        );
+        let valid_program = rule("program", "C:/valid.exe", &[], false);
+        assert!(rule_invalid_program_paths(&valid_program, exists).is_empty());
+
+        let policy = rule(
+            "policy",
+            "",
+            &["C:/valid.exe", "C:/missing.exe"],
+            false,
+        );
+        assert_eq!(
+            rule_invalid_program_paths(&policy, exists),
+            vec!["C:/missing.exe".to_string()]
+        );
+        let all = rule("policy", "", &["C:/missing.exe"], true);
+        assert!(rule_invalid_program_paths(&all, exists).is_empty());
+        let ip = rule("ip", "10.0.0.1", &[], false);
+        assert!(rule_invalid_program_paths(&ip, exists).is_empty());
+    }
 }

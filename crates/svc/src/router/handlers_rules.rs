@@ -167,6 +167,31 @@ pub(super) fn register_rule_handlers(&mut self) -> Result<(), String> {
             }),
         )?;
 
+        let delete_invalid_manager = manager.clone();
+        self.register(
+            RULES_DELETE_INVALID,
+            "rules",
+            Arc::new(move |_req| {
+                delete_invalid_manager
+                    .delete_invalid_programs()
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
+        let delete_invalid_program_manager = manager.clone();
+        self.register(
+            RULES_DELETE_INVALID_PROGRAM,
+            "rules",
+            Arc::new(move |req| {
+                let params: RuleDeleteInvalidProgramRequest = parse_params(req)?;
+                delete_invalid_program_manager
+                    .delete_invalid_program(&params.rule_name, &params.path)
+                    .map_err(map_rule_error)
+                    .and_then(to_value)
+            }),
+        )?;
+
         let group_manager = manager.clone();
         self.register(
             RULES_SET_GROUP,

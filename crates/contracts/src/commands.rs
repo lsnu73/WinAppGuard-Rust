@@ -24,6 +24,8 @@ pub const RULES_DELETE_FOR_GROUP: &str = "write.rules.deleteForGroup";
 pub const RULES_CLEAR_BLOCKLIST: &str = "write.rules.clearBlocklist";
 pub const RULES_CLEAR_WHITELIST: &str = "write.rules.clearWhitelist";
 pub const RULES_CLEAR_ALL: &str = "write.rules.clearAll";
+pub const RULES_DELETE_INVALID: &str = "write.rules.deleteInvalid";
+pub const RULES_DELETE_INVALID_PROGRAM: &str = "write.rules.deleteInvalidProgram";
 pub const RULES_SET_GROUP: &str = "write.rules.setGroup";
 pub const RULES_IMPORT: &str = "write.rules.import";
 pub const RULES_PURGE_EXPIRED: &str = "write.rules.purgeExpired";
@@ -144,6 +146,8 @@ pub const DECLARED_COMMANDS: &[CommandDecl] = &[
     CommandDecl::new(RULES_CLEAR_BLOCKLIST, "rules", AccessLevel::Write),
     CommandDecl::new(RULES_CLEAR_WHITELIST, "rules", AccessLevel::Write),
     CommandDecl::new(RULES_CLEAR_ALL, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_DELETE_INVALID, "rules", AccessLevel::Write),
+    CommandDecl::new(RULES_DELETE_INVALID_PROGRAM, "rules", AccessLevel::Write),
     CommandDecl::new(RULES_SET_GROUP, "rules", AccessLevel::Write),
     CommandDecl::new(RULES_IMPORT, "rules", AccessLevel::Write),
     CommandDecl::new(RULES_PURGE_EXPIRED, "rules", AccessLevel::Write),
@@ -292,6 +296,8 @@ mod tests {
             RULES_DELETE,
             RULES_IMPORT,
             RULES_CLEAR_ALL,
+            RULES_DELETE_INVALID,
+            RULES_DELETE_INVALID_PROGRAM,
             STRICT_ENABLE,
             STRICT_DISABLE,
             STRICT_LOCKDOWN,

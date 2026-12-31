@@ -248,6 +248,21 @@ pub(crate) fn conflicts_for_rule<'a>(
         .collect()
 }
 
+pub(crate) fn rule_event_names(
+    has_conflict: bool,
+    has_invalid: bool,
+    lang: Lang,
+) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    if has_conflict {
+        names.push(lang.pick("规则冲突", "Rule conflict"));
+    }
+    if has_invalid {
+        names.push(lang.pick("无效进程", "Invalid process"));
+    }
+    names
+}
+
 pub(crate) fn conflict_rule_detail_rows(
     rule: &RuleDto,
     lang: Lang,

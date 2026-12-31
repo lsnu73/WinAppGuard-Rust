@@ -706,6 +706,20 @@ pub struct RuleBook {
     pub rules: Vec<Rule>,
 }
 
+/// 清理无效程序路径的结果：整条删除的规则与仅移除无效程序后的更新规则。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InvalidProgramPrune {
+    pub removed_rules: Vec<Rule>,
+    /// (旧规则, 新规则)，规则名保持不变。
+    pub updated_rules: Vec<(Rule, Rule)>,
+}
+
+impl InvalidProgramPrune {
+    pub fn is_empty(&self) -> bool {
+        self.removed_rules.is_empty() && self.updated_rules.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BatchOutcome {
     pub added: Vec<Rule>,
@@ -883,6 +897,118 @@ impl RuleBook {
 
     pub fn clear_all(&mut self) -> Vec<Rule> {
         std::mem::take(&mut self.rules)
+    }
+
+    /// 从指定规则中移除一个已失效的程序路径：程序规则整条删除，策略规则仅移除该路径，
+    /// 策略规则不再包含程序时整条删除。
+    pub fn remove_invalid_program_path<F: Fn(&str) -> bool>(
+        &mut self,
+        rule_name: &str,
+        path: &str,
+        path_exists: F,
+    ) -> Result<InvalidProgramPrune, RuleError> {
+        let target = path.trim();
+        if target.is_empty() {
+            return Err(RuleError::Invalid("没有提供程序路径。".to_string()));
+        }
+        if path_exists(target) {
+            return Err(RuleError::Invalid(
+                "程序文件仍然存在，无需删除。".to_string(),
+            ));
+        }
+        let rule = self
+            .find(rule_name)
+            .cloned()
+            .ok_or_else(|| RuleError::NotFound(format!("没有找到规则：{}", rule_name.trim())))?;
+        let mut outcome = InvalidProgramPrune::default();
+        match rule.kind {
+            RuleKind::Program => {
+                if !paths_equal(&rule.value, target) {
+                    return Err(RuleError::Invalid(
+                        "该规则中不存在指定的程序路径。".to_string(),
+                    ));
+                }
+                let removed = self.delete_by_name(&rule.name)?;
+                outcome.removed_rules.push(removed);
+            }
+            RuleKind::Policy if !rule.all_programs => {
+                if !rule.programs.iter().any(|item| paths_equal(item, target)) {
+                    return Err(RuleError::Invalid(
+                        "该规则中不存在指定的程序路径。".to_string(),
+                    ));
+                }
+                let remaining: Vec<String> = rule
+                    .programs
+                    .iter()
+                    .filter(|item| !paths_equal(item, target))
+                    .cloned()
+                    .collect();
+                if remaining.is_empty() {
+                    let removed = self.delete_by_name(&rule.name)?;
+                    outcome.removed_rules.push(removed);
+                } else {
+                    let mut new_rule = rule.clone();
+                    new_rule.programs = remaining;
+                    self.upsert(new_rule.clone());
+                    outcome.updated_rules.push((rule, new_rule));
+                }
+            }
+            _ => {
+                return Err(RuleError::Invalid(
+                    "该规则不支持删除程序路径。".to_string(),
+                ))
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// 清理引用无效程序路径的规则：程序规则整条删除；策略规则仅移除无效程序，
+    /// 若策略规则不再包含任何有效程序则整条删除。
+    pub fn prune_invalid_programs<F: Fn(&str) -> bool>(
+        &mut self,
+        path_exists: F,
+    ) -> InvalidProgramPrune {
+        let mut outcome = InvalidProgramPrune::default();
+        let mut index = 0;
+        while index < self.rules.len() {
+            let rule = &self.rules[index];
+            match rule.kind {
+                RuleKind::Program => {
+                    if !path_exists(&rule.value) {
+                        let removed = self.rules.remove(index);
+                        outcome.removed_rules.push(removed);
+                    } else {
+                        index += 1;
+                    }
+                }
+                RuleKind::Policy if !rule.all_programs => {
+                    let invalid = rule.programs.iter().any(|path| !path_exists(path));
+                    if !invalid {
+                        index += 1;
+                        continue;
+                    }
+                    let valid_programs: Vec<String> = rule
+                        .programs
+                        .iter()
+                        .filter(|path| path_exists(path))
+                        .cloned()
+                        .collect();
+                    if valid_programs.is_empty() {
+                        let removed = self.rules.remove(index);
+                        outcome.removed_rules.push(removed);
+                    } else {
+                        let old = self.rules[index].clone();
+                        let mut new_rule = old.clone();
+                        new_rule.programs = valid_programs;
+                        self.rules[index] = new_rule.clone();
+                        outcome.updated_rules.push((old, new_rule));
+                        index += 1;
+                    }
+                }
+                _ => index += 1,
+            }
+        }
+        outcome
     }
 
     pub fn set_group(&mut self, name: &str, group: &str) -> Result<(), RuleError> {
@@ -1515,5 +1641,130 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(dir_a);
         let _ = std::fs::remove_dir_all(dir_b);
+    }
+
+    fn test_rule(
+        name: &str,
+        kind: RuleKind,
+        value: &str,
+        programs: &[&str],
+        all_programs: bool,
+    ) -> Rule {
+        Rule {
+            name: name.to_string(),
+            kind,
+            value: value.to_string(),
+            action: RuleAction::Block,
+            expiry: RuleExpiry::Never,
+            scope: RuleScope::ANY,
+            group: String::new(),
+            enabled: true,
+            remote_ip: None,
+            programs: programs.iter().map(|p| p.to_string()).collect(),
+            all_programs,
+            remote_ips: Vec::new(),
+            exclude_ips: Vec::new(),
+            scopes: Vec::new(),
+            direction: RuleDirection::Outbound,
+            comment: String::new(),
+        }
+    }
+
+    #[test]
+    fn prune_invalid_programs_removes_rules_and_partial_policy_programs() {
+        let mut book = RuleBook::default();
+        book.rules.push(test_rule(
+            "program-invalid",
+            RuleKind::Program,
+            "C:/missing.exe",
+            &[],
+            false,
+        ));
+        book.rules.push(test_rule(
+            "program-valid",
+            RuleKind::Program,
+            "C:/valid.exe",
+            &[],
+            false,
+        ));
+        book.rules.push(test_rule(
+            "policy-mixed",
+            RuleKind::Policy,
+            "",
+            &["C:/valid.exe", "C:/missing.exe"],
+            false,
+        ));
+        book.rules.push(test_rule(
+            "policy-all-invalid",
+            RuleKind::Policy,
+            "",
+            &["C:/missing.exe"],
+            false,
+        ));
+        book.rules.push(test_rule(
+            "policy-all-programs",
+            RuleKind::Policy,
+            "",
+            &["C:/missing.exe"],
+            true,
+        ));
+
+        let outcome = book.prune_invalid_programs(|path| path == "C:/valid.exe");
+        assert_eq!(outcome.removed_rules.len(), 2);
+        assert_eq!(outcome.updated_rules.len(), 1);
+        assert_eq!(outcome.updated_rules[0].1.programs, vec!["C:/valid.exe"]);
+        assert_eq!(book.rules.len(), 3);
+        assert!(book.rules.iter().any(|r| r.name == "program-valid"));
+        assert!(book.rules.iter().any(|r| r.name == "policy-all-programs"));
+        let mixed = book
+            .rules
+            .iter()
+            .find(|r| r.name == "policy-mixed")
+            .unwrap();
+        assert_eq!(mixed.programs, vec!["C:/valid.exe"]);
+
+        let again = book.prune_invalid_programs(|path| path == "C:/valid.exe");
+        assert!(again.is_empty());
+    }
+
+    #[test]
+    fn remove_invalid_program_path_updates_policy_or_removes_rule() {
+        let mut book = RuleBook::default();
+        book.rules.push(test_rule(
+            "program-invalid",
+            RuleKind::Program,
+            "C:/missing.exe",
+            &[],
+            false,
+        ));
+        book.rules.push(test_rule(
+            "policy-mixed",
+            RuleKind::Policy,
+            "",
+            &["C:/valid.exe", "C:/missing.exe"],
+            false,
+        ));
+
+        let exists = |path: &str| path == "C:/valid.exe";
+        let updated = book
+            .remove_invalid_program_path("policy-mixed", "C:/missing.exe", exists)
+            .unwrap();
+        assert_eq!(updated.updated_rules.len(), 1);
+        assert!(updated.removed_rules.is_empty());
+        let policy = book.find("policy-mixed").unwrap();
+        assert_eq!(policy.programs, vec!["C:/valid.exe"]);
+
+        let removed = book
+            .remove_invalid_program_path("program-invalid", "C:/missing.exe", exists)
+            .unwrap();
+        assert_eq!(removed.removed_rules.len(), 1);
+        assert!(book.find("program-invalid").is_none());
+
+        assert!(book
+            .remove_invalid_program_path("policy-mixed", "C:/valid.exe", exists)
+            .is_err());
+        assert!(book
+            .remove_invalid_program_path("policy-mixed", "C:/other.exe", exists)
+            .is_err());
     }
 }

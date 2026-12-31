@@ -18,9 +18,10 @@ pub use export::{
 };
 pub use folder::{scan_folder_exe, MAX_FOLDER_RULES};
 pub use model::{
-    normalize_group, normalize_rule_comment, normalize_rule_name, paths_equal, BatchOutcome, Rule,
-    RuleAction, RuleBook, RuleDirection, RuleError, RuleKind, MAX_POLICY_FILTERS, MAX_POLICY_IPS,
-    MAX_POLICY_PROGRAMS, MAX_POLICY_SCOPES,
+    normalize_group, normalize_rule_comment, normalize_rule_name, paths_equal,
+    program_path_exists_and_is_exe, BatchOutcome, InvalidProgramPrune, Rule, RuleAction, RuleBook,
+    RuleDirection, RuleError, RuleKind, MAX_POLICY_FILTERS, MAX_POLICY_IPS, MAX_POLICY_PROGRAMS,
+    MAX_POLICY_SCOPES,
 };
 pub use naming::{
     build_ip_rule_name, build_policy_rule_name, build_program_rule_name,

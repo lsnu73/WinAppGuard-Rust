@@ -10,6 +10,14 @@ fn program_file_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+fn program_path_exists(path: &str) -> bool {
+    let path = Path::new(path);
+    path.is_file()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+}
+
 fn collect_running_programs() -> Vec<ProcessPickerItem> {
     let now = chrono::Utc::now().timestamp_millis();
     let mut items = Vec::new();
@@ -466,6 +474,17 @@ impl WagApp {
         let op_in_flight = self.op_in_flight;
         let rules = self.rules.clone();
         let conflicts = self.rules_conflicts.clone();
+        let invalid_programs: std::collections::HashMap<String, Vec<String>> = rules
+            .iter()
+            .map(|rule| {
+                (
+                    rule.name.to_ascii_lowercase(),
+                    contracts::rule_invalid_program_paths(rule, program_path_exists),
+                )
+            })
+            .filter(|(_, paths)| !paths.is_empty())
+            .collect();
+        let invalid_total: usize = invalid_programs.values().map(Vec::len).sum();
         self.notify_page_error(
             "rules.query",
             self.rules_error
@@ -513,9 +532,9 @@ impl WagApp {
                     policy_count.to_string(),
                 ),
                 design::stat_tone(
-                    lang.pick("冲突", "Conflicts"),
-                    conflicts.len().to_string(),
-                    if conflicts.is_empty() {
+                    lang.pick("事件", "Events"),
+                    (conflicts.len() + invalid_total).to_string(),
+                    if conflicts.is_empty() && invalid_total == 0 {
                         design::Tone::Mute
                     } else {
                         design::Tone::Bad
@@ -523,32 +542,6 @@ impl WagApp {
                 ),
             ],
         );
-
-        if !conflicts.is_empty() {
-            design::panel(ui, |ui| {
-                design::panel_head(ui, lang.pick("规则冲突", "Rule conflicts"), |_| {});
-                egui::ScrollArea::vertical()
-                    .id_salt("rule_conflicts_scroll")
-                    .max_height(120.0)
-                    .show(ui, |ui| {
-                        for conflict in &conflicts {
-                            let direction = match conflict.direction.as_str() {
-                                "outbound" => lang.pick("出站", "outbound"),
-                                "inbound" => lang.pick("入站", "inbound"),
-                                _ => lang.pick("双向", "both directions"),
-                            };
-                            ui.colored_label(
-                                design::pal(ui).warn,
-                                format!(
-                                    "{} ↔ {}（{}）",
-                                    conflict.allow_rule, conflict.block_rule, direction
-                                ),
-                            );
-                        }
-                    });
-            });
-            ui.add_space(12.0);
-        }
 
         let mut edit_request: Option<RuleDto> = None;
         let mut toggle_request: Option<(String, bool)> = None;
@@ -580,10 +573,10 @@ impl WagApp {
                 lang.pick("协议 / 端口", "Protocol / ports"),
                 lang.pick("分组", "Group"),
                 lang.pick("状态", "State"),
-                lang.pick("冲突", "Conflicts"),
+                lang.pick("事件", "Events"),
             ];
             let widths = [
-                220.0, 64.0, 58.0, 80.0, 180.0, 140.0, 130.0, 80.0, 64.0, 72.0,
+                220.0, 64.0, 58.0, 80.0, 180.0, 140.0, 130.0, 80.0, 64.0, 220.0,
             ];
             let mut plan_slot: Option<TablePlan> = None;
             design::panel_head(ui, lang.pick("规则列表", "Rules"), |ui| {
@@ -623,6 +616,34 @@ impl WagApp {
                         command: RULES_CLEAR_ALL,
                         params: Value::Null,
                         label: lang.pick("删除所有规则", "Delete all rules").to_string(),
+                    });
+                }
+                let delete_invalid_response = ui
+                    .add_enabled_ui(invalid_total > 0 && !op_in_flight, |ui| {
+                        design::danger_button(
+                            ui,
+                            lang.pick("删除无效进程", "Delete invalid processes"),
+                        )
+                    })
+                    .inner;
+                if invalid_total > 0
+                    && !op_in_flight
+                    && design::confirm_popup(
+                        ui,
+                        &delete_invalid_response,
+                        "rules_delete_invalid",
+                        lang.pick(
+                            "确认删除无效进程？将移除规则中已不存在的程序路径，无有效程序的规则会被整条删除。",
+                            "Delete invalid processes? Program paths that no longer exist are removed; rules with no valid programs are deleted entirely.",
+                        ),
+                        lang.pick("确认删除", "Confirm delete"),
+                        lang.pick("取消", "Cancel"),
+                    )
+                {
+                    pending.push(PendingAction {
+                        command: RULES_DELETE_INVALID,
+                        params: Value::Null,
+                        label: lang.pick("删除无效进程", "Delete invalid processes").to_string(),
                     });
                 }
             });
@@ -740,6 +761,18 @@ impl WagApp {
                         })
                         .count()
                 };
+                let invalid_count = |name: &str| {
+                    invalid_programs
+                        .get(&name.to_ascii_lowercase())
+                        .map_or(0, Vec::len)
+                };
+                let event_names = |name: &str| {
+                    rule_event_names(
+                        conflict_count(name) > 0,
+                        invalid_count(name) > 0,
+                        lang,
+                    )
+                };
                 render_plan_table_with(
                     ui,
                     lang,
@@ -755,7 +788,7 @@ impl WagApp {
                         6 => rule_ports_display(rule, lang),
                         7 => rule.group.clone(),
                         8 => rule.enabled.to_string(),
-                        _ => conflict_count(&rule.name).to_string(),
+                        _ => event_names(&rule.name).join("、"),
                     },
                     |ui, rule, column| match column {
                         0 => {
@@ -813,18 +846,33 @@ impl WagApp {
                             }
                         }
                         _ => {
-                            let count = conflict_count(&rule.name);
-                            if count > 0 {
-                                let response = design::danger_button(ui, count.to_string())
-                                    .hover_tip(lang.pick(
-                                        "查看冲突规则",
-                                        "View conflicting rules",
-                                    ));
-                                if response.clicked() {
-                                    open_conflict_rule = Some(rule.name.clone());
-                                }
-                            } else {
+                            let has_conflict = conflict_count(&rule.name) > 0;
+                            let has_invalid = invalid_count(&rule.name) > 0;
+                            if !has_conflict && !has_invalid {
                                 ui.label(design::muted("—").color(design::pal(ui).text3));
+                            } else {
+                                ui.horizontal_wrapped(|ui| {
+                                    if has_conflict {
+                                        let response = design::chip_button(
+                                            ui,
+                                            lang.pick("规则冲突", "Rule conflict"),
+                                            design::Tone::Bad,
+                                        );
+                                        if response.clicked() {
+                                            open_conflict_rule = Some(rule.name.clone());
+                                        }
+                                    }
+                                    if has_invalid {
+                                        let response = design::chip_button(
+                                            ui,
+                                            lang.pick("无效进程", "Invalid process"),
+                                            design::Tone::Warn,
+                                        );
+                                        if response.clicked() {
+                                            open_conflict_rule = Some(rule.name.clone());
+                                        }
+                                    }
+                                });
                             }
                         }
                     },
@@ -864,7 +912,12 @@ impl WagApp {
         if let Some(rule_name) = conflict_modal_rule.clone() {
             let related: Vec<RuleConflictDto> =
                 conflicts_for_rule(&rule_name, &conflicts).into_iter().cloned().collect();
+            let invalid_paths = invalid_programs
+                .get(&rule_name.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_default();
             let mut close_conflict = false;
+            let mut delete_invalid_program: Option<(String, String)> = None;
             let modal = egui::Modal::new(egui::Id::unique("wag_rule_conflict_modal"))
                 .backdrop_color(egui::Color32::from_black_alpha(110))
                 .frame(
@@ -879,7 +932,7 @@ impl WagApp {
                     ui.horizontal(|ui| {
                         ui.label(design::title(format!(
                             "{}：{}",
-                            lang.pick("规则冲突", "Rule conflict"),
+                            lang.pick("事件详情", "Event details"),
                             rule_name
                         )));
                         ui.with_layout(
@@ -892,16 +945,48 @@ impl WagApp {
                         );
                     });
                     ui.add_space(8.0);
-                    if related.is_empty() {
+                    if related.is_empty() && invalid_paths.is_empty() {
                         design::empty(
                             ui,
-                            lang.pick("该规则当前没有冲突。", "This rule has no conflicts."),
+                            lang.pick("该规则当前没有事件。", "This rule has no events."),
                         );
                     } else {
                         egui::ScrollArea::vertical()
                             .id_salt("rule_conflict_modal_scroll")
                             .max_height(420.0)
                             .show(ui, |ui| {
+                                for path in &invalid_paths {
+                                    design::field_group(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            design::chip(
+                                                ui,
+                                                lang.pick("无效进程", "Invalid process"),
+                                                design::Tone::Warn,
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if design::danger_button(
+                                                        ui,
+                                                        lang.pick("删除", "Delete"),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        delete_invalid_program = Some((
+                                                            rule_name.clone(),
+                                                            path.clone(),
+                                                        ));
+                                                    }
+                                                    design::truncated_label(
+                                                        ui,
+                                                        design::mono(path.clone()),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    });
+                                    ui.add_space(8.0);
+                                }
                                 for conflict in &related {
                                     design::field_group(ui, |ui| {
                                         ui.horizontal_wrapped(|ui| {
@@ -974,7 +1059,14 @@ impl WagApp {
                             });
                     }
                 });
-            if modal.should_close() || close_conflict {
+            if let Some((rule_name, path)) = delete_invalid_program {
+                pending.push(PendingAction {
+                    command: RULES_DELETE_INVALID_PROGRAM,
+                    params: json!({ "ruleName": rule_name, "path": path }),
+                    label: lang.pick("删除无效进程", "Delete invalid process").to_string(),
+                });
+                conflict_modal_rule = None;
+            } else if modal.should_close() || close_conflict {
                 conflict_modal_rule = None;
             }
         }

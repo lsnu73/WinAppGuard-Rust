@@ -43,10 +43,12 @@ pub use protocol::{
 };
 pub use records::*;
 pub use rules::{
-    RuleAddRequest, RuleClearRequest, RuleConflictDto, RuleDeleteForGroupRequest,
-    RuleDeleteForProgramRequest, RuleDeleteRequest, RuleDto, RuleExportRequest, RuleExportResult,
-    RuleFolderRequest, RuleImportRequest, RulePolicyRequest, RuleSetEnabledRequest,
-    RuleSetGroupRequest, RuleWriteResult, RulesView, StrictCommandRequest, StrictStatusResult,
+    rule_invalid_program_paths, RuleAddRequest, RuleClearRequest, RuleConflictDto,
+    RuleDeleteForGroupRequest, RuleDeleteForProgramRequest, RuleDeleteInvalidProgramRequest,
+    RuleDeleteRequest, RuleDto,
+    RuleExportRequest, RuleExportResult, RuleFolderRequest, RuleImportRequest, RulePolicyRequest,
+    RuleSetEnabledRequest, RuleSetGroupRequest, RuleWriteResult, RulesView, StrictCommandRequest,
+    StrictStatusResult,
 };
 pub use security::*;
 pub use traffic::*;

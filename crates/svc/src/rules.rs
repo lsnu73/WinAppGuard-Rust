@@ -4,8 +4,8 @@ use contracts::{
 use corelib::{clock, AppPaths, FileLog, JsonStateFile};
 use rules::{
     detect_conflicts, normalize_rule_comment, normalize_rule_name, parse_scope_list, paths_equal,
-    plan_strict_entries, Rule, RuleAction, RuleBook, RuleDirection, RuleError, RuleExpiry,
-    RuleKind, RuleProtocol, RuleScope,
+    plan_strict_entries, program_path_exists_and_is_exe, Rule, RuleAction, RuleBook, RuleDirection,
+    RuleError, RuleExpiry, RuleKind, RuleProtocol, RuleScope,
 };
 use std::collections::HashSet;
 use std::net::IpAddr;
