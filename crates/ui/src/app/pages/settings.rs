@@ -266,7 +266,7 @@ impl WagApp {
                     },
                 );
                 design::panel_body(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if app.protected_info.configured {
                             let button_response = ui
                                 .add_enabled_ui(!app.op_in_flight, |ui| {
@@ -322,13 +322,6 @@ impl WagApp {
                                 app.spawn_enable_protected_mode();
                             }
                         }
-                        ui.label(
-                            design::hint(lang.pick(
-                                "点击按钮即可完成操作，无需手动执行命令。",
-                                "Use the button above; no manual commands required.",
-                            ))
-                            .color(design::pal(ui).text3),
-                        );
                     });
                 });
             });
@@ -393,11 +386,6 @@ impl WagApp {
             design::panel(ui, |ui| {
                 design::panel_head(ui, lang.pick("导出/清理", "Export / Cleanup"), |_| {});
                 design::panel_body(ui, |ui| {
-                    ui.label(design::muted(lang.pick(
-                        "导出当前规则与配置（语言、主题、IP 地理位置查询、开机自启、防火墙开关与局域网放行等）到自选位置，或从导出文件导入规则与配置。清理会删除测试期间产生的规则、日志、事件、统计、告警、程序画像、导出和诊断数据，保留界面设置与受保护模式密钥。",
-                        "Export current rules and configuration (language, theme, IP geolocation lookup, autostart, firewall switch and LAN allowance) to a location you choose, or import rules and configuration from an exported file. Cleanup deletes rules, logs, events, statistics, alerts, program profiles, exports and diagnostics created during testing, while keeping UI settings and protected-mode keys.",
-                    )));
-                    ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         if ui
                             .add_enabled_ui(
@@ -477,10 +465,7 @@ impl WagApp {
                                 ui,
                                 &delete_response,
                                 "cleanup_test_data",
-                                lang.pick(
-                                    "确认删除软件产生的数据？此操作不可恢复。",
-                                    "Delete all generated data? This cannot be undone.",
-                                ),
+                                cleanup_confirm_message(lang),
                                 lang.pick("确认删除", "Confirm delete"),
                                 lang.pick("取消", "Cancel"),
                             )
@@ -498,6 +483,27 @@ impl WagApp {
                     design::chip(ui, &version_label, design::Tone::Mute);
                 });
                 design::panel_body(ui, |ui| {
+                    design::kv_row(ui, lang.pick("项目仓库", "Repository"), |ui| {
+                        let p = design::pal(ui);
+                        let response = ui
+                            .add(
+                                egui::Label::new(
+                                    egui::RichText::new(crate::update::REPOSITORY_URL)
+                                        .color(p.accent)
+                                        .underline(),
+                                )
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if response.clicked() {
+                            if let Err(err) =
+                                crate::shell_ops::open_url(crate::update::REPOSITORY_URL)
+                            {
+                                app.push_toast(false, err);
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         let check_label = if checking {
                             lang.pick("正在检查更新…", "Checking for updates…")
@@ -515,48 +521,48 @@ impl WagApp {
                             start_check = true;
                         }
                         if let Some(release) = &release {
-                            if progress_snapshot.is_none() {
-                                let downloaded_current = downloaded
-                                    .as_ref()
-                                    .is_some_and(|(version, _)| version == &release.version);
-                                if downloaded_current && !installing {
-                                    if ui
-                                        .add_enabled_ui(
-                                            !update_busy,
-                                            |ui| {
-                                                design::primary_button(
-                                                    ui,
-                                                    lang.pick("立即安装", "Install now"),
-                                                )
-                                            },
-                                        )
-                                        .inner
-                                        .clicked()
-                                    {
-                                        if let Some((version, path)) = &downloaded {
-                                            start_install =
-                                                Some((version.clone(), path.clone()));
-                                        }
-                                    }
-                                }
-                                let button_label = if downloaded_current {
-                                    lang.pick("重新下载更新", "Download again").to_string()
-                                } else {
-                                    crate::update::download_version_button_label(
-                                        lang,
-                                        &release.version,
-                                    )
-                                };
+                            let downloaded_current = downloaded
+                                .as_ref()
+                                .is_some_and(|(version, _)| version == &release.version);
+                            if downloaded_current && !installing {
                                 if ui
                                     .add_enabled_ui(
                                         !update_busy,
-                                        |ui| design::button(ui, button_label),
+                                        |ui| {
+                                            design::primary_button(
+                                                ui,
+                                                lang.pick("立即安装", "Install now"),
+                                            )
+                                        },
                                     )
                                     .inner
                                     .clicked()
                                 {
-                                    start_download = true;
+                                    if let Some((version, path)) = &downloaded {
+                                        start_install = Some((version.clone(), path.clone()));
+                                    }
                                 }
+                            }
+                            let button_label = if let Some(snapshot) = progress_snapshot {
+                                crate::update::download_progress_button_label(
+                                    lang,
+                                    &release.version,
+                                    snapshot,
+                                )
+                            } else if downloaded_current {
+                                lang.pick("重新下载更新", "Download again").to_string()
+                            } else {
+                                crate::update::download_version_button_label(
+                                    lang,
+                                    &release.version,
+                                )
+                            };
+                            if ui
+                                .add_enabled_ui(!update_busy, |ui| design::button(ui, button_label))
+                                .inner
+                                .clicked()
+                            {
+                                start_download = true;
                             }
                         }
                     });
@@ -581,41 +587,21 @@ impl WagApp {
                                     render_markdown_notes(ui, &blocks);
                                 });
                         }
-                        if let Some(snapshot) = progress_snapshot {
-                            ui.add_space(6.0);
-                            let fraction = crate::update::update_progress_percent(
-                                snapshot.received,
-                                snapshot.total,
-                            )
-                            .map(|percent| percent as f32 / 100.0)
-                            .unwrap_or(0.0);
-                            ui.add(egui::ProgressBar::new(fraction).show_percentage());
-                            ui.label(design::muted(crate::update::update_progress_label(
-                                lang, snapshot,
-                            )));
-                        } else if installing {
-                            ui.add_space(6.0);
-                            ui.label(design::muted(
-                                crate::update::installer_starting_message(lang, &release.version),
-                            ));
-                        } else if let Some((version, path)) = &downloaded {
-                            if version == &release.version {
-                                design::chip(
-                                    ui,
-                                    lang.pick("更新包已下载", "Update package downloaded"),
-                                    design::Tone::Ok,
-                                );
-                                design::truncated_label(
-                                    ui,
-                                    design::mono(path.display().to_string()),
-                                );
+                        if progress_snapshot.is_none() && !installing {
+                            if let Some((version, _)) = &downloaded {
+                                if version == &release.version {
+                                    ui.add_space(6.0);
+                                    design::chip(
+                                        ui,
+                                        lang.pick(
+                                            "更新包已下载",
+                                            "Update package downloaded",
+                                        ),
+                                        design::Tone::Ok,
+                                    );
+                                }
                             }
                         }
-                    } else if !checking && check_error.is_none() {
-                        ui.label(design::muted(lang.pick(
-                            "检查新版本并在下载后自动启动安装程序升级。",
-                            "Check for a new version; the installer launches automatically after download.",
-                        )));
                     }
                 });
             });
@@ -825,4 +811,11 @@ fn render_markdown_notes(ui: &mut egui::Ui, blocks: &[crate::update::MarkdownBlo
             }
         }
     }
+}
+
+fn cleanup_confirm_message(lang: Lang) -> &'static str {
+    lang.pick(
+        "将删除以下数据且不可恢复：\n· 规则、审计与 DNS 记录、流量统计、告警与事件、程序画像、DNS 监控统计、首次请求记录\n· 服务数据目录中除受保护模式密钥与数据库文件外的文件\n· 本地数据目录中除界面设置文件外的文件\n界面设置、受保护模式密钥与数据库文件会保留。",
+        "Delete the following data permanently?\n· Rules, audit/DNS records, traffic stats, alerts/events, program profiles, DNS monitor stats, first-request records\n· Files in the service data directory except protected-mode keys and database files\n· Files in the local data directory except the UI settings file\nUI settings, protected-mode keys and database files are kept.",
+    )
 }

@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
 
+/// 项目仓库地址；设置页“关于”展示与更新检查共用。
+pub(crate) const REPOSITORY_URL: &str = "https://github.com/lsnu73/WinAppGuard-Rust";
 /// GitHub Release API 地址；指向本项目的 Release 页面。
 pub(crate) const UPDATE_RELEASE_API_URL: &str =
     "https://api.github.com/repos/lsnu73/WinAppGuard-Rust/releases/latest";
@@ -705,25 +707,17 @@ pub(crate) fn update_progress_percent(received: u64, total: Option<u64>) -> Opti
     Some(percent.min(100))
 }
 
-pub(crate) fn update_progress_label(lang: Lang, snapshot: UpdateDownloadSnapshot) -> String {
-    let received = crate::app::format_bytes(snapshot.received);
-    match snapshot.total.and_then(|total| {
-        update_progress_percent(snapshot.received, Some(total)).map(|p| (p, total))
-    }) {
-        Some((percent, total)) => match lang {
-            Lang::Zh => format!(
-                "正在下载更新… {percent}%（{received} / {}）",
-                crate::app::format_bytes(total)
-            ),
-            Lang::En => format!(
-                "Downloading update… {percent}% ({received} / {})",
-                crate::app::format_bytes(total)
-            ),
+pub(crate) fn download_progress_button_label(
+    lang: Lang,
+    version: &str,
+    snapshot: UpdateDownloadSnapshot,
+) -> String {
+    match update_progress_percent(snapshot.received, snapshot.total) {
+        Some(percent) => match lang {
+            Lang::Zh => format!("下载版本 v{version} {percent}%"),
+            Lang::En => format!("Download version v{version} {percent}%"),
         },
-        None => match lang {
-            Lang::Zh => format!("正在下载更新… {received}"),
-            Lang::En => format!("Downloading update… {received}"),
-        },
+        None => download_version_button_label(lang, version),
     }
 }
 
@@ -1063,24 +1057,20 @@ mod tests {
             total: Some(1024 * 1024),
         };
         assert_eq!(
-            update_progress_label(Lang::Zh, half),
-            "正在下载更新… 50%（512.0 KB / 1.0 MB）"
+            download_progress_button_label(Lang::Zh, "0.2.0", half),
+            "下载版本 v0.2.0 50%"
         );
         assert_eq!(
-            update_progress_label(Lang::En, half),
-            "Downloading update… 50% (512.0 KB / 1.0 MB)"
+            download_progress_button_label(Lang::En, "0.2.0", half),
+            "Download version v0.2.0 50%"
         );
         let unknown = UpdateDownloadSnapshot {
             received: 1024,
             total: None,
         };
         assert_eq!(
-            update_progress_label(Lang::Zh, unknown),
-            "正在下载更新… 1.0 KB"
-        );
-        assert_eq!(
-            update_progress_label(Lang::En, unknown),
-            "Downloading update… 1.0 KB"
+            download_progress_button_label(Lang::Zh, "0.2.0", unknown),
+            "下载版本 v0.2.0"
         );
     }
 
