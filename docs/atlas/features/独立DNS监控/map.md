@@ -7,7 +7,7 @@
 - 职责：独立可选 DNS 监控纯逻辑：系统 DNS 枚举缓存、DNS 绕过计数、UDP/53 DNS 响应元数据解析（QNAME/QTYPE/A/AAAA 最小 TTL）与 TTL 聚合。
 - 对外暴露：`BypassDetector`、`FlowObservation`、`system_dns_servers`、`parse_dns_response`、`TtlTracker`、`parse_frame`、`observe_frame`。
 - 关键依赖：`svc` → `dnsmon` → `contracts` + `windows-sys`；不直接打开 Npcap 会话或写状态/WFP。
-- 隐性牵连：修改 DNS 解析安全上限或 TTL 判定（短 <=60s、suspicious 规则）会影响 `DnsMonitorService` 统计与健康/DNS 页；`system_dns_servers` 刷新周期（1 分钟）影响绕过判定；不得把 TTL 统计并入 `traffic` 字节口径（见 INV-028）。
+- 隐性牵连：修改 DNS 解析安全上限或 TTL 判定（短 <=60s、suspicious 规则、可配置域名上限）会影响 `DnsMonitorService` 统计与健康/DNS 页；`system_dns_servers` 刷新周期（1 分钟）影响绕过判定；不得把 TTL 统计并入 `traffic` 字节口径（见 INV-028）。
 - 相关约束：[INV-028](../../invariants.md)
 - 代码索引：见 [独立DNS监控.md](独立DNS监控.md)
 - 易错点：见 [pitfalls/DNS监控与流量统计边界.md](pitfalls/DNS监控与流量统计边界.md)

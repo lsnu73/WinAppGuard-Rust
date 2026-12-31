@@ -272,215 +272,165 @@ impl WagApp {
                 .map(|err| format!("{}: {err}", lang.pick("最近错误", "Last error"))),
         );
 
+        let monitor = self.dns_monitor_view.clone();
+        let mut stats_cells: Vec<design::StatCell> = Vec::new();
         if let Some(view) = &view {
             let status = &view.status;
-            design::stats_strip(
-                ui,
-                &[
-                    design::stat_tone(
-                        lang.pick("状态", "Status"),
-                        if status.enabled {
-                            lang.pick("已启用", "Enabled")
-                        } else {
-                            lang.pick("未启用", "Disabled")
-                        },
-                        if status.enabled {
-                            design::Tone::Ok
-                        } else {
-                            design::Tone::Warn
-                        },
-                    ),
-                    design::stat(lang.pick("事件数", "Events"), status.event_count.to_string()),
-                    design::stat(
-                        lang.pick("封禁数", "Blocked"),
-                        status.blocked_count.to_string(),
-                    ),
-                ],
+            stats_cells.push(
+                design::stat_tone(
+                    lang.pick("状态", "Status"),
+                    if status.enabled {
+                        lang.pick("已启用", "Enabled")
+                    } else {
+                        lang.pick("未启用", "Disabled")
+                    },
+                    if status.enabled {
+                        design::Tone::Ok
+                    } else {
+                        design::Tone::Warn
+                    },
+                )
+                .with_tooltip(tip_text(Tip::LanSecurityStatus, lang)),
             );
+            stats_cells.push(design::stat(
+                lang.pick("事件数", "Events"),
+                status.event_count.to_string(),
+            ));
+            stats_cells.push(design::stat(
+                lang.pick("封禁数", "Blocked"),
+                status.blocked_count.to_string(),
+            ));
+        }
+        if let Some(monitor) = &monitor {
+            stats_cells.extend(dns_monitor_stat_cells(&monitor.status, lang));
+        }
+        if !stats_cells.is_empty() {
+            design::stats_strip(ui, &stats_cells);
         } else if local_error.is_none() {
             ui.label(design::muted(lang.pick(
                 "正在查询 DNS 安全状态…",
                 "Loading DNS security status…",
             )));
         }
-
-        design::panel(ui, |ui| {
-            design::panel_head(
-                ui,
-                lang.pick(
-                    "独立 DNS 监控（DNS 绕过计数 + TTL 追踪，默认关闭）",
-                    "Independent DNS monitor (bypass count + TTL tracking, off by default)",
-                ),
-                |_| {},
-            );
-            design::panel_body(ui, |ui| {
-                let monitor = self.dns_monitor_view.clone();
-                if let Some(monitor) = monitor {
-                    let status = &monitor.status;
-                    design::kv_row_tooltip(
-                        ui,
-                        lang.pick("监控", "Monitor"),
-                        tip_text(Tip::DnsMonitorState, lang),
+        if let Some(monitor) = &monitor {
+            let mut desired = monitor.settings.enabled || self.dns_monitor_confirm_enable;
+            let mut enable_confirmed = false;
+            let mut enable_popup_open = false;
+            let before_max_records = self.dns_monitor_max_records_input;
+            ui.add_space(8.0);
+            design::panel(ui, |ui| {
+                design::panel_head(
+                    ui,
+                    lang.pick("DNS 监控设置", "DNS monitor settings"),
+                    |_| {},
+                );
+                design::form_grid(ui, |grid| {
+                    grid.item_tooltip(
+                        lang.pick("启用独立 DNS 监控", "Enable independent DNS monitor"),
+                        tip_text(Tip::DnsMonitor, lang),
                         |ui| {
-                            ui.label(if status.enabled {
-                                lang.pick("已启用", "Enabled")
-                            } else {
-                                lang.pick("未启用", "Disabled")
-                            });
-                        },
-                    );
-                    design::kv_row_tooltip(
-                        ui,
-                        lang.pick("采集", "Collecting"),
-                        tip_text(Tip::DnsMonitorState, lang),
-                        |ui| {
-                            ui.label(if status.collecting {
-                                lang.pick("是", "yes")
-                            } else {
-                                lang.pick("否", "no")
-                            });
-                        },
-                    );
-                    design::kv_row_tooltip(ui, "Npcap", tip_text(Tip::Npcap, lang), |ui| {
-                        ui.label(if status.npcap_available {
-                            lang.pick("可用", "available")
-                        } else {
-                            lang.pick("不可用", "unavailable")
-                        });
-                    });
-                    design::kv_row_tooltip(
-                        ui,
-                        lang.pick("DNS 绕过", "DNS bypass"),
-                        tip_text(Tip::DnsBypass, lang),
-                        |ui| {
-                            ui.label(design::mono(status.bypass_count.to_string()));
-                        },
-                    );
-                    design::kv_row_tooltip(
-                        ui,
-                        lang.pick(
-                            "TTL 域名(总/短/可疑)",
-                            "TTL domains (total/short/suspicious)",
-                        ),
-                        tip_text(Tip::DnsTtl, lang),
-                        |ui| {
-                            ui.label(design::mono(format!(
-                                "{}/{}/{}",
-                                status.ttl_domains,
-                                status.ttl_short_domains,
-                                status.ttl_suspicious_domains
-                            )));
-                        },
-                    );
-                    if let Some(remote) = status
-                        .bypass_last_remote
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|v| !v.is_empty())
-                    {
-                        ui.label(
-                            design::muted(format!(
-                                "{}: {} {}",
-                                lang.pick("最近 DNS 绕过目标", "Last DNS bypass target"),
-                                remote,
-                                status
-                                    .bypass_last_unix_ms
-                                    .map(format_local_time)
-                                    .unwrap_or_default()
-                            ))
-                            .color(design::pal(ui).text2),
-                        );
-                    }
-                    let mut desired = monitor.settings.enabled || self.dns_monitor_confirm_enable;
-                    let mut enable_confirmed = false;
-                    let mut enable_popup_open = false;
-                    design::form_grid(ui, |grid| {
-                        grid.item_tooltip(
-                            lang.pick("启用独立 DNS 监控", "Enable independent DNS monitor"),
-                            tip_text(Tip::DnsMonitor, lang),
-                            |ui| {
-                                let response =
-                                    ui.checkbox(&mut desired, lang.pick("启用", "Enable"));
-                                if response.changed() {
-                                    if desired && !monitor.settings.enabled {
-                                        self.dns_monitor_confirm_enable = true;
-                                    } else if !desired && monitor.settings.enabled {
-                                        self.dns_monitor_confirm_enable = false;
-                                        pending.push(PendingAction {
-                                            command: CONFIGURE_DNS_MONITOR,
-                                            params: json!({ "enabled": false }),
-                                            label: lang
-                                                .pick(
-                                                    "关闭独立 DNS 监控",
-                                                    "Disable independent DNS monitor",
-                                                )
-                                                .to_string(),
-                                        });
-                                        if let Some(view) = self.dns_monitor_view.as_mut() {
-                                            view.settings.enabled = false;
-                                            view.status.enabled = false;
-                                            view.status.collecting = false;
-                                        }
+                            let response = ui.checkbox(&mut desired, lang.pick("启用", "Enable"));
+                            if response.changed() {
+                                if desired && !monitor.settings.enabled {
+                                    self.dns_monitor_confirm_enable = true;
+                                } else if !desired && monitor.settings.enabled {
+                                    self.dns_monitor_confirm_enable = false;
+                                    pending.push(PendingAction {
+                                        command: CONFIGURE_DNS_MONITOR,
+                                        params: json!({ "enabled": false }),
+                                        label: lang
+                                            .pick(
+                                                "关闭独立 DNS 监控",
+                                                "Disable independent DNS monitor",
+                                            )
+                                            .to_string(),
+                                    });
+                                    if let Some(view) = self.dns_monitor_view.as_mut() {
+                                        view.settings.enabled = false;
+                                        view.status.enabled = false;
+                                        view.status.collecting = false;
                                     }
                                 }
-                                if self.dns_monitor_confirm_enable && !monitor.settings.enabled {
-                                    let (confirmed, open) = design::confirm_popup_state(
-                                        ui,
-                                        &response,
-                                        "dns_monitor_enable",
-                                        lang.pick(
-                                            "开启后将启动独立 Npcap 抓包，仅解析 DNS 元数据（域名/TTL/绕过目标），不保存原始报文、不改变流量统计口径；启用后需重新确认隐私边界。",
-                                            "Enabling starts a separate Npcap capture for DNS metadata only (domains/TTL/bypass target); raw packets are not stored and traffic statistics are unchanged.",
-                                        ),
-                                        lang.pick("确认开启", "Confirm enable"),
-                                        lang.pick("取消", "Cancel"),
-                                    );
-                                    if confirmed {
-                                        enable_confirmed = true;
-                                    }
-                                    enable_popup_open = open;
+                            }
+                            if self.dns_monitor_confirm_enable && !monitor.settings.enabled {
+                                let (confirmed, open) = design::confirm_popup_state(
+                                    ui,
+                                    &response,
+                                    "dns_monitor_enable",
+                                    lang.pick(
+                                        "开启后将启动独立 Npcap 抓包，仅解析 DNS 元数据（域名/TTL/绕过目标），不保存原始报文、不改变流量统计口径；启用后需重新确认隐私边界。",
+                                        "Enabling starts a separate Npcap capture for DNS metadata only (domains/TTL/bypass target); raw packets are not stored and traffic statistics are unchanged.",
+                                    ),
+                                    lang.pick("确认开启", "Confirm enable"),
+                                    lang.pick("取消", "Cancel"),
+                                );
+                                if confirmed {
+                                    enable_confirmed = true;
                                 }
-                            },
-                        );
-                    });
-                    if enable_confirmed {
-                        pending.push(PendingAction {
-                            command: CONFIGURE_DNS_MONITOR,
-                            params: json!({ "enabled": true }),
-                            label: lang
-                                .pick("开启独立 DNS 监控", "Enable independent DNS monitor")
-                                .to_string(),
-                        });
-                        self.dns_monitor_confirm_enable = false;
-                        if let Some(view) = self.dns_monitor_view.as_mut() {
-                            view.settings.enabled = true;
-                            view.status.enabled = true;
-                        }
-                    } else if self.dns_monitor_confirm_enable && !enable_popup_open {
-                        self.dns_monitor_confirm_enable = false;
-                    }
-                } else if self.dns_monitor_error.is_none() {
-                    ui.label(design::muted(lang.pick(
-                        "正在查询独立 DNS 监控状态…",
-                        "Loading DNS monitor status…",
-                    )));
-                }
+                                enable_popup_open = open;
+                            }
+                        },
+                    );
+                    grid.item_tooltip(
+                        lang.pick("最大记录数量", "Max records"),
+                        tip_text(Tip::DnsMonitorMaxRecords, lang),
+                        |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut self.dns_monitor_max_records_input)
+                                    .range(
+                                        contracts::DNS_MONITOR_MIN_MAX_RECORDS
+                                            ..=contracts::DNS_MONITOR_MAX_MAX_RECORDS,
+                                    )
+                                    .speed(16),
+                            );
+                            ui.label(design::muted(lang.pick("条", "records")));
+                        },
+                    );
+                });
             });
-        });
+            let normalized =
+                contracts::clamp_dns_monitor_max_records(self.dns_monitor_max_records_input);
+            if normalized != self.dns_monitor_max_records_input {
+                self.dns_monitor_max_records_input = normalized;
+            }
+            if self.dns_monitor_max_records_input != before_max_records {
+                if let Some(view) = self.dns_monitor_view.as_mut() {
+                    view.settings.max_records = self.dns_monitor_max_records_input;
+                }
+                self.schedule_auto_save(PendingAction {
+                    command: CONFIGURE_DNS_MONITOR,
+                    params: json!({ "maxRecords": self.dns_monitor_max_records_input }),
+                    label: lang
+                        .pick("应用 DNS 监控设置", "Apply DNS monitor settings")
+                        .to_string(),
+                });
+            }
+            if enable_confirmed {
+                pending.push(PendingAction {
+                    command: CONFIGURE_DNS_MONITOR,
+                    params: json!({ "enabled": true }),
+                    label: lang
+                        .pick("开启独立 DNS 监控", "Enable independent DNS monitor")
+                        .to_string(),
+                });
+                self.dns_monitor_confirm_enable = false;
+                if let Some(view) = self.dns_monitor_view.as_mut() {
+                    view.settings.enabled = true;
+                    view.status.enabled = true;
+                }
+            } else if self.dns_monitor_confirm_enable && !enable_popup_open {
+                self.dns_monitor_confirm_enable = false;
+            }
+        } else if view.is_some() && self.dns_monitor_error.is_none() {
+            ui.add_space(4.0);
+            ui.label(design::muted(lang.pick(
+                "正在查询独立 DNS 监控状态…",
+                "Loading DNS monitor status…",
+            )));
+        }
         ui.add_space(12.0);
 
         if let Some(view) = &view {
-            if !view.trusted.is_empty() {
-                ui.label(
-                    design::muted(format!(
-                        "{}: {}",
-                        lang.pick("已信任 / 学习到的域名", "Trusted / learned domains"),
-                        view.trusted.join(", ")
-                    ))
-                    .color(design::pal(ui).text2),
-                );
-                ui.add_space(8.0);
-            }
             let selected = self.lan_security_list_tab;
             let mut next_tab = selected;
             let tabs = [
@@ -531,10 +481,6 @@ impl WagApp {
                                             .to_string(),
                                     });
                                 }
-                                ui.label(
-                                    design::muted(view.events.len().to_string())
-                                        .color(design::pal(ui).text3),
-                                );
                             },
                         );
                         if view.events.is_empty() {
@@ -761,5 +707,224 @@ impl WagApp {
             }
         }
         self.flush_actions(pending);
+    }
+}
+
+fn dns_monitor_stat_cells(
+    status: &contracts::DnsMonitorStatusDto,
+    lang: Lang,
+) -> Vec<crate::design::StatCell> {
+    use crate::design;
+    let mut cells = vec![
+        design::stat_tone(
+            lang.pick("DNS 监控", "DNS monitor"),
+            if status.enabled {
+                lang.pick("已启用", "Enabled")
+            } else {
+                lang.pick("未启用", "Disabled")
+            },
+            if status.enabled {
+                design::Tone::Ok
+            } else {
+                design::Tone::Warn
+            },
+        )
+        .with_tooltip(tip_text(Tip::DnsMonitorSwitch, lang)),
+        design::stat_tone(
+            lang.pick("采集", "Collecting"),
+            if status.collecting {
+                lang.pick("采集中", "Collecting")
+            } else {
+                lang.pick("未采集", "Not collecting")
+            },
+            if status.collecting {
+                design::Tone::Ok
+            } else {
+                design::Tone::Warn
+            },
+        )
+        .with_tooltip(tip_text(Tip::DnsMonitorCollecting, lang)),
+        design::stat_tone(
+            "Npcap",
+            if status.npcap_available {
+                lang.pick("可用", "available")
+            } else {
+                lang.pick("不可用", "unavailable")
+            },
+            if status.npcap_available {
+                design::Tone::Ok
+            } else {
+                design::Tone::Warn
+            },
+        )
+        .with_tooltip(tip_text(Tip::Npcap, lang)),
+        design::stat_tone(
+            lang.pick("DNS 绕过", "DNS bypass"),
+            status.bypass_count.to_string(),
+            if status.bypass_count > 0 {
+                design::Tone::Warn
+            } else {
+                design::Tone::Mute
+            },
+        )
+        .with_tooltip(tip_text(Tip::DnsBypass, lang)),
+        design::stat(
+            lang.pick("TTL 域名", "TTL domains"),
+            status.ttl_domains.to_string(),
+        )
+        .with_tooltip(tip_text(Tip::DnsTtl, lang)),
+        design::stat_tone(
+            lang.pick("短 TTL", "Short TTL"),
+            status.ttl_short_domains.to_string(),
+            if status.ttl_short_domains > 0 {
+                design::Tone::Warn
+            } else {
+                design::Tone::Mute
+            },
+        )
+        .with_tooltip(tip_text(Tip::DnsTtl, lang)),
+        design::stat_tone(
+            lang.pick("可疑 TTL", "Suspicious TTL"),
+            status.ttl_suspicious_domains.to_string(),
+            if status.ttl_suspicious_domains > 0 {
+                design::Tone::Bad
+            } else {
+                design::Tone::Mute
+            },
+        )
+        .with_tooltip(tip_text(Tip::DnsTtl, lang)),
+    ];
+    if let Some(remote) = status
+        .bypass_last_remote
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        let value = match status.bypass_last_unix_ms {
+            Some(ts) => format!("{remote} {}", format_local_time(ts)),
+            None => remote.to_string(),
+        };
+        cells.push(
+            design::stat(
+                lang.pick("最近 DNS 绕过目标", "Last DNS bypass target"),
+                value,
+            )
+            .with_tooltip(tip_text(Tip::DnsBypass, lang)),
+        );
+    }
+    cells
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dns_monitor_stat_cells;
+    use crate::design::Tone;
+    use crate::i18n::Lang;
+    use contracts::DnsMonitorStatusDto;
+
+    fn sample_status() -> DnsMonitorStatusDto {
+        DnsMonitorStatusDto {
+            enabled: true,
+            collecting: true,
+            npcap_available: true,
+            bypass_count: 3,
+            bypass_last_remote: Some("8.8.8.8:53/udp".to_string()),
+            bypass_last_unix_ms: None,
+            ttl_domains: 10,
+            ttl_short_domains: 2,
+            ttl_suspicious_domains: 1,
+            last_error: None,
+        }
+    }
+
+    #[test]
+    fn dns_monitor_stats_show_enabled_counts_and_target() {
+        let cells = dns_monitor_stat_cells(&sample_status(), Lang::Zh);
+        let labels: Vec<&str> = cells.iter().map(|cell| cell.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "DNS 监控",
+                "采集",
+                "Npcap",
+                "DNS 绕过",
+                "TTL 域名",
+                "短 TTL",
+                "可疑 TTL",
+                "最近 DNS 绕过目标",
+            ]
+        );
+        assert_eq!(cells[0].value, "已启用");
+        assert_eq!(cells[0].tone, Some(Tone::Ok));
+        assert_eq!(cells[1].value, "采集中");
+        assert_eq!(cells[1].tone, Some(Tone::Ok));
+        assert_eq!(cells[2].value, "可用");
+        assert_eq!(cells[2].tone, Some(Tone::Ok));
+        assert_eq!(cells[3].value, "3");
+        assert_eq!(cells[3].tone, Some(Tone::Warn));
+        assert_eq!(cells[4].value, "10");
+        assert_eq!(cells[5].value, "2");
+        assert_eq!(cells[5].tone, Some(Tone::Warn));
+        assert_eq!(cells[6].value, "1");
+        assert_eq!(cells[6].tone, Some(Tone::Bad));
+        assert_eq!(cells[7].value, "8.8.8.8:53/udp");
+        assert!(cells[0].tooltip.is_some());
+        assert!(cells[2].tooltip.is_some());
+        assert!(cells[3].tooltip.is_some());
+        assert!(cells[4].tooltip.is_some());
+        assert!(cells[5].tooltip.is_some());
+        assert!(cells[6].tooltip.is_some());
+    }
+
+    #[test]
+    fn dns_monitor_stats_handle_disabled_state_without_target() {
+        let status = DnsMonitorStatusDto {
+            enabled: false,
+            collecting: false,
+            npcap_available: false,
+            bypass_count: 0,
+            ttl_domains: 0,
+            ttl_short_domains: 0,
+            ttl_suspicious_domains: 0,
+            ..DnsMonitorStatusDto::default()
+        };
+        let cells = dns_monitor_stat_cells(&status, Lang::En);
+        let labels: Vec<&str> = cells.iter().map(|cell| cell.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "DNS monitor",
+                "Collecting",
+                "Npcap",
+                "DNS bypass",
+                "TTL domains",
+                "Short TTL",
+                "Suspicious TTL",
+            ]
+        );
+        assert_eq!(cells[0].value, "Disabled");
+        assert_eq!(cells[0].tone, Some(Tone::Warn));
+        assert_eq!(cells[1].value, "Not collecting");
+        assert_eq!(cells[1].tone, Some(Tone::Warn));
+        assert_eq!(cells[2].value, "unavailable");
+        assert_eq!(cells[2].tone, Some(Tone::Warn));
+        assert_eq!(cells[3].value, "0");
+        assert_eq!(cells[3].tone, Some(Tone::Mute));
+        assert_eq!(cells[4].value, "0");
+        assert_eq!(cells[5].value, "0");
+        assert_eq!(cells[5].tone, Some(Tone::Mute));
+        assert_eq!(cells[6].value, "0");
+        assert_eq!(cells[6].tone, Some(Tone::Mute));
+    }
+
+    #[test]
+    fn dns_monitor_stats_blank_target_is_omitted() {
+        let status = DnsMonitorStatusDto {
+            bypass_last_remote: Some("  ".to_string()),
+            bypass_last_unix_ms: Some(1_700_000_000_000),
+            ..sample_status()
+        };
+        let cells = dns_monitor_stat_cells(&status, Lang::Zh);
+        assert_eq!(cells.len(), 7);
     }
 }

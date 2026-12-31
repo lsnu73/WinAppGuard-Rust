@@ -13,7 +13,7 @@ DNS 监控与流量统计都从 Npcap 抓包获取 UDP/53 数据，若为省一�
 
 ## 已采用的修复
 
-- `crates/svc/src/dns_monitor.rs:DnsMonitorService` 使用独立 `NpcapSession`（BPF 只匹配 53/853 端口，snaplen 1024）与独立内存统计，不写 SQLite；`%ProgramData%\WinAppGuard\dns-monitor\state.json` 只保存 `settings.enabled`。
+- `crates/svc/src/dns_monitor.rs:DnsMonitorService` 使用独立 `NpcapSession`（BPF 只匹配 53/853 端口，snaplen 1024）与独立内存统计，不写 SQLite；`%ProgramData%\WinAppGuard\dns-monitor\state.json` 只保存 `settings.enabled` 与 `settings.maxRecords`。
 - `crates/dnsmon/src/dns.rs:parse_dns_response` 只接受 UDP/53 且 QR=1 的响应，解析 QNAME/QTYPE 与 A/AAAA 最小 TTL，并对压缩指针、标签/名称长度与回答数设上限；不解析 TCP DNS 与 CNAME 语义。
 - `StatusPayload` 的 `dns_*` 字段与流量字段分开且带 serde 默认值，旧服务缺字段时降级。
 

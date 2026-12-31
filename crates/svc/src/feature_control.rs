@@ -36,6 +36,7 @@ pub fn set_feature_enabled(
                 .dns_monitor
                 .configure(&DnsMonitorConfigureRequest {
                     enabled: Some(enabled),
+                    ..Default::default()
                 });
         }
         "traffic" => {

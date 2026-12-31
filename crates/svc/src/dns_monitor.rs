@@ -10,7 +10,8 @@
 
 use crate::module::{ServiceModule, ServiceShared};
 use contracts::{
-    DnsMonitorConfigureRequest, DnsMonitorSettingsDto, DnsMonitorStatusDto, DnsMonitorView,
+    clamp_dns_monitor_max_records, DnsMonitorConfigureRequest, DnsMonitorSettingsDto,
+    DnsMonitorStatusDto, DnsMonitorView,
 };
 use corelib::{AppPaths, FileLog, JsonStateFile};
 use dnsmon::{BypassDetector, TransportProtocol, TtlTracker};
@@ -429,7 +430,12 @@ impl DnsMonitorService {
                 DnsMonitorState::default()
             }
         };
-        let settings = state.settings;
+        let mut settings = state.settings;
+        let max_records = clamp_dns_monitor_max_records(settings.max_records) as usize;
+        if settings.max_records as usize != max_records {
+            settings.max_records = max_records as u32;
+            need_save = true;
+        }
         let npcap_available = npcap_info().available;
         let service = Self {
             inner: Arc::new(DnsMonitorInner {
@@ -442,7 +448,7 @@ impl DnsMonitorService {
                     last_error: None,
                 }),
                 bypass: BypassDetector::new(),
-                ttl: Mutex::new(TtlTracker::new()),
+                ttl: Mutex::new(TtlTracker::with_max_domains(max_records)),
                 capture: Mutex::new(None),
                 maintenance: Mutex::new(None),
                 workers_alive: AtomicUsize::new(0),
@@ -520,17 +526,28 @@ impl DnsMonitorService {
 
     /// 更新设置并持久化；若已激活且启用状态改变则启动/停止抓包。
     pub fn configure(&self, request: &DnsMonitorConfigureRequest) -> DnsMonitorView {
+        let mut max_records_update: Option<usize> = None;
         let (enabled_changed, enabled_now) = {
             let mut runtime = self.inner.lock();
             let old_enabled = runtime.settings.enabled;
             if let Some(enabled) = request.enabled {
                 runtime.settings.enabled = enabled;
             }
+            if let Some(value) = request.max_records {
+                let normalized = clamp_dns_monitor_max_records(value);
+                if runtime.settings.max_records != normalized {
+                    runtime.settings.max_records = normalized;
+                    max_records_update = Some(normalized as usize);
+                }
+            }
             (
                 old_enabled != runtime.settings.enabled,
                 runtime.settings.enabled,
             )
         };
+        if let Some(limit) = max_records_update {
+            self.inner.lock_ttl().set_max_domains(limit);
+        }
         self.inner.persist();
 
         if self.inner.activated.load(Ordering::SeqCst) && enabled_changed {

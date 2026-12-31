@@ -2,7 +2,7 @@
 //!
 //! - 每个域名只保留聚合状态：最近出现时间、最近/最小/最大 TTL、最近应答地址集合、
 //!   窗口内是否发生过 IP 变化；不保存应答历史、不落盘；
-//! - 最多保留 `MAX_DOMAINS`（512）个域名，超出时淘汰最久未出现的域名；
+//! - 默认最多保留 `MAX_DOMAINS`（512）个域名，可通过 `set_max_domains` 调整；超出时淘汰最久未出现的域名；
 //! - 单域名窗口 30 分钟：距上次出现超过窗口的新响应会重置该域名状态；
 //! - 短 TTL：`min_ttl <= 60` 秒；
 //! - 可疑：短 TTL 且（窗口内 IP 变化 或 `max_ttl - min_ttl >= 60`）。
@@ -11,8 +11,12 @@ use std::collections::{HashMap, HashSet};
 
 use crate::dns::DnsResponseObservation;
 
-/// 最多保留的域名数量。
+/// 默认最多保留的域名数量。
 pub const MAX_DOMAINS: usize = 512;
+/// 允许配置的最少域名记录数。
+pub const MIN_DOMAINS: usize = 16;
+/// 允许配置的最多域名记录数。
+pub const MAX_DOMAINS_LIMIT: usize = 10_000;
 /// 短 TTL 阈值（秒）。
 pub const SHORT_TTL_SECONDS: u32 = 60;
 /// 单域名聚合窗口（毫秒）。
@@ -59,16 +63,60 @@ impl DomainState {
 }
 
 /// 域名 TTL 聚合器（纯内存、无 IO）。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TtlTracker {
     domains: HashMap<String, DomainState>,
+    max_domains: usize,
+}
+
+impl Default for TtlTracker {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TtlTracker {
     pub fn new() -> Self {
+        Self::with_max_domains(MAX_DOMAINS)
+    }
+
+    pub fn with_max_domains(max_domains: usize) -> Self {
         Self {
             domains: HashMap::new(),
+            max_domains: max_domains.max(1),
         }
+    }
+
+    pub fn max_domains(&self) -> usize {
+        self.max_domains
+    }
+
+    /// 调整最大记录数；若当前记录超过新上限，立即淘汰最久未出现的域名。
+    pub fn set_max_domains(&mut self, max_domains: usize) {
+        self.max_domains = max_domains.max(1);
+        while self.domains.len() > self.max_domains {
+            if !self.evict_oldest_domain() {
+                break;
+            }
+        }
+    }
+
+    fn evict_oldest_domain(&mut self) -> bool {
+        let Some(oldest) = self
+            .domains
+            .iter()
+            .min_by(|(name_a, state_a), (name_b, state_b)| {
+                state_a
+                    .last_seen_ms
+                    .cmp(&state_b.last_seen_ms)
+                    .then_with(|| name_a.cmp(name_b))
+            })
+            .map(|(oldest_key, _)| oldest_key.clone())
+        else {
+            return false;
+        };
+        self.domains.remove(&oldest);
+        true
     }
 
     /// 观察一条解析出的 DNS 响应并更新聚合状态。
@@ -95,19 +143,9 @@ impl TtlTracker {
             .filter(|addr| !addr.is_empty())
             .collect();
 
-        if self.domains.len() >= MAX_DOMAINS && !self.domains.contains_key(&key) {
-            if let Some(oldest) = self
-                .domains
-                .iter()
-                .min_by(|(name_a, state_a), (name_b, state_b)| {
-                    state_a
-                        .last_seen_ms
-                        .cmp(&state_b.last_seen_ms)
-                        .then_with(|| name_a.cmp(name_b))
-                })
-                .map(|(oldest_key, _)| oldest_key.clone())
-            {
-                self.domains.remove(&oldest);
+        while self.domains.len() >= self.max_domains && !self.domains.contains_key(&key) {
+            if !self.evict_oldest_domain() {
+                break;
             }
         }
 
@@ -437,6 +475,39 @@ mod tests {
         assert_eq!(snap.domains, 1);
         assert_eq!(snap.suspicious_domains, 1);
         assert!(tracker.is_suspicious("MIXED.CASE.EXAMPLE"));
+    }
+
+    #[test]
+    fn configurable_max_domains_trims_oldest_and_caps_new_entries() {
+        let mut tracker = TtlTracker::with_max_domains(3);
+        assert_eq!(tracker.max_domains(), 3);
+        for i in 0..3 {
+            let name = format!("d{i}.example");
+            tracker.observe_parts(&name, 60, &addrs(&["192.0.2.1"]), T0 + i as i64 * 1_000);
+        }
+        assert_eq!(tracker.len(), 3);
+
+        tracker.set_max_domains(2);
+        assert_eq!(tracker.max_domains(), 2);
+        assert_eq!(tracker.len(), 2);
+        assert!(!tracker.is_known("d0.example"));
+        assert!(tracker.is_known("d1.example"));
+        assert!(tracker.is_known("d2.example"));
+
+        tracker.observe_parts(
+            "new.example",
+            60,
+            &addrs(&["192.0.2.1"]),
+            T0 + 4_000,
+        );
+        assert_eq!(tracker.len(), 2);
+        assert!(!tracker.is_known("d1.example"));
+        assert!(tracker.is_known("d2.example"));
+        assert!(tracker.is_known("new.example"));
+
+        tracker.set_max_domains(0);
+        assert_eq!(tracker.max_domains(), 1);
+        assert!(tracker.len() <= 1);
     }
 
     #[test]

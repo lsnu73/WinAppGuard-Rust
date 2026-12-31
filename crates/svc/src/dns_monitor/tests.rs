@@ -148,6 +148,7 @@ use super::*;
 
         let view = service.configure(&DnsMonitorConfigureRequest {
             enabled: Some(true),
+            ..Default::default()
         });
         assert!(view.settings.enabled);
         assert!(view.status.enabled);
@@ -158,7 +159,10 @@ use super::*;
         assert!(raw.contains("\"enabled\": true"), "{raw}");
 
         // None 不改变现有设置
-        let view = service.configure(&DnsMonitorConfigureRequest { enabled: None });
+        let view = service.configure(&DnsMonitorConfigureRequest {
+            enabled: None,
+            ..Default::default()
+        });
         assert!(view.settings.enabled);
         drop(service);
 
@@ -170,6 +174,7 @@ use super::*;
 
         let view = reloaded.configure(&DnsMonitorConfigureRequest {
             enabled: Some(false),
+            ..Default::default()
         });
         assert!(!view.settings.enabled);
         assert!(!view.status.enabled);

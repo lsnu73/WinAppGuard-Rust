@@ -289,6 +289,10 @@ impl WagApp {
                     if view.settings.enabled {
                         self.dns_monitor_confirm_enable = false;
                     }
+                    if !self.dns_monitor_settings_synced {
+                        self.dns_monitor_max_records_input = view.settings.max_records;
+                        self.dns_monitor_settings_synced = true;
+                    }
                     self.dns_monitor_view = Some(view);
                     self.dns_monitor_error = None;
                 }

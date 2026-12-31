@@ -21,7 +21,10 @@ pub use bypass::{
 pub use dns::{parse_dns_response, DnsResponseObservation};
 pub use frame::{observe_frame, parse_frame, FrameOutcome, FramePacket};
 pub use system_dns::system_dns_servers;
-pub use ttl::{TtlSnapshot, TtlTracker, MAX_DOMAINS, SHORT_TTL_SECONDS, TTL_WINDOW_MS};
+pub use ttl::{
+    TtlSnapshot, TtlTracker, MAX_DOMAINS, MAX_DOMAINS_LIMIT, MIN_DOMAINS, SHORT_TTL_SECONDS,
+    TTL_WINDOW_MS,
+};
 
 /// 当前 Unix 毫秒时间（仅内部默认时钟用，测试可注入时间）。
 pub(crate) fn now_unix_ms() -> i64 {

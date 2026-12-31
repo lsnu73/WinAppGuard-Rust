@@ -12,7 +12,7 @@
 
 | 方案 | 优点 | 缺点 |
 |---|---|---|
-| A（最终采用）：新增 `dnsmon` 纯逻辑 crate 与 `DnsMonitorService` 独立 Npcap 会话，默认 `enabled=false`；只解析 UDP/53 响应元数据与端口 53/853 绕过元数据，统计只在内存；独立状态文件 `%ProgramData%\WinAppGuard\dns-monitor\state.json` 只存启用开关；新增 `query.dns-monitor`（Read）与 `write.dns-monitor.configure`（Write） | 不改变流量统计口径、SQLite 累计与暂停/清空语义；默认零抓包、零线程；独立启停与隐私确认 | 多一个抓包会话与内存状态；不解析 TCP DNS 与 CNAME 语义；重启后计数归零 |
+| A（最终采用）：新增 `dnsmon` 纯逻辑 crate 与 `DnsMonitorService` 独立 Npcap 会话，默认 `enabled=false`；只解析 UDP/53 响应元数据与端口 53/853 绕过元数据，统计只在内存；独立状态文件 `%ProgramData%\WinAppGuard\dns-monitor\state.json` 只存启用开关与最大记录数量；新增 `query.dns-monitor`（Read）与 `write.dns-monitor.configure`（Write） | 不改变流量统计口径、SQLite 累计与暂停/清空语义；默认零抓包、零线程；独立启停与隐私确认 | 多一个抓包会话与内存状态；不解析 TCP DNS 与 CNAME 语义；重启后计数归零 |
 | B：复用 `TrafficService` 的抓包线程与聚合器，把 DNS 统计并入流量模块 | 少一个会话与线程 | 耦合暂停/清空/采样生命周期；DNS 解析进入流量主路径，破坏唯一口径与最简解析边界 |
 | C：不单独监控，只在流量页展示 DNS 端口流量 | 无额外代码 | 缺少 C# 6.0/6.5 的 DNS 绕过计数与 TTL 追踪可见性 |
 

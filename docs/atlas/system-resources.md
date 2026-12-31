@@ -42,7 +42,7 @@
 | %ProgramData%\WinAppGuard\traffic-settings.json | 流量统计暂停、默认网卡选项、指定设备与统计起点，schema 外壳 JSON | 首次启动流量服务或清空/配置变更时保存 | 是 | 设置页测试数据清理或手动清理 |
 | %ProgramData%\WinAppGuard\antiscan\state.json | 反扫描设置、事件（上限 1000）与未到期封禁记录，schema 1 JSON 外壳 | 反扫描服务启动/配置/事件/封禁变化或维护线程保存时创建 | 是，重启恢复设置与未到期封禁 | 设置页测试数据清理或手动清理 |
 | %ProgramData%\WinAppGuard\lan\state.json | 局域网安全设置、信任列表、事件（上限 1000）、封禁记录与设备快照，schema 1 JSON 外壳 | 局域网服务启动/事件/信任/封禁/扫描或维护线程保存时创建 | 是，重启恢复设置、信任、设备与未到期封禁 | 设置页测试数据清理或手动清理 |
-| %ProgramData%\WinAppGuard\dns-monitor\state.json | 独立 DNS 监控启用开关（默认 false），schema 1 JSON 外壳；绕过/TTL 计数只在内存 | DnsMonitorService 首次启动或配置保存时创建 | 是，重启恢复开关 | 设置页测试数据清理或手动清理 |
+| %ProgramData%\WinAppGuard\dns-monitor\state.json | 独立 DNS 监控启用开关（默认 false）与最大记录数量（默认 512，范围 16–10000），schema 1 JSON 外壳；绕过/TTL 计数只在内存 | DnsMonitorService 首次启动或配置保存时创建 | 是，重启恢复开关与最大记录数量 | 设置页测试数据清理或手动清理 |
 | %ProgramData%\WinAppGuard\program-profiles.json | 程序画像（路径/首次最近时间/运行次数/子进程/端口/域名/LOLBin 规则，最多 512 条），schema 1；联网权限页用于补充拦截记录画像 | ProcessService 周期保存或停止时保存 | 是 | 设置页测试数据清理或手动清理 |
 | %ProgramData%\WinAppGuard\ids\state.json | IDS 设置、告警（上限 1000）与抑制列表，schema 1 | IDS 服务配置/告警变化或维护保存时创建 | 是 | 设置页测试数据清理或手动清理 |
 | %ProgramData%\WinAppGuard\network-detection\ | 网络检测 `state.json`（含可选 `suricataPath`）、suricata/suricata.yaml、suricata/rules/standard/<category>.rules 与 suricata/eve.json | NetworkDetectionService 启用/配置/运行、规则导入或用户放置规则时创建 | 是（配置/告警/规则） | 设置页测试数据清理或手动清理 |
