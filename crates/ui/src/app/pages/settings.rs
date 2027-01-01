@@ -107,17 +107,6 @@ impl WagApp {
                                     app.run_as_admin_enabled = run_as_admin;
                                     app.save_settings();
                                 }
-                                if app.run_as_admin_enabled
-                                    && !protected::is_current_process_elevated()
-                                {
-                                    ui.label(
-                                        design::hint(lang.pick(
-                                            "下次启动生效；也可在托盘右键选择“以管理员身份运行”立即重启。",
-                                            "Takes effect on next launch; or use \"Run as administrator\" in the tray menu to restart now.",
-                                        ))
-                                        .color(design::pal(ui).text3),
-                                    );
-                                }
                             });
                         },
                     );
@@ -266,63 +255,68 @@ impl WagApp {
                     },
                 );
                 design::panel_body(ui, |ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if app.protected_info.configured {
-                            let button_response = ui
-                                .add_enabled_ui(!app.op_in_flight, |ui| {
-                                    design::danger_button(
-                                        ui,
-                                        lang.pick("关闭受保护模式", "Disable protected mode"),
-                                    )
-                                })
-                                .inner;
-                            if button_response.clicked() {
-                                app.protected_confirm_open = true;
+                    let action_width = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(action_width, 28.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if app.protected_info.configured {
+                                let button_response = ui
+                                    .add_enabled_ui(!app.op_in_flight, |ui| {
+                                        design::danger_button(
+                                            ui,
+                                            lang.pick("关闭受保护模式", "Disable protected mode"),
+                                        )
+                                    })
+                                    .inner;
+                                if button_response.clicked() {
+                                    app.protected_confirm_open = true;
+                                }
+                                let confirmed = design::confirm_popup_open(
+                                    ui,
+                                    &button_response,
+                                    "protected_disable",
+                                    &mut app.protected_confirm_open,
+                                    lang.pick(
+                                        "关闭受保护模式会停止服务、删除所有者密钥与配置，并恢复服务默认权限，然后重新启动服务。是否继续？",
+                                        "Disabling protected mode stops the service, deletes owner keys and configuration, restores default service permissions, then restarts the service. Continue?",
+                                    ),
+                                    lang.pick("确认关闭", "Confirm disable"),
+                                    lang.pick("取消", "Cancel"),
+                                );
+                                if confirmed {
+                                    app.spawn_disable_protected_mode();
+                                }
+                            } else {
+                                let button_response = ui
+                                    .add_enabled_ui(!app.op_in_flight, |ui| {
+                                        design::primary_button(
+                                            ui,
+                                            lang.pick("开启受保护模式", "Enable protected mode"),
+                                        )
+                                    })
+                                    .inner;
+                                if button_response.clicked() {
+                                    app.protected_confirm_open = true;
+                                }
+                                let confirmed = design::confirm_popup_open(
+                                    ui,
+                                    &button_response,
+                                    "protected_enable",
+                                    &mut app.protected_confirm_open,
+                                    lang.pick(
+                                        "开启受保护模式会以当前登录账户作为所有者生成新的加密密钥、收紧服务权限并重启服务（需要管理员授权）。之后只有该账户能修改防火墙规则与设置。是否继续？",
+                                        "Enabling protected mode generates a new encryption key for the current account as owner, tightens service permissions and restarts the service (administrator authorization required). Only that account can change firewall rules and settings afterwards. Continue?",
+                                    ),
+                                    lang.pick("确认开启", "Confirm enable"),
+                                    lang.pick("取消", "Cancel"),
+                                );
+                                if confirmed {
+                                    app.spawn_enable_protected_mode();
+                                }
                             }
-                            let confirmed = design::confirm_popup_open(
-                                ui,
-                                &button_response,
-                                "protected_disable",
-                                &mut app.protected_confirm_open,
-                                lang.pick(
-                                    "关闭受保护模式会停止服务、删除所有者密钥与配置，并恢复服务默认权限，然后重新启动服务。是否继续？",
-                                    "Disabling protected mode stops the service, deletes owner keys and configuration, restores default service permissions, then restarts the service. Continue?",
-                                ),
-                                lang.pick("确认关闭", "Confirm disable"),
-                                lang.pick("取消", "Cancel"),
-                            );
-                            if confirmed {
-                                app.spawn_disable_protected_mode();
-                            }
-                        } else {
-                            let button_response = ui
-                                .add_enabled_ui(!app.op_in_flight, |ui| {
-                                    design::primary_button(
-                                        ui,
-                                        lang.pick("开启受保护模式", "Enable protected mode"),
-                                    )
-                                })
-                                .inner;
-                            if button_response.clicked() {
-                                app.protected_confirm_open = true;
-                            }
-                            let confirmed = design::confirm_popup_open(
-                                ui,
-                                &button_response,
-                                "protected_enable",
-                                &mut app.protected_confirm_open,
-                                lang.pick(
-                                    "开启受保护模式会以当前登录账户作为所有者生成新的加密密钥、收紧服务权限并重启服务（需要管理员授权）。之后只有该账户能修改防火墙规则与设置。是否继续？",
-                                    "Enabling protected mode generates a new encryption key for the current account as owner, tightens service permissions and restarts the service (administrator authorization required). Only that account can change firewall rules and settings afterwards. Continue?",
-                                ),
-                                lang.pick("确认开启", "Confirm enable"),
-                                lang.pick("取消", "Cancel"),
-                            );
-                            if confirmed {
-                                app.spawn_enable_protected_mode();
-                            }
-                        }
-                    });
+                        },
+                    );
                 });
             });
         }
@@ -340,7 +334,6 @@ impl WagApp {
                 .map(|progress| progress.snapshot());
             let release = app.update_release.clone();
             let check_error = app.update_check_error.clone();
-            let up_to_date = app.update_up_to_date.clone();
             let downloaded = app.update_downloaded.clone();
             app.notify_page_error("settings.update_check", check_error.clone());
             app.notify_page_error(
@@ -478,32 +471,31 @@ impl WagApp {
             ui.add_space(12.0);
 
             design::panel(ui, |ui| {
-                design::panel_head(ui, app.t(Text::About), |ui| {
-                    let version_label = format!("v{current_version}");
-                    design::chip(ui, &version_label, design::Tone::Mute);
+                design::panel_head(ui, app.t(Text::About), |_| {});
+                design::kv_row(ui, lang.pick("项目仓库", "Repository"), |ui| {
+                    let p = design::pal(ui);
+                    let response = ui
+                        .add(
+                            egui::Label::new(
+                                egui::RichText::new(crate::update::REPOSITORY_URL)
+                                    .color(p.accent)
+                                    .underline(),
+                            )
+                            .sense(egui::Sense::click()),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if response.clicked() {
+                        if let Err(err) =
+                            crate::shell_ops::open_url(crate::update::REPOSITORY_URL)
+                        {
+                            app.push_toast(false, err);
+                        }
+                    }
+                });
+                design::kv_row(ui, lang.pick("当前版本", "Current version"), |ui| {
+                    design::chip(ui, &format!("v{current_version}"), design::Tone::Mute);
                 });
                 design::panel_body(ui, |ui| {
-                    design::kv_row(ui, lang.pick("项目仓库", "Repository"), |ui| {
-                        let p = design::pal(ui);
-                        let response = ui
-                            .add(
-                                egui::Label::new(
-                                    egui::RichText::new(crate::update::REPOSITORY_URL)
-                                        .color(p.accent)
-                                        .underline(),
-                                )
-                                .sense(egui::Sense::click()),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if response.clicked() {
-                            if let Err(err) =
-                                crate::shell_ops::open_url(crate::update::REPOSITORY_URL)
-                            {
-                                app.push_toast(false, err);
-                            }
-                        }
-                    });
-                    ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         let check_label = if checking {
                             lang.pick("正在检查更新…", "Checking for updates…")
@@ -566,14 +558,6 @@ impl WagApp {
                             }
                         }
                     });
-                    if let Some(latest) = &up_to_date {
-                        ui.add_space(6.0);
-                        let text = match lang {
-                            Lang::Zh => format!("当前已是最新版本（最新 v{latest}）"),
-                            Lang::En => format!("Up to date (latest v{latest})"),
-                        };
-                        design::chip(ui, &text, design::Tone::Ok);
-                    }
                     if let Some(release) = &release {
                         ui.add_space(6.0);
                         if !release.notes.trim().is_empty() {
