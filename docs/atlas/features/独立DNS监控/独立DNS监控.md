@@ -1,6 +1,6 @@
 # 独立 DNS 监控（DNS 绕过计数 + TTL 追踪）
 
-- 最后校验：2026-12-31（@ `master`）
+- 最后校验：2027-01-01（@ `master`）
 - 状态：已上线（默认关闭，显式开启）
 
 ## 1. 业务需求
@@ -15,7 +15,7 @@
 - 纯逻辑 crate：`crates/dnsmon/src/bypass.rs:BypassDetector` 按出站端口 53/853 且远端 IP 不在系统 DNS 列表判定绕过；`crates/dnsmon/src/system_dns.rs:system_dns_servers` 通过 GetAdaptersAddresses/GetNetworkParams 枚举并缓存 1 分钟（可注入测试列表）；`crates/dnsmon/src/dns.rs:parse_dns_response` 只接受 UDP/53 且 QR=1 响应，解析 QNAME/QTYPE 与 A/AAAA 最小 TTL（有压缩指针/长度/步数上限，不解析 TCP DNS 与 CNAME 语义）；`crates/dnsmon/src/ttl.rs:TtlTracker` 维护可配置域名上限（默认 `MAX_DOMAINS`=512，`with_max_domains`/`set_max_domains`，调低时立即淘汰最久未出现域名）、30 分钟窗口、短 TTL <=60s、suspicious = short && (IP 变化 || max-min>=60)；`crates/contracts/src/dnsmon.rs:clamp_dns_monitor_max_records` 把最大记录数量限制在 16–10000；`crates/dnsmon/src/frame.rs:parse_frame` 解析 Ethernet/VLAN/raw IP 的 UDP/TCP 53/853 元数据并喂给绕过与 TTL（跳过回环，拒绝分片）。
 - 服务：`crates/svc/src/dns_monitor.rs:DnsMonitorService` 从 `%ProgramData%\WinAppGuard\dns-monitor\state.json` 读取设置（`enabled` 默认 false，`maxRecords` 默认 512 且旧文件缺字段时按默认值补齐），启用时打开活动非回环网卡独立 `NpcapSession`（BPF `(udp and (port 53 or port 853)) or (tcp and (port 53 or port 853))`，snaplen 1024，100ms 超时），采集线程解析帧后更新内存统计；`configure` 接受可选 `enabled` 与 `maxRecords`，最大记录数量经 `clamp_dns_monitor_max_records` 规范化后持久化并调用 `TtlTracker::set_max_domains` 即时裁剪；维护线程清理 30 分钟窗口过期项；不写 WFP，不持久化报文；`DnsMonitorService::clear_data` 重置绕过计数并清空 TTL 聚合，保留设置。
 - 模块/路由/状态：`DnsMonitorModule`（order 45）由 `crates/svc/src/builtin.rs` 导出并在 `crates/svc/src/runtime.rs` 注册到 `ServiceShared.dns_monitor`；`crates/svc/src/router.rs` 注册 `query.dns-monitor`（Read）与 `write.dns-monitor.configure`（Write，需提权或受保护模式所有者签名），`DnsMonitorConfigureRequest` 支持 `enabled` 与 `maxRecords` 可选字段，并在 `StatusPayload` 输出 `dns_monitor_enabled/collecting`、`dns_bypass_*`、`dns_ttl_*`。
-- 界面：`crates/ui/src/app/pages/lan_security.rs:dns_security_section` 不再单独渲染监控信息面板，DNS 安全顶部 `design::stats_strip` 经 `dns_monitor_stat_cells` 合并展示 DNS 监控、采集、Npcap、DNS 绕过、TTL 域名、短 TTL、可疑 TTL 与可选最近 DNS 绕过目标；采集显示“采集中/未采集”，各指标带 `Tip::LanSecurityStatus`/`DnsMonitorSwitch`/`DnsMonitorCollecting`/`DnsBypass`/`DnsTtl` 等 tooltip 说明状态与监控开关相互独立；“DNS 监控设置”面板放置“启用独立 DNS 监控”复选框与“最大记录数量”数值框，复选框勾选后经 `design::confirm_popup_state` 气泡确认再发送开启命令，最大记录数量改动经 `schedule_auto_save` 发送 `write.dns-monitor.configure`；DNS 安全页不显示“已信任 / 学习到的域名”行与清空事件左侧事件数量；`health_page` 汇总展示；`RefreshTask::DnsMonitor` 5000ms 仅在这些页面可见时刷新。
+- 界面：`crates/ui/src/app/pages/lan_security.rs:dns_security_section` 不再单独渲染监控信息面板，DNS 安全顶部 `design::stats_strip` 经 `dns_monitor_stat_cells` 合并展示 DNS 监控、采集、Npcap、DNS 绕过、TTL 域名、短 TTL、可疑 TTL 与可选最近 DNS 绕过目标；采集显示“采集中/未采集”，各指标带 `Tip::LanSecurityStatus`/`DnsMonitorSwitch`/`DnsMonitorCollecting`/`DnsBypass`/`DnsTtl` 等 tooltip 说明状态与监控开关相互独立；“DNS 监控设置”面板放置“启用独立 DNS 监控”复选框与“最大记录数量”数值框，复选框勾选后经 `design::confirm_popup_state` 气泡确认再发送开启命令，最大记录数量改动经 `schedule_auto_save` 发送 `write.dns-monitor.configure`；DNS 安全页不显示“已信任 / 学习到的域名”行与清空事件左侧事件数量；健康度页不单独占面板，指标由 `crates/ui/src/app/labels.rs:dns_monitor_detail_text` 并入“功能总控”表 `dns-monitor` 行详情；`RefreshTask::DnsMonitor` 5000ms 仅在这些页面可见时刷新。
 
 ## 3. 涉及文件
 
@@ -35,7 +35,7 @@
 | `crates/svc/src/router.rs` | 命令路由/状态 | `register_dns_monitor_handlers` | 写命令需提权或受保护模式所有者签名 |
 | `crates/ui/src/app/pages/lan_security.rs` | DNS 安全子页入口 | `dns_security_section`、`dns_monitor_stat_cells` | 统计指标并入 DNS 安全统计条，设置面板含启用确认与最大记录数量 |
 | `crates/ui/src/design.rs` | 气泡确认组件 | `confirm_popup`、`confirm_popup_state`、`chip_button` | 复选框启用确认并在取消/点外部时恢复状态；`chip_button` 为可点击标签 |
-| `crates/ui/src/app/pages/health.rs` | 健康度统计 | `health_page` | 展示独立 DNS 监控状态 |
+| `crates/ui/src/app/pages/health.rs` | 健康度统计 | `health_page` | 独立 DNS 监控的绕过与 TTL 指标并入功能总控表详情 |
 | `crates/ui/src/refresh.rs` | 刷新任务 | `RefreshTask::DnsMonitor` | 5000ms，按页面可见触发 |
 
 ## 4. 数据流 / 关键流程
