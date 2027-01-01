@@ -555,30 +555,17 @@ impl WagApp {
                     lang.pick("允许名单", "Allow list"),
                     tip_text(Tip::AntiScanAllowList, lang),
                     |ui| {
-                        ui.vertical(|ui| {
-                            design::multiline_input(
-                                ui,
-                                &mut self.antiscan_allow_list_input,
-                                "",
-                                f32::INFINITY,
-                                3,
-                                None,
-                            );
-                            if let Some(view) = &view {
-                                ui.label(
-                                    design::muted(format!(
-                                        "{} {}",
-                                        lang.pick("允许名单条数", "Allow list entries"),
-                                        view.settings.allow_list.len()
-                                    ))
-                                    .color(design::pal(ui).text3),
-                                );
-                            }
-                        });
+                        let entries = parse_allow_list(&self.antiscan_allow_list_input);
+                        if design::button(ui, allow_list_summary(&entries, lang)).clicked() {
+                            self.antiscan_allow_list_open = true;
+                        }
                     },
                 );
             });
         });
+        if self.antiscan_allow_list_open {
+            self.antiscan_allow_list_modal(ui, lang);
+        }
         let after_antiscan = (
             self.antiscan_enabled_input,
             self.antiscan_sensitivity_input.clone(),
@@ -621,7 +608,6 @@ impl WagApp {
         ];
         match selected {
             AntiScanListTab::Events => {
-                let event_count = view.as_ref().map(|v| v.events.len()).unwrap_or(0);
                 design::panel(ui, |ui| {
                     let full_width = ui.available_width();
                     let labels = [
@@ -671,10 +657,6 @@ impl WagApp {
                                         .to_string(),
                                 });
                             }
-                            ui.label(
-                                design::muted(event_count.to_string())
-                                    .color(design::pal(ui).text3),
-                            );
                         },
                     );
                     let list_h = list_height(ui);
@@ -687,6 +669,9 @@ impl WagApp {
                         return;
                     }
                     let mut events = view.events.clone();
+                    let mut settings = view.settings.clone();
+                    // 右键加入允许名单以界面上的名单为准，避免用滞后的服务端快照覆盖刚改的条目。
+                    settings.allow_list = parse_allow_list(&self.antiscan_allow_list_input);
                     let Some(plan) = plan_slot else {
                         return;
                     };
@@ -740,7 +725,16 @@ impl WagApp {
                                 design::hover_label(ui, &event.summary);
                             }
                         },
-                        |_, _| {},
+                        |event, response| {
+                            antiscan_event_context_menu(
+                                response,
+                                &event.source_ip,
+                                &settings,
+                                lang,
+                                &mut pending,
+                                &mut self.antiscan_allow_list_input,
+                            );
+                        },
                         Some(list_h),
                     );
                 });
@@ -853,5 +847,100 @@ impl WagApp {
             self.antiscan_list_tab = next_tab;
         }
         self.flush_actions(pending);
+    }
+
+    fn antiscan_allow_list_modal(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        use crate::design;
+
+        let mut entries = parse_allow_list(&self.antiscan_allow_list_input);
+        let mut changed = false;
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("wag_antiscan_allow_list_modal"))
+            .backdrop_color(egui::Color32::from_black_alpha(110))
+            .frame(
+                egui::Frame::new()
+                    .fill(design::pal(ui).panel)
+                    .stroke(egui::Stroke::new(1.0, design::pal(ui).border))
+                    .inner_margin(egui::Margin::same(16))
+                    .corner_radius(egui::CornerRadius::same(6)),
+            )
+            .show(ui.ctx(), |ui| {
+                ui.set_width(520.0);
+                ui.horizontal(|ui| {
+                    ui.label(design::title(lang.pick("允许名单", "Allow list")));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if design::button(ui, lang.pick("关闭", "Close")).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                if entries.is_empty() {
+                    design::empty(
+                        ui,
+                        lang.pick(
+                            "名单为空，扫描来源都会被检测并可能被封禁。",
+                            "Empty; every scanner is detected and may be blocked.",
+                        ),
+                    );
+                } else {
+                    let mut remove_index: Option<usize> = None;
+                    egui::ScrollArea::vertical()
+                        .id_salt("wag_antiscan_allow_list_scroll")
+                        .max_height(260.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (index, entry) in entries.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(design::mono(entry.clone()));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if design::button(
+                                                ui,
+                                                lang.pick("移除", "Remove"),
+                                            )
+                                            .clicked()
+                                            {
+                                                remove_index = Some(index);
+                                            }
+                                        },
+                                    );
+                                });
+                                if index + 1 < entries.len() {
+                                    design::field_row_divider(ui);
+                                }
+                            }
+                        });
+                    if let Some(index) = remove_index {
+                        entries = allow_list_removed(&entries, index);
+                        changed = true;
+                    }
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    design::singleline_input(
+                        ui,
+                        &mut self.antiscan_allow_list_add_input,
+                        lang.pick("IP 或网段", "IP or subnet"),
+                        240.0,
+                    );
+                    if design::primary_button(ui, lang.pick("添加", "Add")).clicked() {
+                        if let Some(updated) =
+                            allow_list_added(&entries, &self.antiscan_allow_list_add_input)
+                        {
+                            entries = updated;
+                            self.antiscan_allow_list_add_input.clear();
+                            changed = true;
+                        }
+                    }
+                });
+            });
+        if modal.should_close() || close {
+            self.antiscan_allow_list_open = false;
+        }
+        if changed {
+            self.antiscan_allow_list_input = allow_list_join(&entries);
+        }
     }
 }

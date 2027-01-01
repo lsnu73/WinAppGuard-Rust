@@ -38,7 +38,8 @@ use contracts::commands::{
     SCAN_LAN, SET_FEATURE_ENABLED, STOP_LAN_SCAN, TRUST_IPV6, TRUST_LAN, UNTRUST_LAN,
 };
 use contracts::{
-    AntiScanBlockDto, AntiScanView, AuditQueryResult, ConfigIntegrityView, DnsMonitorView,
+    AntiScanBlockDto, AntiScanSettingsDto, AntiScanView, AuditQueryResult, ConfigIntegrityView,
+    DnsMonitorView,
     DnsQueryResult, FeatureSwitchRequest, FirstRequestPromptDto, FirstRequestPromptView,
     IdsAlertDto, IdsCommandRequest,
     IdsSettingsDto, IdsSuppressionDto, IdsView, IncidentCommandRequest, IncidentDetailView,
@@ -786,6 +787,8 @@ pub struct WagApp {
     antiscan_auto_block_input: bool,
     antiscan_ttl_input: u32,
     antiscan_allow_list_input: String,
+    antiscan_allow_list_open: bool,
+    antiscan_allow_list_add_input: String,
     antiscan_detect_udp_input: bool,
     antiscan_detect_icmp_input: bool,
     antiscan_input_synced: bool,
@@ -1111,6 +1114,8 @@ impl WagApp {
             antiscan_auto_block_input: false,
             antiscan_ttl_input: 10,
             antiscan_allow_list_input: String::new(),
+            antiscan_allow_list_open: false,
+            antiscan_allow_list_add_input: String::new(),
             antiscan_detect_udp_input: true,
             antiscan_detect_icmp_input: true,
             antiscan_input_synced: false,

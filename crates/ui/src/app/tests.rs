@@ -1,4 +1,4 @@
-use contracts::{IdsStatusDto, RuleDto};
+use contracts::{AntiScanSettingsDto, IdsStatusDto, RuleDto};
 
 #[cfg(test)]
 fn collect_groups(rules: &[RuleDto]) -> Vec<String> {
@@ -388,6 +388,17 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
             fit_table_widths(&[100.0, 100.0, 100.0], 10.0, 80.0),
             vec![TABLE_MIN_COL_WIDTH; 3]
         );
+    }
+
+    #[test]
+    fn table_fit_width_reserves_scroll_bar_and_stays_positive() {
+        assert!((table_fit_width(1000.0, 16.0) - 982.0).abs() < 0.01);
+        assert!((table_fit_width(1000.0, 0.0) - 998.0).abs() < 0.01);
+        assert_eq!(table_fit_width(10.0, 16.0), 0.0);
+        // 列宽按扣掉滚动条后的宽度分配，总和不超过表格可用宽度，才不会挤出横向滚动条。
+        let target = table_fit_width(600.0, 16.0);
+        let widths = fit_table_widths(&[300.0, 300.0], 12.0, target);
+        assert!(widths.iter().sum::<f32>() + 12.0 <= 600.0 - 16.0);
     }
 
     #[test]
@@ -1119,6 +1130,131 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
     }
 
     #[test]
+    fn allow_list_added_ignores_blank_and_duplicate_entries() {
+        let entries = vec!["192.168.1.1".to_string(), "10.0.0.9".to_string()];
+        assert_eq!(
+            allow_list_added(&entries, " 10.0.0.9 , 172.16.0.1 "),
+            Some(vec![
+                "192.168.1.1".to_string(),
+                "10.0.0.9".to_string(),
+                "172.16.0.1".to_string()
+            ])
+        );
+        assert_eq!(allow_list_added(&entries, "   "), None);
+        assert_eq!(allow_list_added(&entries, "192.168.1.1"), None);
+        assert_eq!(
+            allow_list_added(&[], "10.0.0.9"),
+            Some(vec!["10.0.0.9".to_string()])
+        );
+    }
+
+    #[test]
+    fn allow_list_removed_only_drops_existing_index() {
+        let entries = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(allow_list_removed(&entries, 0), vec!["b".to_string()]);
+        assert_eq!(allow_list_removed(&entries, 5).len(), 2);
+        assert_eq!(allow_list_join(&entries), "a\nb");
+        assert_eq!(allow_list_join(&[]), "");
+        let restored = parse_allow_list(&allow_list_join(&entries));
+        assert_eq!(restored, entries);
+    }
+
+    #[test]
+    fn allow_list_summary_previews_entries_and_handles_empty() {
+        assert_eq!(
+            allow_list_summary(&[], Lang::Zh),
+            "未设置，点击管理"
+        );
+        assert_eq!(allow_list_summary(&[], Lang::En), "None, click to manage");
+        let entries = vec![
+            "192.168.1.1".to_string(),
+            "10.0.0.9".to_string(),
+            "172.16.0.1".to_string(),
+            "8.8.8.8".to_string(),
+        ];
+        assert_eq!(
+            allow_list_summary(&entries, Lang::Zh),
+            "4 项 · 192.168.1.1、10.0.0.9、172.16.0.1…"
+        );
+        assert_eq!(
+            allow_list_summary(&entries[..2], Lang::En),
+            "2 entries · 192.168.1.1, 10.0.0.9"
+        );
+    }
+
+    #[test]
+    fn antiscan_allow_params_append_source_and_keep_other_settings() {
+        let settings = AntiScanSettingsDto {
+            enabled: true,
+            sensitivity: "conservative".to_string(),
+            detect_udp: false,
+            detect_icmp: true,
+            auto_block: true,
+            block_ttl_minutes: 30,
+            allow_list: vec!["192.168.1.1".to_string()],
+        };
+        let params = antiscan_allow_list_params(&settings, " 10.0.0.9 ").expect("new source");
+        assert_eq!(params["enabled"], json!(true));
+        assert_eq!(params["sensitivity"], json!("conservative"));
+        assert_eq!(params["detectUdp"], json!(false));
+        assert_eq!(params["detectIcmp"], json!(true));
+        assert_eq!(params["autoBlock"], json!(true));
+        assert_eq!(params["blockTtlMinutes"], json!(30));
+        assert_eq!(params["allowList"], json!(["192.168.1.1", "10.0.0.9"]));
+
+        assert!(antiscan_allow_list_params(&settings, "192.168.1.1").is_none());
+        assert!(antiscan_allow_list_params(&settings, "  ").is_none());
+    }
+
+    #[test]
+    fn ids_rule_labels_are_chinese_and_keep_unknown_names() {
+        assert_eq!(ids_rule_label("beaconing", "Beaconing", Lang::Zh), "周期性外联");
+        assert_eq!(ids_rule_label("scan", "Port scan", Lang::Zh), "端口扫描");
+        assert_eq!(ids_rule_label("lateral", "Lateral movement", Lang::Zh), "横向移动");
+        assert_eq!(ids_rule_label("dns", "DNS anomaly", Lang::Zh), "DNS 异常");
+        assert_eq!(
+            ids_rule_label("ioc", "ThreatFox IOC (botnet_cc)", Lang::Zh),
+            "威胁情报命中"
+        );
+        assert_eq!(ids_rule_label("beaconing", "Beaconing", Lang::En), "Periodic beaconing");
+        assert_eq!(ids_rule_label("custom", "Custom rule", Lang::Zh), "Custom rule");
+        assert_eq!(ids_rule_label("custom", "  ", Lang::Zh), "custom");
+        for label in [
+            ids_rule_label("beaconing", "", Lang::Zh),
+            ids_rule_label("scan", "", Lang::Zh),
+            ids_rule_label("lateral", "", Lang::Zh),
+            ids_rule_label("dns", "", Lang::Zh),
+            ids_rule_label("ioc", "", Lang::Zh),
+        ] {
+            assert!(!label.is_ascii());
+        }
+    }
+
+    #[test]
+    fn dns_monitor_detail_merges_metrics_into_module_detail() {
+        let text = dns_monitor_detail_text(
+            "npcap available（enabled=true）",
+            true,
+            true,
+            3,
+            12,
+            2,
+            1,
+            Lang::Zh,
+        );
+        assert_eq!(text, "npcap available · 采集中 · 绕过 3 · TTL 域名 12 · 短/可疑 TTL 2/1");
+        let disabled =
+            dns_monitor_detail_text("", false, false, 0, 0, 0, 0, Lang::En);
+        assert_eq!(
+            disabled,
+            "Disabled · Bypass 0 · TTL domains 0 · Short/suspicious TTL 0/0"
+        );
+        let enabled_idle = dns_monitor_detail_text("", true, false, 0, 0, 0, 0, Lang::Zh);
+        assert!(enabled_idle.starts_with("已启用 · 绕过 0"));
+        assert!(enabled_idle.contains(" · 绕过 0 · "));
+    }
+
+    #[test]
     fn protection_tabs_and_lan_subtabs_have_unique_labels() {
         assert_eq!(ProtectionTab::default(), ProtectionTab::ConfigIntegrity);
         assert_eq!(LanSubTab::default(), LanSubTab::Devices);
@@ -1341,13 +1477,22 @@ fn group_filter_label(filter: &str, lang: Lang) -> String {
 
     #[test]
     fn antiscan_labels_are_chinese_meaningful_and_status_is_single_item() {
-        assert_eq!(antiscan_sensitivity_label("standard", Lang::Zh), "标准");
-        assert_eq!(antiscan_sensitivity_label("conservative", Lang::Zh), "保守");
+        assert_eq!(
+            antiscan_sensitivity_label("standard", Lang::Zh),
+            "标准（较灵敏，默认）"
+        );
+        assert_eq!(
+            antiscan_sensitivity_label("conservative", Lang::Zh),
+            "保守（阈值更严，误报少）"
+        );
         assert_eq!(
             antiscan_sensitivity_label("conservative", Lang::En),
-            "Conservative"
+            "Conservative (stricter, fewer false positives)"
         );
-        assert_eq!(antiscan_sensitivity_label("unknown", Lang::Zh), "标准");
+        assert_eq!(
+            antiscan_sensitivity_label("unknown", Lang::Zh),
+            "标准（较灵敏，默认）"
+        );
 
         assert_eq!(antiscan_status_text(false, false, Lang::Zh), "未启用");
         assert_eq!(antiscan_status_text(true, false, Lang::Zh), "已启用");

@@ -95,6 +95,46 @@ pub(crate) fn connection_row_context_menu(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn antiscan_event_context_menu(
+    response: &egui::Response,
+    source_ip: &str,
+    settings: &AntiScanSettingsDto,
+    lang: Lang,
+    pending: &mut Vec<PendingAction>,
+    allow_list_input: &mut String,
+) {
+    response.container_context_menu(|ui| {
+        ui.set_min_width(200.0);
+        let label = lang.pick("添加到允许名单", "Add to allow list");
+        let params = antiscan_allow_list_params(settings, source_ip);
+        if ui
+            .add_enabled(params.is_some(), egui::Button::new(label))
+            .on_disabled_hover_text(lang.pick(
+                "该来源已在允许名单中",
+                "Already in the allow list",
+            ))
+            .clicked()
+        {
+            if let Some(params) = params {
+                let entries = parse_allow_list(allow_list_input);
+                if let Some(updated) = allow_list_added(&entries, source_ip) {
+                    *allow_list_input = allow_list_join(&updated);
+                }
+                pending.push(PendingAction {
+                    command: CONFIGURE_ANTISCAN,
+                    params,
+                    label: format!(
+                        "{} {source_ip}",
+                        lang.pick("加入反扫描允许名单", "Allow for anti-scan")
+                    ),
+                });
+            }
+            ui.close();
+        }
+    });
+}
+
 pub(crate) fn antiscan_block_context_menu(
     response: &egui::Response,
     source_ip: &str,

@@ -152,8 +152,8 @@ pub(crate) fn tip_text(tip: Tip, lang: Lang) -> &'static str {
             "Whether anti-scan is enabled and currently capturing packets.",
         ),
         Tip::AntiScanSensitivity => lang.pick(
-            "检测阈值灵敏度：保守使用更高阈值、误报更少；标准更灵敏。",
-            "Detection threshold sensitivity: conservative raises thresholds for fewer false positives; standard is more sensitive.",
+            "判定为扫描所需的探测数量阈值。标准：同一来源 60 秒内约 20 个端口即告警，较灵敏；保守：阈值约为标准的两倍，更难触发、误报更少，慢速扫描可能漏判。",
+            "Probe-count threshold that decides when traffic counts as scanning. Standard: about 20 ports from one source within 60s raises an alert; Conservative: roughly double the threshold, harder to trigger with fewer false positives.",
         ),
         Tip::AntiScanUdp => lang.pick(
             "检测 UDP 端口探测，仅统计本机有活动监听端口的 UDP 探测。",
@@ -164,8 +164,8 @@ pub(crate) fn tip_text(tip: Tip, lang: Lang) -> &'static str {
             "Detects ICMP Echo requests used for ping scanning.",
         ),
         Tip::AntiScanAllowList => lang.pick(
-            "这些来源 IP 不参与反扫描检测与自动封禁，每行或逗号分隔一个。",
-            "Source IPs exempt from anti-scan detection and auto-blocking, one per line or comma-separated.",
+            "这些来源 IP 不参与反扫描检测与自动封禁。点击打开弹窗可逐条添加或移除，也可在扫描事件行右键加入。",
+            "Source IPs exempt from anti-scan detection and auto-blocking. Open the dialog to add or remove entries, or right-click a scan event.",
         ),
         Tip::DnsCollection => lang.pick(
             "通过 Windows DNS ETW 记录各进程发起的域名查询。",

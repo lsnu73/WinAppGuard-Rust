@@ -107,6 +107,9 @@ impl WagApp {
                         self.antiscan_detect_udp_input = view.settings.detect_udp;
                         self.antiscan_detect_icmp_input = view.settings.detect_icmp;
                         self.antiscan_input_synced = true;
+                    } else if !self.op_in_flight && self.auto_save_pending.is_none() {
+                        // 允许名单还可能由扫描事件右键等入口修改，空闲时以服务端为准刷新本地展示。
+                        self.antiscan_allow_list_input = view.settings.allow_list.join("\n");
                     }
                     self.antiscan_view = Some(view);
                     self.antiscan_error = None;

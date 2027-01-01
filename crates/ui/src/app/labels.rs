@@ -40,6 +40,43 @@ pub(crate) fn module_detail_text(detail: &str) -> String {
     text
 }
 
+/// 健康度功能总控里独立 DNS 监控行的详情：模块详情 + 绕过次数与 TTL 指标。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dns_monitor_detail_text(
+    detail: &str,
+    enabled: bool,
+    collecting: bool,
+    bypass_count: u64,
+    ttl_domains: usize,
+    ttl_short: usize,
+    ttl_suspicious: usize,
+    lang: Lang,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let base = module_detail_text(detail);
+    if !base.trim().is_empty() {
+        parts.push(base.trim().to_string());
+    }
+    let state = if !enabled {
+        lang.pick("未启用", "Disabled")
+    } else if collecting {
+        lang.pick("采集中", "Collecting")
+    } else {
+        lang.pick("已启用", "Enabled")
+    };
+    parts.push(state.to_string());
+    parts.push(format!("{} {bypass_count}", lang.pick("绕过", "Bypass")));
+    parts.push(format!(
+        "{} {ttl_domains}",
+        lang.pick("TTL 域名", "TTL domains")
+    ));
+    parts.push(format!(
+        "{} {ttl_short}/{ttl_suspicious}",
+        lang.pick("短/可疑 TTL", "Short/suspicious TTL")
+    ));
+    parts.join(" · ")
+}
+
 pub(crate) fn module_display_name<'a>(name: &'a str, lang: Lang) -> &'a str {
     if lang == Lang::Zh {
         module_chinese_name(name)
@@ -646,6 +683,26 @@ pub(crate) fn ids_sensitivity_label(value: &str, lang: Lang) -> &'static str {
     }
 }
 
+/// IDS 规则中文名：界面只展示中文，规则代号保留在悬浮提示里。
+pub(crate) fn ids_rule_label(rule_id: &str, rule_name: &str, lang: Lang) -> String {
+    let text: &str = match rule_id.trim().to_ascii_lowercase().as_str() {
+        "beaconing" => lang.pick("周期性外联", "Periodic beaconing"),
+        "scan" => lang.pick("端口扫描", "Port scan"),
+        "lateral" => lang.pick("横向移动", "Lateral movement"),
+        "dns" => lang.pick("DNS 异常", "DNS anomaly"),
+        "ioc" => lang.pick("威胁情报命中", "Threat intel match"),
+        _ => {
+            let name = rule_name.trim();
+            if name.is_empty() {
+                rule_id.trim()
+            } else {
+                name
+            }
+        }
+    };
+    text.to_string()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IocPanelState {
     Hidden,
@@ -674,9 +731,9 @@ pub(crate) fn ioc_panel_state(status: &IdsStatusDto) -> IocPanelState {
 
 pub(crate) fn antiscan_sensitivity_label(value: &str, lang: Lang) -> &'static str {
     if value.eq_ignore_ascii_case("conservative") {
-        lang.pick("保守", "Conservative")
+        lang.pick("保守（阈值更严，误报少）", "Conservative (stricter, fewer false positives)")
     } else {
-        lang.pick("标准", "Standard")
+        lang.pick("标准（较灵敏，默认）", "Standard (sensitive, default)")
     }
 }
 
@@ -723,6 +780,10 @@ pub(crate) fn ids_alert_status_label(status: &str, lang: Lang) -> &'static str {
 pub(crate) fn ids_alert_matches(alert: &IdsAlertDto, query: &str) -> bool {
     let query = query.trim().to_ascii_lowercase();
     if query.is_empty() {
+        return true;
+    }
+    let rule_label = ids_rule_label(&alert.rule_id, &alert.rule_name, Lang::Zh).to_lowercase();
+    if rule_label.contains(&query) {
         return true;
     }
     let fields: [&str; 10] = [
@@ -1278,6 +1339,75 @@ pub(crate) fn parse_allow_list(input: &str) -> Vec<String> {
         }
     }
     out
+}
+
+pub(crate) fn allow_list_join(entries: &[String]) -> String {
+    entries.join("\n")
+}
+
+/// 追加允许名单条目：按分隔符拆分、去空、大小写不敏感去重；没有新增返回 None。
+pub(crate) fn allow_list_added(entries: &[String], value: &str) -> Option<Vec<String>> {
+    let additions = parse_allow_list(value);
+    if additions.is_empty() {
+        return None;
+    }
+    let mut out = entries.to_vec();
+    let mut added = false;
+    for item in additions {
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(&item)) {
+            out.push(item);
+            added = true;
+        }
+    }
+    added.then_some(out)
+}
+
+pub(crate) fn allow_list_removed(entries: &[String], index: usize) -> Vec<String> {
+    let mut out = entries.to_vec();
+    if index < out.len() {
+        out.remove(index);
+    }
+    out
+}
+
+/// 允许名单在设置项里的展示文本：条数 + 前几项预览，没有条目时提示点击管理。
+pub(crate) fn allow_list_summary(entries: &[String], lang: Lang) -> String {
+    const PREVIEW: usize = 3;
+    if entries.is_empty() {
+        return lang.pick("未设置，点击管理", "None, click to manage").to_string();
+    }
+    let preview: Vec<&str> = entries
+        .iter()
+        .take(PREVIEW)
+        .map(|entry| entry.as_str())
+        .collect();
+    let mut text = preview.join(lang.pick("、", ", "));
+    if entries.len() > PREVIEW {
+        text.push('…');
+    }
+    format!(
+        "{} {} · {text}",
+        entries.len(),
+        lang.pick("项", "entries")
+    )
+}
+
+/// 反扫描写命令要求提交完整设置：在现有设置上追加一条允许名单来源。
+/// 来源为空或已在名单里时返回 None，菜单据此禁用操作。
+pub(crate) fn antiscan_allow_list_params(
+    settings: &AntiScanSettingsDto,
+    source_ip: &str,
+) -> Option<Value> {
+    let allow_list = allow_list_added(&settings.allow_list, source_ip)?;
+    Some(json!({
+        "enabled": settings.enabled,
+        "sensitivity": settings.sensitivity,
+        "detectUdp": settings.detect_udp,
+        "detectIcmp": settings.detect_icmp,
+        "autoBlock": settings.auto_block,
+        "blockTtlMinutes": settings.block_ttl_minutes,
+        "allowList": allow_list,
+    }))
 }
 
 pub(crate) fn lang_tray_tooltip(lang: Lang, new_program: bool, incident: bool) -> &'static str {
