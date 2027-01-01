@@ -234,6 +234,7 @@ impl WagApp {
         let mut pending: Vec<PendingAction> = Vec::new();
         let view = self.dns_security_view.clone();
         let local_error = self.dns_security_error.clone();
+        let mut open_ip_detail: Option<String> = None;
         let status_error = view
             .as_ref()
             .and_then(|view| view.status.last_error.as_deref())
@@ -454,10 +455,10 @@ impl WagApp {
                                 next_tab = tab_switch(ui, selected, &tabs);
                             },
                             |ui| {
-                                plan_slot = Some(lan_events_table_plan(
+                                plan_slot = Some(dns_events_table_plan(
                                     ui,
                                     lang,
-                                    "lan_events_table",
+                                    "dns_security_events_table",
                                     full_width,
                                 ));
                                 let clear_response =
@@ -489,7 +490,17 @@ impl WagApp {
                                 lang.pick("暂无 DNS 安全事件。", "No DNS security events yet."),
                             );
                         } else if let Some(plan) = plan_slot {
-                            lan_events_table(ui, lang, plan, &view.events, None, &mut pending);
+                            let ip_ownership_enabled = self.ip_ownership_enabled;
+                            dns_events_table(
+                                ui,
+                                lang,
+                                plan,
+                                &view.events,
+                                ip_ownership_enabled,
+                                &self.ip_ownership,
+                                &self.ip_geo,
+                                &mut open_ip_detail,
+                            );
                         }
                     });
                 }
@@ -526,6 +537,10 @@ impl WagApp {
             if next_tab != selected {
                 self.lan_security_list_tab = next_tab;
             }
+        }
+        if let Some(ip) = open_ip_detail {
+            self.ip_detail = Some(ip);
+            self.ip_detail_from_first_request = false;
         }
         self.flush_actions(pending);
     }
