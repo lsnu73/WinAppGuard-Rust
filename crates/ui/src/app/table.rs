@@ -386,6 +386,12 @@ pub(crate) fn render_plan_table_with_selected<T, K, C, R, S>(
     table_finish_sort(ui, &mut plan, pending_sort);
 }
 
+/// 纯函数：表格分列可用宽度。表格自带纵向滚动条会占宽度，规划列宽时必须先扣掉，
+/// 否则列宽总和略超出可用宽度，横向滚动条出现并把纵向滚动条推到视口外。
+pub(crate) fn table_fit_width(view_width: f32, scroll_bar_width: f32) -> f32 {
+    (view_width - scroll_bar_width - 2.0).max(0.0)
+}
+
 /// 纯函数：让表格列宽适配可用宽度；不足时按比例收缩，已到最小列宽仍放不下时保留滚动。
 pub(crate) fn fit_table_widths(default_widths: &[f32], spacing: f32, view_width: f32) -> Vec<f32> {
     let mut widths = default_widths.to_vec();
@@ -494,7 +500,11 @@ pub(crate) fn head_table_plan<S: AsRef<str>>(
         .iter()
         .map(|index| default_widths.get(*index).copied().unwrap_or(100.0))
         .collect();
-    let widths = fit_table_widths(&defaults, spacing, view_width);
+    let widths = fit_table_widths(
+        &defaults,
+        spacing,
+        table_fit_width(view_width, ui.spacing().scroll.allocated_width()),
+    );
     store_table_state(ui.ctx(), key, &state);
     TablePlan {
         key: key.to_string(),

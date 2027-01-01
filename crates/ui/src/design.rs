@@ -202,7 +202,8 @@ pub fn install(ctx: &egui::Context, dark: bool) {
         style.spacing.window_margin = Margin::same(12);
         style.spacing.scroll.bar_width = 8.0;
         style.spacing.scroll.floating = false;
-        style.spacing.scroll.foreground_color = false;
+        // 滚动条手柄取控件前景色（正文色），默认取背景色时会与面板同色而看不见。
+        style.spacing.scroll.foreground_color = true;
         style.scroll_animation = egui::style::ScrollAnimation::none();
         style.spacing.indent = 16.0;
     });

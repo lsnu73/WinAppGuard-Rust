@@ -141,7 +141,11 @@ impl WagApp {
 
         let summary_mode = self.summary_by_program;
         let active_columns = active_connection_columns(summary_mode, self.connection_columns);
-        let column_widths = connection_column_widths(&active_columns, view_width, cell_margin_x);
+        let column_widths = connection_column_widths(
+            &active_columns,
+            table_fit_width(view_width, ui.spacing().scroll.allocated_width()),
+            cell_margin_x,
+        );
 
         if summary_mode {
             let mut summaries = summarize_connections(&filtered);
