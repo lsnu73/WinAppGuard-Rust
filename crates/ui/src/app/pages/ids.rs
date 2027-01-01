@@ -548,7 +548,9 @@ impl WagApp {
                                     |alert, column| match column {
                                         0 => alert.time_unix_ms.to_string(),
                                         1 => alert.severity.clone(),
-                                        2 => alert.rule_name.clone(),
+                                        2 => {
+                                            ids_rule_label(&alert.rule_id, &alert.rule_name, lang)
+                                        }
                                         3 => alert.process_name.clone(),
                                         4 => alert.pid.to_string(),
                                         5 => alert.target.clone(),
@@ -569,14 +571,11 @@ impl WagApp {
                                             );
                                         }
                                         2 => {
-                                            let rule = if alert.rule_name.trim().is_empty() {
-                                                alert.rule_id.as_str()
-                                            } else {
-                                                alert.rule_name.as_str()
-                                            };
+                                            let label =
+                                                ids_rule_label(&alert.rule_id, &alert.rule_name, lang);
                                             design::label_with_tooltip(
                                                 ui,
-                                                rule,
+                                                label,
                                                 format!("{} / {}", alert.rule_id, alert.rule_name),
                                             );
                                         }
